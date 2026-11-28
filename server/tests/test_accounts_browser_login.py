@@ -200,7 +200,6 @@ async def test_claude_login_publishes_a_full_scope_authorize_url_and_waits_for_t
     m = _manager()
     state = await m.start("primary", "tester@example.com", mode="claude_login")
     assert state.state == "awaiting_code"
-    assert state.vnc_session is None                     # no virtual display, no VNC
     q = parse_qs(urlparse(state.auth_url).query)
     assert q["scope"] == [sto.FULL_LOGIN_SCOPE]
     assert "user:sessions:claude_code" in q["scope"][0]   # what Remote Control needs

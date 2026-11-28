@@ -231,7 +231,6 @@ try:
         )
         # Empty = discover the live desktop (server/sessions/desktop_session.py); explicit ":N" still wins.
         reauth_display: str = Field(default="", alias="VIBERPIT_REAUTH_DISPLAY")
-        reauth_virtual_display: bool = Field(default=True, alias="VIBERPIT_REAUTH_VIRTUAL_DISPLAY")
         # Source profile the reauth flow copies from. Defaults to a dedicated,
         # ViberPit-owned profile — pointing this at the operator's everyday
         # ~/.config/google-chrome/Default is opt-in, because everything under it is
@@ -276,7 +275,6 @@ try:
         display_start: int = Field(default=100, alias="VIBERPIT_DISPLAY_START")
         display_count: int = Field(default=12, alias="VIBERPIT_DISPLAY_COUNT")
         max_browsers: int = Field(default=6, alias="VIBERPIT_MAX_BROWSERS")
-        vnc_port_base: int = Field(default=6100, alias="VIBERPIT_VNC_PORT_BASE")
         xvfb_resolution: str = Field(default="1280x800x24", alias="VIBERPIT_XVFB_RESOLUTION")
         # Pass --no-sandbox to the managed Chromium. A conscious security downgrade for
         # hosts where kernel.apparmor_restrict_unprivileged_userns=1 would otherwise FATAL
@@ -285,7 +283,6 @@ try:
         # Grace window (s) after spawning a managed browser before reporting success, so a
         # startup-FATAL launch isn't counted as live. 0 disables the check.
         browser_liveness_s: float = Field(default=0.3, alias="VIBERPIT_BROWSER_LIVENESS_S")
-        vnc_idle_timeout_s: float = Field(default=1800.0, alias="VIBERPIT_VNC_IDLE_TIMEOUT_S")
         # Budget (s) for a fresh Xvfb to accept the cookie handshake; polling returns at once when ready.
         x11_ready_timeout_s: float = Field(default=10.0, alias="VIBERPIT_X11_READY_TIMEOUT_S")
         enable_copilot: bool = Field(default=False, alias="VIBERPIT_ENABLE_COPILOT")
@@ -703,9 +700,6 @@ except ImportError:  # pragma: no cover — fallback if pydantic-settings unavai
         reauth_display: str = dataclasses.field(
             default_factory=lambda: os.environ.get("VIBERPIT_REAUTH_DISPLAY", "")
         )
-        reauth_virtual_display: bool = dataclasses.field(
-            default_factory=lambda: os.environ.get("VIBERPIT_REAUTH_VIRTUAL_DISPLAY", "true").lower() in ("1", "true", "yes", "on")
-        )
         chrome_profile: str = dataclasses.field(
             default_factory=lambda: os.environ.get("VIBERPIT_CHROME_PROFILE") or str(_reauth_chrome_profile_default())
         )
@@ -747,9 +741,6 @@ except ImportError:  # pragma: no cover — fallback if pydantic-settings unavai
         max_browsers: int = dataclasses.field(
             default_factory=lambda: int(os.environ.get("VIBERPIT_MAX_BROWSERS", "6"))
         )
-        vnc_port_base: int = dataclasses.field(
-            default_factory=lambda: int(os.environ.get("VIBERPIT_VNC_PORT_BASE", "6100"))
-        )
         xvfb_resolution: str = dataclasses.field(
             default_factory=lambda: os.environ.get("VIBERPIT_XVFB_RESOLUTION", "1280x800x24")
         )
@@ -758,9 +749,6 @@ except ImportError:  # pragma: no cover — fallback if pydantic-settings unavai
         )
         browser_liveness_s: float = dataclasses.field(
             default_factory=lambda: float(os.environ.get("VIBERPIT_BROWSER_LIVENESS_S", "0.3"))
-        )
-        vnc_idle_timeout_s: float = dataclasses.field(
-            default_factory=lambda: float(os.environ.get("VIBERPIT_VNC_IDLE_TIMEOUT_S", "1800"))
         )
         x11_ready_timeout_s: float = dataclasses.field(
             default_factory=lambda: float(os.environ.get("VIBERPIT_X11_READY_TIMEOUT_S", "10"))

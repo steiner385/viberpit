@@ -194,7 +194,7 @@ describe('AccountRow — Re-authenticate button', () => {
     expect(reauthMutate).toHaveBeenCalledWith('kindash', expect.anything())
   })
 
-  it('shows a "verifying" message while running (no browser/VNC involved)', async () => {
+  it('shows a "verifying" message while running (no browser involved)', async () => {
     vi.mocked(hooks.useAccounts).mockReturnValue(queryResult([makeAccount({ name: 'kindash', status: 'needs-relogin' })]))
     vi.mocked(hooks.useReauthStatus).mockReturnValue(queryResult(makeReauthState({ state: 'running' })))
 

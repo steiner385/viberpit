@@ -28,7 +28,6 @@ from server.sessions.desktop_session import DesktopUnavailable, resolve_desktop_
 
 log = logging.getLogger(__name__)
 
-REAUTH_DISPLAY_KEY = "__reauth__"   # reserved pseudo-session key for the reauth virtual display
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +79,6 @@ class ReauthState:
     _task: asyncio.Task | None = field(default=None, repr=False, compare=False)
     _launcher_pid: int | None = field(default=None, repr=False, compare=False)
     _temp_profile: str | None = field(default=None, repr=False, compare=False)
-    vnc_session: str | None = None   # reserved key while a virtual display is live; None on host-screen fallback
     auth_url: str | None = None
     # A machine-readable reason for an ``error`` the UI may treat specially, e.g.
     # ``browser_login_wrong_account`` (the claude.ai sign-in was someone else).
@@ -95,7 +93,6 @@ class ReauthState:
             "identity": self.identity,
             "account": self.account,
             "startedAt": self.started_at,
-            "vncSession": self.vnc_session,
             "authUrl": self.auth_url,
         }
 
@@ -108,7 +105,6 @@ class ReauthState:
             identity=d.get("identity"),
             account=d.get("account"),
             started_at=d.get("startedAt"),
-            vnc_session=d.get("vncSession"),
             auth_url=d.get("authUrl"),
         )
 
@@ -132,7 +128,6 @@ class ReauthManager:
         runner: Callable[[str], Awaitable[bool]] | None = None,
         key_available: Callable[[], bool] | None = None,
         timeout_s: float = 900.0,
-        x11: "Callable[[], Any] | None" = None,
     ) -> None:
         if key_available is None:
             from viberpit.crypto import key_available as _ka
@@ -140,7 +135,6 @@ class ReauthManager:
 
         self._key_available = key_available
         self._timeout_s = timeout_s
-        self._x11 = x11
         self._state = ReauthState()
         self._lock = asyncio.Lock()
         self._setup_challenge: Any = None   # SetupTokenChallenge while awaiting_code
@@ -167,9 +161,8 @@ class ReauthManager:
         a timeout fires before the runner finishes.
 
         prepare_reauth_profile(chrome_profile, extension_ids=settings.reauth_extension_id_items)
-          → env_extra {BROWSER: realpath(launcher), DISPLAY (+ XAUTHORITY) from the virtual
-                       display, else the resolved live desktop (cookie included),
-                       VIBERPIT_REAUTH_PROFILE: temp}
+          → env_extra {BROWSER: realpath(launcher), DISPLAY (+ XAUTHORITY) from the resolved
+                       live desktop (cookie included), VIBERPIT_REAUTH_PROFILE: temp}
           → asyncio.to_thread(capture_login, name, env_extra=...)
           → finally: cleanup_reauth_profile(temp)
         """
@@ -186,10 +179,10 @@ class ReauthManager:
             def _progress(msg: str) -> None:
                 """Publish a step label so the UI can say what the wait is for.
 
-                Chrome cold-starting on a fresh virtual display takes several
-                seconds, during which the viewer shows only "Reconnecting…" —
-                which reads as a failure rather than as progress. Only overwrite
-                while still running, so a terminal message is never clobbered."""
+                Chrome cold-starting takes several seconds, during which the
+                status shows nothing new — which reads as a hang rather than as
+                progress. Only overwrite while still running, so a terminal message
+                is never clobbered."""
                 if manager._state.state == "running":
                     manager._state.message = msg
 
@@ -210,41 +203,26 @@ class ReauthManager:
             )
             # Record immediately so _kill_launcher can find <temp>/launcher.pid
             manager._state._temp_profile = temp
-            x11 = manager._x11() if manager._x11 else None
-            spec = None
-            # The virtual display has to be started INSIDE the try: it is the step
-            # that has actually been failing, and starting it before the profile's
-            # try/finally left the temp profile on disk on every such failure (#1106).
             try:
-                if x11 is not None and getattr(settings, "reauth_virtual_display", True):
-                    _progress("Starting the virtual display\u2026")
-                    spec = await x11.start_display(REAUTH_DISPLAY_KEY)
+                # Host-screen only. Under Xwayland a bare DISPLAY is refused
+                # ("Authorization required"): the resolver finds the live X server
+                # and its per-login cookie. X11 (not native Wayland) — the login
+                # Chrome gets no ozone flag, so the cookie is all it needs.
+                desktop = await asyncio.to_thread(
+                    resolve_desktop_session,
+                    uid=os.getuid(),
+                    display=reauth_display or None,
+                )
+                if isinstance(desktop, DesktopUnavailable):
+                    raise ReauthNoDesktop(
+                        f"No desktop to open the login browser on ({desktop.reason})"
+                    )
                 env_extra = {
                     "BROWSER": launcher_real,
                     "VIBERPIT_REAUTH_PROFILE": temp,
                 }
-                if spec is not None:
-                    env_extra["DISPLAY"] = f":{spec.lease.display}"
-                    env_extra["XAUTHORITY"] = spec.xauthority
-                    env_extra["XDG_SESSION_TYPE"] = "x11"
-                    manager._state.vnc_session = REAUTH_DISPLAY_KEY
-                    _progress("Opening the Claude login \u2014 the browser takes a few seconds to appear\u2026")
-                else:
-                    # Host-screen fallback. Under Xwayland a bare DISPLAY is refused
-                    # ("Authorization required"): the resolver finds the live X server
-                    # and its per-login cookie. X11 (not native Wayland) — the login
-                    # Chrome gets no ozone flag, so the cookie is all it needs.
-                    desktop = await asyncio.to_thread(
-                        resolve_desktop_session,
-                        uid=os.getuid(),
-                        display=reauth_display or None,
-                    )
-                    if isinstance(desktop, DesktopUnavailable):
-                        raise ReauthNoDesktop(
-                            f"No desktop to open the login browser on ({desktop.reason})"
-                        )
-                    env_extra.update(desktop.env(prefer_wayland=False))
-                    _progress("Opening Chrome on the host screen \u2014 sign in there\u2026")
+                env_extra.update(desktop.env(prefer_wayland=False))
+                _progress("Opening Chrome on the host screen \u2014 sign in there\u2026")
                 ok = await asyncio.to_thread(
                     auth_login.capture_login, name, env_extra=env_extra
                 )
@@ -258,8 +236,6 @@ class ReauthManager:
             finally:
                 manager._state._temp_profile = None
                 auth_login.cleanup_reauth_profile(temp)
-                if spec is not None and x11 is not None:
-                    await x11.stop_display(REAUTH_DISPLAY_KEY)
 
         return _production_runner
 
@@ -357,7 +333,6 @@ class ReauthManager:
             identity=s.identity,
             account=s.account,
             started_at=s.started_at,
-            vnc_session=s.vnc_session,
             auth_url=s.auth_url,
         )
 

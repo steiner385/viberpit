@@ -9,9 +9,9 @@ class _FakeReauth:
         self.calls = []
     async def start(self, name, identity, mode="login"):
         self.calls.append(("start", name, identity, mode))
-        return ReauthState(state="running", identity=identity, vnc_session="__reauth__")
+        return ReauthState(state="running", identity=identity)
     def status(self, name, *, scoped=False):
-        return ReauthState(state="running", vnc_session="__reauth__")
+        return ReauthState(state="running")
     async def cancel(self, name):
         self.calls.append(("cancel", name))
         return ReauthState(state="idle", message="cancelled")
@@ -30,7 +30,7 @@ async def test_register_reauth_dispatches():
     cancel = app.state.rpc["reauth_cancel"]
 
     r = await start({"name": "primary", "identity": "me@example.com"})
-    assert r["state"] == "running" and r["vncSession"] == "__reauth__"
+    assert r["state"] == "running"
     assert ("start", "primary", "me@example.com", "login") in fake.calls
 
     s = await status({"name": "primary"})

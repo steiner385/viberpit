@@ -102,7 +102,7 @@ D=[
  ("Files pane: view + content search",0.5,"Y","read-only viewer with line numbers + highlighting; content search over the worktree (D-20): git grep on the owning daemon, fixed/regex, results grouped by file, click opens the viewer at the line"),
  ("Files pane: edit",0.5,"N","editing rejected (D1): the Files pane stays read-only; edits go through the agent"),
  ("PR viewer: checks, threads, merge, auto-merge",2,"Y","PR tab (checks, review threads, merge / auto-merge; merge queue read-only)"),
- ("Preview browser with dev-server detection",2,"Y","detection + per-viewer open (local link / tailnet IP / VNC on demand); no proxy, no element select (D-18)"),
+ ("Preview browser with dev-server detection",2,"Y","detection + per-viewer open (local link / tailnet IP); no proxy, no element select (D-18)"),
  ("Integrated terminal",2,"N",""),
 ]),
 ("9 Shortcuts & a11y",[

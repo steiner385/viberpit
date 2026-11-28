@@ -13,7 +13,6 @@ the standing product area; each child retains its own maturity and delivery evid
 
 - [Web Dashboard & Mobile Access](web-dashboard-mobile.md)
 - [Command-Line Interface](command-line-interface.md)
-- [Remote Desktop (VNC / X11 Browser Bridge)](remote-desktop-vnc-x11.md)
 - [Push & Web Notifications](push-notifications.md)
 - [Session & CI Insights](session-insights.md)
 - [AI Assistant (drawer)](ai-assistant.md)

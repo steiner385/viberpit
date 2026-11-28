@@ -89,7 +89,7 @@ def test_every_websocket_route_refuses_a_cross_origin_upgrade():
     client = _client()
     paths = _ws_paths(client.app.routes)
     # Not vacuous: the three browser sockets are all enumerated.
-    assert {"/ws", "/ws/vnc", "/ws/stt"} <= set(paths), paths
+    assert {"/ws", "/ws/stt"} <= set(paths), paths
     with patch.dict(os.environ, _ENV):
         for path in paths:
             url = path.replace("{", "").replace("}", "") + "?session=S"
@@ -104,18 +104,17 @@ def test_every_websocket_route_refuses_a_cross_origin_upgrade():
 
 @pytest.mark.parametrize("origin", [EDGE, PUBLIC, None])
 def test_same_origin_and_native_upgrades_pass_the_guard(origin):
-    """Same-origin and no-Origin (CLI, ``viberpit ask``) upgrades reach the route: /ws/vnc
-    with Xvfb off answers its own 4401, not the guard's 1008."""
+    """Same-origin and no-Origin (CLI, ``viberpit ask``) upgrades reach the route: the
+    route answers its own close, not the guard's 1008."""
     client = _client()
-    client.app.state.x11 = None
     headers = dict(_ID) if origin is None else {**_ID, "Origin": origin}
     with patch.dict(os.environ, _ENV):
         # A full URL: the WS test client joins a bare path onto ws://testserver.
-        with client.websocket_connect("ws://127.0.0.1:8787/ws/vnc?session=S",
+        with client.websocket_connect("ws://127.0.0.1:8787/ws/stt?session=S",
                                       headers=headers) as ws:
             with pytest.raises(WebSocketDisconnect) as ei:
                 ws.receive_bytes()
-    assert ei.value.code == 4401
+    assert ei.value.code != og.WS_CLOSE_POLICY_VIOLATION
 
 
 _WRITE = "/api/sessions/S/browser/open"

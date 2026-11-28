@@ -24,9 +24,9 @@ async def test_start_display_injects_env_when_ready(tmp_path):
     spawned = []
     async def fake_spawn(*argv, **kw):
         spawned.append(argv); return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 4, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 4), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     spec = await mgr.start_display("sess-1")
     assert spec is not None
     env = mgr.env_for("sess-1")
@@ -37,7 +37,7 @@ async def test_start_display_injects_env_when_ready(tmp_path):
 @pytest.mark.asyncio
 async def test_start_display_returns_none_when_never_ready(tmp_path):
     async def fake_spawn(*argv, **kw): return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 1, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 1), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
                      ready_check=lambda d, xa: False, run_dir=str(tmp_path),
                      ready_timeout_s=0.2, ready_interval_s=0.05)
@@ -50,63 +50,19 @@ async def test_start_display_returns_none_when_never_ready(tmp_path):
 @pytest.mark.asyncio
 async def test_stop_display_idempotent(tmp_path):
     async def fake_spawn(*argv, **kw): return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 4, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 4), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("sess-1")
     await mgr.stop_display("sess-1")
     await mgr.stop_display("sess-1")  # no raise
     assert mgr.display_for("sess-1") is None
 
 @pytest.mark.asyncio
-async def test_ensure_vnc_spawns_x11vnc_once(tmp_path):
-    spawned=[]
-    async def fake_spawn(*argv, **kw): spawned.append(argv[0]); return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100,2,6100), resolution="800x600x24", max_browsers=2,
-                     spawn=fake_spawn, ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
-    await mgr.start_display("S")
-    p1 = await mgr.ensure_vnc("S"); p2 = await mgr.ensure_vnc("S")
-    assert p1 == p2 == 6100
-    assert spawned.count("x11vnc") == 1
-
-@pytest.mark.asyncio
-async def test_ensure_vnc_waits_for_port_bind(tmp_path):
-    """ensure_vnc polls vnc_ready_check until the RFB port binds before returning,
-    so a caller that connects immediately doesn't race x11vnc's async bind."""
-    async def fake_spawn(*argv, **kw): return FakeProc()
-    calls = {"n": 0}
-    def not_ready_then_ready(_port):
-        calls["n"] += 1
-        return calls["n"] >= 3   # refused twice, then bound
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24", max_browsers=2,
-                     spawn=fake_spawn, ready_check=lambda d, xa: True,
-                     vnc_ready_check=not_ready_then_ready, ready_interval_s=0.01,
-                     vnc_ready_timeout_s=1.0, run_dir=str(tmp_path))
-    await mgr.start_display("S")
-    port = await mgr.ensure_vnc("S")
-    assert port == 6100
-    assert calls["n"] >= 3          # it actually waited for readiness
-    before = calls["n"]
-    assert await mgr.ensure_vnc("S") == 6100   # reuses bound x11vnc, no re-probe
-    assert calls["n"] == before
-
-@pytest.mark.asyncio
-async def test_ensure_vnc_returns_port_even_if_never_ready(tmp_path):
-    """Best-effort: if the port never binds within the deadline, ensure_vnc still
-    returns the port (unchanged contract) rather than hanging or erroring."""
-    async def fake_spawn(*argv, **kw): return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24", max_browsers=2,
-                     spawn=fake_spawn, ready_check=lambda d, xa: True,
-                     vnc_ready_check=lambda p: False, ready_interval_s=0.01,
-                     vnc_ready_timeout_s=0.05, run_dir=str(tmp_path))
-    await mgr.start_display("S")
-    assert await mgr.ensure_vnc("S") == 6100
-
-@pytest.mark.asyncio
 async def test_launch_browser_respects_cap(tmp_path):
     async def fake_spawn(*argv, **kw): return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100,2,6100), resolution="800x600x24", max_browsers=1,
-                     spawn=fake_spawn, ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+    mgr = X11Manager(DisplayAllocator(100,2), resolution="800x600x24", max_browsers=1,
+                     spawn=fake_spawn, ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", "https://example.com") is True
     assert await mgr.launch_browser("S", None) is False  # cap=1
@@ -116,9 +72,9 @@ async def test_xvfb_screen_geometry_comes_from_resolution(tmp_path):
     spawned = []
     async def fake_spawn(*argv, **kw):
         spawned.append(argv); return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 1, 6100), resolution="1280x800x24",
+    mgr = X11Manager(DisplayAllocator(100, 1), resolution="1280x800x24",
                      max_browsers=1, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("sess-geom")
     xvfb_argv = next(a for a in spawned if a[0] == "Xvfb")
     assert "1280x800x24" in xvfb_argv, xvfb_argv
@@ -128,9 +84,9 @@ async def test_xvfb_screen_geometry_comes_from_resolution(tmp_path):
 async def test_stop_all_terminates_every_display(tmp_path):
     """Shutdown sweep (issue #206): stop_all clears every tracked display."""
     async def fake_spawn(*argv, **kw): return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 4, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 4), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("a")
     await mgr.start_display("b")
     assert mgr.display_for("a") is not None and mgr.display_for("b") is not None
@@ -145,9 +101,9 @@ async def test_stop_all_terminates_every_display(tmp_path):
 async def test_stop_all_resilient_to_one_failure(tmp_path):
     """One session's teardown raising must not abort the rest (return_exceptions)."""
     async def fake_spawn(*argv, **kw): return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 4, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 4), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("a")
     await mgr.start_display("b")
 
@@ -174,9 +130,9 @@ class _Proc:
 
 def _mgr(tmp_path):
     async def fake_spawn(*argv, **kw): return FakeProc()
-    return X11Manager(DisplayAllocator(100, 4, 6100), resolution="800x600x24",
+    return X11Manager(DisplayAllocator(100, 4), resolution="800x600x24",
                       max_browsers=2, spawn=fake_spawn,
-                      ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                      ready_check=lambda d, xa: True, run_dir=str(tmp_path))
 
 
 def test_sweep_orphan_kills_in_range_xvfb(tmp_path):
@@ -220,12 +176,12 @@ async def test_sweep_orphan_spares_live_display(tmp_path):
     assert killed_pids == []
 
 
-def test_sweep_orphan_matches_x11vnc_and_chromium(tmp_path):
-    """x11vnc (argv -display) and chromium (DISPLAY env) in range are both reaped."""
+def test_sweep_orphan_matches_xvfb_and_chromium(tmp_path):
+    """Xvfb (argv display) and chromium (DISPLAY env) in range are both reaped."""
     mgr = _mgr(tmp_path)
     killed_pids = []
     procs = [
-        _Proc(10, ["x11vnc", "-display", ":102", "-rfbport", "6102"]),
+        _Proc(10, ["Xvfb", ":102"]),
         _Proc(11, ["chromium", "--no-first-run"], {"DISPLAY": ":103"}),
     ]
     n = mgr.sweep_orphan_processes(lister=lambda: procs,
@@ -252,9 +208,9 @@ async def test_launch_browser_no_debug_port_by_default(tmp_path):
     async def fake_spawn(*argv, **kw):
         spawned.append(argv)
         return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     result = await mgr.launch_browser("S", "http://x")
     assert result is True
@@ -265,15 +221,15 @@ async def test_launch_browser_no_debug_port_by_default(tmp_path):
 
 @pytest.mark.asyncio
 async def test_launch_browser_opt_in_debug_port(tmp_path):
-    """debug_port=True: argv gets --remote-debugging-port=rfbport+1000 and --remote-allow-origins=*."""
+    """debug_port=True: argv gets --remote-debugging-port=7100 + display offset and --remote-allow-origins=*."""
     spawned = []
     async def fake_spawn(*argv, **kw):
         spawned.append(argv)
         return FakeProc()
-    # DisplayAllocator(100, 2, 6100) → first display=100, rfbport=6100
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    # DisplayAllocator(100, 2) → first display=100, offset 0 → port 7100
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     result = await mgr.launch_browser("S", "http://x", debug_port=True)
     assert result is True
@@ -290,9 +246,9 @@ async def test_launch_browser_persistent_profile(tmp_path):
     async def fake_spawn(*argv, **kw):
         spawned.append(argv)
         return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     result = await mgr.launch_browser("S", "http://x", profile_dir="/tmp/p")
     assert result is True
@@ -314,9 +270,9 @@ def _spawn_collector():
 async def test_launch_browser_no_sandbox_absent_by_default(tmp_path):
     """The secure default keeps the Chromium sandbox on — no --no-sandbox in argv."""
     spawned, fake_spawn = _spawn_collector()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", "http://x") is True
     chromium_argv = next(a for a in spawned if a[0] == "chromium")
@@ -327,9 +283,9 @@ async def test_launch_browser_no_sandbox_absent_by_default(tmp_path):
 async def test_launch_browser_no_sandbox_opt_in(tmp_path):
     """no_sandbox=True passes --no-sandbox so AppArmor-userns-restricted hosts render."""
     spawned, fake_spawn = _spawn_collector()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn, no_sandbox=True,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", "http://x") is True
     chromium_argv = next(a for a in spawned if a[0] == "chromium")
@@ -341,9 +297,9 @@ async def test_launch_browser_isolated_profile_by_default(tmp_path):
     """Without an explicit profile_dir each managed launch gets its own --user-data-dir
     under run_dir, so concurrent browsers never hand off to a sibling's singleton."""
     spawned, fake_spawn = _spawn_collector()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", "http://a") is True
     assert await mgr.launch_browser("S", "http://b") is True
@@ -364,9 +320,9 @@ async def test_launch_browser_isolated_profile_by_default(tmp_path):
 async def test_launch_browser_explicit_profile_not_auto_created(tmp_path):
     """An explicit profile_dir is honored verbatim — no throwaway temp dir is minted."""
     spawned, fake_spawn = _spawn_collector()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", "http://x", profile_dir="/tmp/explicit") is True
     chromium_argv = next(a for a in spawned if a[0] == "chromium")
@@ -384,9 +340,9 @@ async def test_launch_browser_dead_launch_reports_failure(tmp_path):
         if udd:
             created_dirs.append(udd.split("=", 1)[1])
         return DeadProc()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn, browser_liveness_s=0.01,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", "http://x") is False
     assert mgr.metrics()["browser_count"] == 0
@@ -398,9 +354,9 @@ async def test_launch_browser_dead_launch_reports_failure(tmp_path):
 async def test_launch_browser_live_launch_passes_liveness(tmp_path):
     """A browser still running after the liveness window counts as success."""
     spawned, fake_spawn = _spawn_collector()   # FakeProc stays alive (returncode None)
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn, browser_liveness_s=0.01,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", "http://x") is True
     assert mgr.metrics()["browser_count"] == 1
@@ -410,9 +366,9 @@ async def test_launch_browser_live_launch_passes_liveness(tmp_path):
 async def test_stop_display_removes_auto_profile_dirs(tmp_path):
     """Auto-minted per-launch profile dirs are torn down with the display."""
     spawned, fake_spawn = _spawn_collector()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     await mgr.launch_browser("S", "http://x")
     udd = next(arg.split("=", 1)[1] for a in spawned if a[0] == "chromium"
@@ -426,9 +382,9 @@ async def test_stop_display_removes_auto_profile_dirs(tmp_path):
 async def test_launch_browser_uses_resolved_chromium_cmd(tmp_path):
     """The manager execs its configured chromium command (hosts may only ship google-chrome)."""
     spawned, fake_spawn = _spawn_collector()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn, chromium_cmd="google-chrome",
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", "http://x") is True
     assert any(a[0] == "google-chrome" for a in spawned)
@@ -459,9 +415,9 @@ async def test_launch_browser_pins_x11_and_scrubs_wayland_env(tmp_path, monkeypa
     spawned = []
     async def fake_spawn(*argv, **kw):
         spawned.append((argv, kw)); return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True,
+                     ready_check=lambda d, xa: True,
                      run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", "http://x") is True
@@ -478,7 +434,7 @@ async def test_ready_check_receives_lease_cookie_and_failure_cleans_up(tmp_path)
     seen = []
     def probe(d, xa):
         seen.append((d, xa)); return False
-    mgr = X11Manager(DisplayAllocator(100, 1, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 1), resolution="800x600x24",
                      max_browsers=1, spawn=fake_spawn, ready_check=probe,
                      run_dir=str(tmp_path), ready_timeout_s=0.1, ready_interval_s=0.05)
     assert await mgr.start_display("S") is None
@@ -508,7 +464,7 @@ async def test_default_ready_check_probes_socket_with_cookie(tmp_path, monkeypat
 @pytest.mark.asyncio
 async def test_alloc_skips_number_with_live_lock_owner(tmp_path):
     (tmp_path / ".X100-lock").write_text(f"{os.getpid()}\n")
-    a = DisplayAllocator(100, 3, 6100, run_dir=str(tmp_path))
+    a = DisplayAllocator(100, 3, run_dir=str(tmp_path))
     assert (await a.alloc()).display == 101
     assert (await a.alloc()).display == 102
     with pytest.raises(PoolExhausted):
@@ -518,7 +474,7 @@ async def test_alloc_skips_number_with_live_lock_owner(tmp_path):
 @pytest.mark.asyncio
 async def test_alloc_reuses_number_with_dead_lock_owner(tmp_path):
     (tmp_path / ".X100-lock").write_text("2147483646\n")
-    a = DisplayAllocator(100, 2, 6100, run_dir=str(tmp_path))
+    a = DisplayAllocator(100, 2, run_dir=str(tmp_path))
     assert (await a.alloc()).display == 100
 
 
@@ -543,7 +499,7 @@ async def test_start_display_waits_past_old_two_second_budget(tmp_path):
     def slow(_d, _xa):
         calls["n"] += 1
         return calls["n"] > 5
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn, ready_check=slow,
                      run_dir=str(tmp_path), ready_timeout_s=5.0, ready_interval_s=0.01)
     assert await mgr.start_display("slow") is not None
@@ -557,7 +513,7 @@ async def test_start_display_retries_on_fresh_display_after_early_exit(tmp_path,
         if argv[0] == "Xvfb":
             return DeadProc(1) if argv[1] == ":100" else FakeProc()
         return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
                      ready_check=lambda d, xa: d == 101, run_dir=str(tmp_path),
                      ready_timeout_s=5.0, ready_interval_s=0.01)
@@ -574,7 +530,7 @@ async def test_start_display_retries_on_fresh_display_after_early_exit(tmp_path,
 async def test_start_display_warns_once_when_retry_also_fails(tmp_path, caplog):
     async def fake_spawn(*argv, **kw):
         return DeadProc(1) if argv[0] == "Xvfb" else FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn, ready_check=lambda d, xa: False,
                      run_dir=str(tmp_path), ready_timeout_s=5.0, ready_interval_s=0.01)
     with caplog.at_level("INFO", logger="server.x11"):
@@ -591,9 +547,9 @@ async def test_launch_browser_puts_double_dash_before_the_url(tmp_path):
     async def fake_spawn(*argv, **kw):
         spawned.append(argv)
         return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", "http://127.0.0.1:5173/") is True
     chromium_argv = next(a for a in spawned if a[0] == "chromium")
@@ -608,9 +564,9 @@ async def test_launch_browser_refuses_a_non_http_url(tmp_path, url):
     async def fake_spawn(*argv, **kw):
         spawned.append(argv)
         return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24",
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24",
                      max_browsers=2, spawn=fake_spawn,
-                     ready_check=lambda d, xa: True, vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+                     ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", url) is False
     assert not any(a[0] == "chromium" for a in spawned)

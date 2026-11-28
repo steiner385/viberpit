@@ -95,8 +95,7 @@ synthetic load and answers a different question.
 
 - **What was split, and what deliberately was not**: the transcript markdown renderer
   (`transcript/markdownChunk.ts` — react-markdown, the remark/rehype chain, highlight.js, KaTeX;
-  ~240kB gzip), noVNC (`vnc/vncClient.ts`, loaded on `connect()`), the VNC viewer component
-  (`browser/DeferredBrowserTab.tsx`), and the Roadmap / Delivery / Pipeline / Settings routes
+  ~240kB gzip), and the Roadmap / Delivery / Pipeline / Settings routes
   (`shell/routes.tsx`). The Sessions pages and the nav-state modules stay eager: `/sessions` is
   where the app opens, and deferring it would trade a smaller entry chunk for a second round trip on
   the critical path — a worse LCP measured as a better bundle, which is exactly the trade the field

@@ -30,9 +30,6 @@ vi.mock('@/api/hooks', () => ({
   useAssessDispatch: vi.fn(() => ({ assess: vi.fn() })),
 }))
 
-vi.mock('@/features/accounts/ReauthBrowserPanel', () => ({
-  ReauthBrowserPanel: () => <div data-testid="reauth-panel" />,
-}))
 
 const USER_CODE = 'WXYZ-9876'
 const VERIFY_URI = 'https://chatgpt.com/device'

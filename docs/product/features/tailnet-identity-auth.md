@@ -50,10 +50,9 @@ fronted by `tailscale serve` / an nginx tailnet vhost, PR #811).
 
 **Notes** —
 - **No per-session ownership — owner ruling, 2026-11-27 (#3533).** The tailnet allowlist is the
-  trust boundary: every allowlisted identity may list, read, drive and — via `/ws/vnc` — view the
-  display of every session. Sessions deliberately have no owner model (`sessions.owner_identity`
-  exists only to key assistant threads), and `/ws/vnc` is not gated more tightly than the session
-  APIs that already expose the same content. Do not add a one-off ownership check to a single
+  trust boundary: every allowlisted identity may list, read and drive every session. Sessions
+  deliberately have no owner model (`sessions.owner_identity` exists only to key assistant threads).
+  Do not add a one-off ownership check to a single
   surface; if the allowlist ever holds mutually untrusted users, the decision to revisit is a
   full owner model enforced on every session route (rejected for now as out of proportion for a
   single-operator deployment).

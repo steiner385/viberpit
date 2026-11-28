@@ -11,7 +11,7 @@ import pytest
 REPO_ROOT = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from server.reauth import ReauthManager, ReauthBusy, ReauthNoKey, REAUTH_DISPLAY_KEY
+from server.reauth import ReauthManager, ReauthBusy, ReauthNoKey
 
 
 @pytest.fixture(autouse=True)
@@ -25,33 +25,6 @@ def _host_desktop(monkeypatch):
         lambda **kw: DesktopSession(kind="x11", display=":0", xauthority=None,
                                     wayland_display=None, xdg_runtime_dir=None),
     )
-
-
-# ---------------------------------------------------------------------------
-# Task 1: x11 accessor, reserved key, vnc_session
-# ---------------------------------------------------------------------------
-
-class _FakeLease:
-    def __init__(self, display): self.display = display
-
-
-class _FakeSpec:
-    def __init__(self, display, xauth):
-        self.lease = _FakeLease(display)
-        self.xauthority = xauth
-
-
-class _FakeX11:
-    """Records start/stop and hands back a fixed display spec."""
-    def __init__(self, spec=_FakeSpec(105, "/tmp/viberpit-__reauth__.Xauthority")):
-        self.spec = spec
-        self.started = []
-        self.stopped = []
-    async def start_display(self, key):
-        self.started.append(key)
-        return self.spec
-    async def stop_display(self, key):
-        self.stopped.append(key)
 
 
 def test_reauthstate_auth_url_serialises_roundtrip():
@@ -73,56 +46,6 @@ def test_manager_status_carries_auth_url():
     snap = m.status("acct")
     assert snap.auth_url == "https://claude.com/cai/oauth/authorize?x=2"
     assert snap.to_dict()["authUrl"] == "https://claude.com/cai/oauth/authorize?x=2"
-
-
-def test_reauth_state_to_dict_includes_vnc_session():
-    from server.reauth import ReauthState
-    s = ReauthState(state="running", vnc_session="__reauth__")
-    assert s.to_dict()["vncSession"] == "__reauth__"
-
-
-def test_reauth_state_vnc_session_defaults_none():
-    from server.reauth import ReauthState
-    assert ReauthState().to_dict()["vncSession"] is None
-
-
-def test_status_snapshot_surfaces_vnc_session():
-    """The REAL ReauthManager.status() must copy vnc_session — the API/proxy read it via
-    status(), so dropping it here ships the in-page VNC panel dark (regression guard: the
-    test fakes re-add this field, so only a real-manager assertion catches the omission)."""
-    mgr = ReauthManager(key_available=lambda: True)
-    mgr._state.vnc_session = REAUTH_DISPLAY_KEY
-    assert mgr.status("primary").to_dict()["vncSession"] == REAUTH_DISPLAY_KEY
-
-
-@pytest.mark.asyncio
-async def test_runner_allocates_virtual_display_and_releases(monkeypatch):
-    # Capture the env_extra the runner passes to capture_login.
-    captured = {}
-
-    def fake_capture_login(name, env_extra=None):
-        captured.update(env_extra or {})
-        return True
-
-    monkeypatch.setattr("ccswitch.auth_login.capture_login", fake_capture_login)
-    monkeypatch.setattr("ccswitch.auth_login.prepare_reauth_profile", lambda p, **kw: "/tmp/reauth-tmp-x")
-    monkeypatch.setattr("ccswitch.auth_login.cleanup_reauth_profile", lambda t: None)
-    monkeypatch.setattr("ccswitch.accounts.mark_reauthenticated", lambda n: None)
-
-    fake = _FakeX11()
-    mgr = ReauthManager(x11=lambda: fake, key_available=lambda: True, timeout_s=30)
-    await mgr.start("primary", "me@example.com")
-    # Poll for the finally-release rather than a fixed sleep: the runner hops
-    # through a worker thread, so a loaded CI host can exceed any fixed delay.
-    for _ in range(500):
-        if fake.stopped:
-            break
-        await asyncio.sleep(0.01)
-    assert fake.started == [REAUTH_DISPLAY_KEY]
-    assert fake.stopped == [REAUTH_DISPLAY_KEY]      # released in finally
-    assert captured["DISPLAY"] == ":105"
-    assert captured["XAUTHORITY"] == "/tmp/viberpit-__reauth__.Xauthority"
-    assert captured["XDG_SESSION_TYPE"] == "x11"
 
 
 def _stub_login(monkeypatch, captured, calls=None):
@@ -152,7 +75,7 @@ async def test_runner_fallback_uses_resolved_desktop_x11_with_cookie(monkeypatch
                               wayland_display="wayland-0", xdg_runtime_dir="/run/user/1000")
 
     monkeypatch.setattr("server.reauth.resolve_desktop_session", fake_resolve)
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)   # no x11
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("primary", "me@example.com")
     await asyncio.sleep(0.05)
     assert seen["display"] is None              # default "" = discover
@@ -170,7 +93,7 @@ async def test_runner_fallback_without_desktop_fails_and_skips_browser(monkeypat
     _stub_login(monkeypatch, captured, calls)
     monkeypatch.setattr("server.reauth.resolve_desktop_session",
                         lambda **kw: DesktopUnavailable("cookie_missing", "/x"))
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("primary", "me@example.com")
     await asyncio.sleep(0.05)
     assert calls == []                          # browser never launched
@@ -203,7 +126,7 @@ async def test_prepare_reauth_profile_runs_off_the_event_loop(monkeypatch):
     monkeypatch.setattr("ccswitch.auth_login.cleanup_reauth_profile", lambda t: None)
     monkeypatch.setattr("ccswitch.accounts.mark_reauthenticated", lambda n: None)
 
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("primary", "me@example.com")
     await asyncio.sleep(0.05)
 
@@ -232,13 +155,13 @@ async def test_runner_forwards_configured_extension_ids(monkeypatch):
     monkeypatch.setattr("ccswitch.accounts.mark_reauthenticated", lambda n: None)
 
     monkeypatch.setenv("VIBERPIT_REAUTH_EXTENSIONS", "aaaa,bbbb")
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("primary", "me@example.com")
     await asyncio.sleep(0.05)
     assert seen == [["aaaa", "bbbb"]]
 
     monkeypatch.delenv("VIBERPIT_REAUTH_EXTENSIONS")
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("primary", "me@example.com")
     await asyncio.sleep(0.05)
     assert seen[-1] is None
@@ -262,7 +185,7 @@ async def test_runner_carries_no_cookies_or_passwords_by_default(monkeypatch):
     monkeypatch.setattr("ccswitch.auth_login.cleanup_reauth_profile", lambda t: None)
     monkeypatch.setattr("ccswitch.accounts.mark_reauthenticated", lambda n: None)
 
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("primary", "me@example.com")
     await asyncio.sleep(0.05)
 
@@ -290,7 +213,7 @@ async def test_runner_forwards_configured_cookie_hosts_and_login_data(monkeypatc
     monkeypatch.setenv("VIBERPIT_REAUTH_COOKIE_HOSTS", "google.com, example.com")
     monkeypatch.setenv("VIBERPIT_REAUTH_COPY_LOGIN_DATA", "true")
 
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("primary", "me@example.com")
     await asyncio.sleep(0.05)
 
@@ -299,8 +222,8 @@ async def test_runner_forwards_configured_cookie_hosts_and_login_data(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_runner_cleans_the_profile_when_the_display_fails(tmp_path, monkeypatch):
-    """#1106: a virtual display that fails to start is the exact shape that left
+async def test_runner_cleans_the_profile_when_the_desktop_probe_fails(tmp_path, monkeypatch):
+    """#1106: a step that fails after the profile copy is the exact shape that left
     profile copies on disk — the profile must be removed on that path too."""
     monkeypatch.setenv("VIBERPIT_HOME", str(tmp_path / "home"))
 
@@ -315,16 +238,12 @@ async def test_runner_cleans_the_profile_when_the_display_fails(tmp_path, monkey
         "ccswitch.auth_login.prepare_reauth_profile", lambda p, **kw: str(leaked)
     )
 
-    class BrokenX11:
-        async def start_display(self, key):
-            raise RuntimeError("Xvfb died")
+    def broken_probe(**kw):
+        raise RuntimeError("desktop probe died")
 
-        async def stop_display(self, key):
-            return None
+    monkeypatch.setattr("server.reauth.resolve_desktop_session", broken_probe)
 
-    mgr = ReauthManager(
-        x11=lambda: BrokenX11(), key_available=lambda: True, timeout_s=30
-    )
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("primary", "me@example.com")
     for _ in range(50):
         if mgr.status("primary").state == "error":
@@ -332,7 +251,7 @@ async def test_runner_cleans_the_profile_when_the_display_fails(tmp_path, monkey
         await asyncio.sleep(0.02)
 
     assert mgr.status("primary").state == "error"
-    assert not leaked.exists(), "temp profile must not survive a failed display start"
+    assert not leaked.exists(), "temp profile must not survive a failed desktop probe"
 
 
 # ---------------------------------------------------------------------------
@@ -1056,37 +975,6 @@ def test_scoped_status_passes_through_when_no_active_account():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_runner_publishes_progress_for_the_virtual_display(monkeypatch):
-    """The step label is live while capture_login blocks, and names the virtual display.
-
-    Profile copy + Xvfb spawn + Chrome cold start take several seconds, during which
-    the viewer shows only "Reconnecting…". The UI polls status every 1.5s, so the
-    message must be set *before* the blocking call, not after it."""
-    seen = {}
-
-    def fake_capture_login(name, env_extra=None):
-        seen["message"] = mgr._state.message      # sampled mid-run, not after
-        seen["state"] = mgr._state.state
-        return True
-
-    monkeypatch.setattr("ccswitch.auth_login.capture_login", fake_capture_login)
-    monkeypatch.setattr("ccswitch.auth_login.prepare_reauth_profile", lambda p, **kw: "/tmp/reauth-tmp-p")
-    monkeypatch.setattr("ccswitch.auth_login.cleanup_reauth_profile", lambda t: None)
-    monkeypatch.setattr("ccswitch.accounts.mark_reauthenticated", lambda n: None)
-
-    mgr = ReauthManager(x11=lambda: _FakeX11(), key_available=lambda: True, timeout_s=30)
-    await mgr.start("primary", "me@example.com")
-    await asyncio.sleep(0.05)
-
-    assert seen["state"] == "running"
-    assert seen["message"], "the wait before the browser appears must not be silent"
-    assert "host screen" not in seen["message"], (
-        f"virtual-display mode must not claim the host screen: {seen['message']!r}"
-    )
-    assert "few seconds" in seen["message"], f"unexpected label: {seen['message']!r}"
-
-
-@pytest.mark.asyncio
 async def test_runner_progress_names_the_host_screen_without_x11(monkeypatch):
     """Without a virtual display the label must point at the host screen instead."""
     seen = {}
@@ -1096,7 +984,7 @@ async def test_runner_progress_names_the_host_screen_without_x11(monkeypatch):
     monkeypatch.setattr("ccswitch.auth_login.cleanup_reauth_profile", lambda t: None)
     monkeypatch.setattr("ccswitch.accounts.mark_reauthenticated", lambda n: None)
 
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("primary", "me@example.com")
     await asyncio.sleep(0.05)
 
@@ -1113,7 +1001,7 @@ async def test_progress_does_not_clobber_a_terminal_message(monkeypatch):
     monkeypatch.setattr("ccswitch.auth_login.prepare_reauth_profile", lambda p, **kw: "/tmp/reauth-tmp-r")
     monkeypatch.setattr("ccswitch.auth_login.cleanup_reauth_profile", lambda t: None)
 
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("primary", "me@example.com")
     await asyncio.sleep(0.05)
 
@@ -1210,7 +1098,7 @@ async def test_timeout_cleans_up_temp_profile(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_scope_refusal_reissues_challenge_at_the_narrow_scope(monkeypatch):
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("alpha", "tester", mode="setup_token")
     assert mgr._setup_challenge.scope == _sto.DEFAULT_SCOPE
 
@@ -1231,7 +1119,7 @@ async def test_scope_refusal_reissues_challenge_at_the_narrow_scope(monkeypatch)
 @pytest.mark.asyncio
 async def test_scope_fallback_fires_at_most_once(monkeypatch):
     """A second refusal is a real failure — never an endless re-issue loop."""
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("alpha", "tester", mode="setup_token")
 
     def refuse_scope(code, challenge):
@@ -1246,7 +1134,7 @@ async def test_scope_fallback_fires_at_most_once(monkeypatch):
 @pytest.mark.asyncio
 async def test_expired_code_does_not_trigger_the_scope_fallback(monkeypatch):
     """An ordinary invalid_grant must fail plainly, not send the user in circles."""
-    mgr = ReauthManager(x11=None, key_available=lambda: True, timeout_s=30)
+    mgr = ReauthManager(key_available=lambda: True, timeout_s=30)
     await mgr.start("alpha", "tester", mode="setup_token")
 
     def expired(code, challenge):

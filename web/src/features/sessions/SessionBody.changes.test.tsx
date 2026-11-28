@@ -25,8 +25,8 @@ vi.mock('@/features/sessions/diff/ChangesTab', () => ({
   ),
 }))
 
-// Dev-server presence (D-18) lists the Browser tab; none here.
-vi.mock('@/api/devServers', () => ({ useSessionDevServers: () => ({ servers: null, refetch: () => {} }) }))
+// Dev-server presence (D-18) lists the Browser tab; none here unless a test says so.
+vi.mock('@/api/devServers', () => ({ useSessionDevServers: vi.fn(() => ({ servers: null, refetch: () => {} })) }))
 
 vi.mock('@/api/hooks', () => ({
   useSessionMcp: vi.fn(() => ({ data: undefined })),
@@ -53,6 +53,7 @@ vi.mock('@/api/hooks', () => ({
 }))
 
 import { useSessionDiff } from '@/api/hooks'
+import { useSessionDevServers } from '@/api/devServers'
 
 const WITH_FILES: SessionDiff = {
   base: 'abc', head: 'def', additions: 3, deletions: 1, truncated: false,
@@ -95,13 +96,6 @@ function renderBody(rt: SessionRuntime, path = '/sessions/s1') {
   return { ...utils, rerenderWith: (r: SessionRuntime) => utils.rerender(ui(r)) }
 }
 
-function x11(enabled: boolean) {
-  vi.spyOn(global, 'fetch').mockResolvedValue(
-    new Response(JSON.stringify(enabled ? { active_displays: 1 } : { enabled: false }), {
-      status: 200, headers: { 'Content-Type': 'application/json' },
-    }),
-  )
-}
 
 beforeEach(() => {
   vi.restoreAllMocks()
@@ -113,16 +107,14 @@ describe('SessionBody — Changes tab', () => {
   it('is not listed when the summary has no files (wide pane: no strip at all)', async () => {
     setElementWidth(1200)
     onTestFinished(resetElementWidth)
-    x11(false)
     serve(NO_FILES)
     renderBody(makeRuntime())
-    await waitFor(() => expect(global.fetch).toHaveBeenCalled())
+    await waitFor(() => expect(useSessionDiff).toHaveBeenCalled())
     expect(screen.queryByRole('tab', { name: /changes/i })).toBeNull()
     expect(screen.queryByRole('tablist')).toBeNull()
   })
 
   it('is listed when the summary has files, and opens the Changes pane', async () => {
-    x11(false)
     serve(WITH_FILES)
     renderBody(makeRuntime())
     const tab = screen.getByRole('tab', { name: 'Changes' })
@@ -131,7 +123,9 @@ describe('SessionBody — Changes tab', () => {
   })
 
   it('sits between Conversation and Browser; Details (a narrow pane) is last', async () => {
-    x11(true)
+    vi.mocked(useSessionDevServers).mockReturnValue({
+      servers: [{ port: 3000 }], refetch: () => {},
+    } as unknown as ReturnType<typeof useSessionDevServers>)
     serve(WITH_FILES)
     renderBody(makeRuntime())
     await screen.findByRole('tab', { name: /browser/i })
@@ -139,7 +133,6 @@ describe('SessionBody — Changes tab', () => {
   })
 
   it('opens from ?view=changes without refetching the summary it just loaded', async () => {
-    x11(false)
     serve(WITH_FILES)
     renderBody(makeRuntime(), '/sessions/s1?view=changes')
     expect(await screen.findByTestId('changes-tab-stub')).toBeInTheDocument()
@@ -148,7 +141,6 @@ describe('SessionBody — Changes tab', () => {
   })
 
   it('refetches the summary when the tab is opened', async () => {
-    x11(false)
     serve(WITH_FILES)
     renderBody(makeRuntime())
     expect(refetch).not.toHaveBeenCalled()
@@ -158,7 +150,6 @@ describe('SessionBody — Changes tab', () => {
   })
 
   it('fetches the summary ONCE on a ?view=changes page load (real QueryClient)', async () => {
-    x11(false)
     const actual = await vi.importActual<typeof import('@/api/hooks')>('@/api/hooks')
     vi.mocked(useSessionDiff).mockImplementation(actual.useSessionDiff)
     const { api } = await import('@/api/client')
@@ -175,15 +166,13 @@ describe('SessionBody — Changes tab', () => {
   })
 
   it('falls back to Conversation for ?view=changes with nothing changed', async () => {
-    x11(false)
     serve(NO_FILES)
     renderBody(makeRuntime(), '/sessions/s1?view=changes')
-    await waitFor(() => expect(global.fetch).toHaveBeenCalled())
+    await waitFor(() => expect(useSessionDiff).toHaveBeenCalled())
     expect(screen.queryByTestId('changes-tab-stub')).toBeNull()
   })
 
   it('asks for the summary and passes busy so a turn end refetches it', () => {
-    x11(false)
     serve(WITH_FILES)
     const { rerenderWith } = renderBody(makeRuntime('working'))
     expect(vi.mocked(useSessionDiff)).toHaveBeenLastCalledWith('s1', { summary: true, busy: true })
@@ -192,7 +181,6 @@ describe('SessionBody — Changes tab', () => {
   })
 
   it('sends the review through the composer\'s prompt path (minus chat-arming), which queues while busy', async () => {
-    x11(false)
     serve(WITH_FILES)
     const rt = makeRuntime('working')
     renderBody(rt, '/sessions/s1?view=changes')

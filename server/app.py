@@ -29,7 +29,7 @@ from server.db import init_db
 from server.ipc.client import DaemonUnavailable, DaemonError
 from server.sessions.failure import classify as classify_turn_failure
 from viberpit import brand
-from server.reauth import REAUTH_DISPLAY_KEY, ReauthManager
+from server.reauth import ReauthManager
 from server.sessions.orchestrator import SessionOrchestrator
 from server.version import running_git_sha
 
@@ -382,7 +382,7 @@ async def _lifespan(app: FastAPI):
         monitor.start()
         app.state.daemon_health = monitor
 
-    # Sweep stale X lock/socket files AND reap orphaned Xvfb/x11vnc/chrome left by a
+    # Sweep stale X lock/socket files AND reap orphaned Xvfb/chrome left by a
     # prior SIGKILLed shutdown (issue #206 — the self-healing startup half).
     if getattr(app.state, "x11", None) is not None:
         try:
@@ -744,7 +744,7 @@ async def _lifespan(app: FastAPI):
                 # Close CONCURRENTLY and bound the total time. Sequential close of N
                 # sessions (~10s each: two 5s terminate timeouts + browser tree kill)
                 # exceeded systemd TimeoutStopSec → SIGKILL before cleanup → leaked
-                # Xvfb/x11vnc/chrome (issue #206). Concurrency + a hard cap keep
+                # Xvfb/chrome (issue #206). Concurrency + a hard cap keep
                 # graceful teardown well inside the timeout.
                 try:
                     await asyncio.wait_for(
@@ -757,22 +757,13 @@ async def _lifespan(app: FastAPI):
                         _SHUTDOWN_CLOSE_TIMEOUT_S,
                     )
             # Final sweep: terminate any display still tracked, so a hung close above
-            # can never leave Xvfb/x11vnc/chrome behind (defense-in-depth).
+            # can never leave Xvfb/chrome behind (defense-in-depth).
             try:
                 await asyncio.wait_for(
                     app.state.x11.stop_all(), timeout=_SHUTDOWN_SWEEP_TIMEOUT_S
                 )
             except Exception:
                 log.warning("shutdown: x11 sweep incomplete", exc_info=True)
-
-        # The master builds its own display manager for reauth in remote mode; it
-        # is not app.state.x11, so the sweep above never touches it.
-        _rx = getattr(app.state, "reauth_x11", None)
-        if _rx is not None and _rx is not app.state.x11:
-            try:
-                await asyncio.wait_for(_rx.stop_all(), timeout=_SHUTDOWN_SWEEP_TIMEOUT_S)
-            except Exception:
-                log.warning("shutdown: reauth x11 sweep incomplete", exc_info=True)
 
         _nd = getattr(app.state, "native_display", None)
         if _nd is not None:
@@ -816,8 +807,7 @@ async def _lifespan(app: FastAPI):
     await reap_lingering_db_tasks()
 
 
-def _build_reauth_facade(*, remote_mode: bool, x11_getter, timeout_s: float,
-                         reauth_manager=None):
+def _build_reauth_facade(*, remote_mode: bool, timeout_s: float, reauth_manager=None):
     """Build the reauth facade. Always in-process — reauth runs on the MASTER.
 
     dobby is the master: ViberPit core, configuration and operations live there;
@@ -840,7 +830,7 @@ def _build_reauth_facade(*, remote_mode: bool, x11_getter, timeout_s: float,
     """
     from server.reauth_remote import InProcessReauthAdapter
 
-    mgr = reauth_manager or ReauthManager(timeout_s=timeout_s, x11=x11_getter)
+    mgr = reauth_manager or ReauthManager(timeout_s=timeout_s)
     return InProcessReauthAdapter(mgr)
 
 
@@ -944,16 +934,8 @@ def create_app(
     # Reauth ALWAYS runs here, on the master — never proxied to a worker daemon.
     # See _build_reauth_facade for why.
     from server.config import get_settings as _reauth_gs
-    from server.sessions.x11manager import build_x11_manager as _build_x11
-    if getattr(app.state, "remote_mode", False) and app.state.x11 is None:
-        # Session displays live on the worker (app.state.x11 stays None so session
-        # metrics keep proxying over IPC), but reauth needs a display HERE.
-        app.state.reauth_x11 = _build_x11(_reauth_gs())
-    else:
-        app.state.reauth_x11 = app.state.x11
     app.state.reauth = _build_reauth_facade(
         remote_mode=getattr(app.state, "remote_mode", False),
-        x11_getter=lambda: app.state.reauth_x11,
         timeout_s=_reauth_gs().reauth_timeout_s,
         reauth_manager=reauth_manager,
     )
@@ -1123,22 +1105,12 @@ def create_app(
         except DaemonUnavailable:
             active = 0
             daemon_state = "unavailable"
-        if app.state.remote_mode:
-            try:
-                m = await app.state.sessions.x11_metrics()
-                vnc_attached = bool(m.get("vnc_clients_attached", 0) > 0)
-            except (DaemonUnavailable, DaemonError):
-                vnc_attached = False
-        else:
-            x11 = getattr(app.state, "x11", None)
-            vnc_attached = bool(x11 and x11.metrics().get("vnc_clients_attached", 0) > 0)
         try:
             async with _db.db_session() as db:
                 await db.execute(_sa_select(_SessionModel).limit(1))
             payload = {
                 "status": "ok", "sha": running_git_sha(),
                 "busy": active > 0, "activeSessions": active,
-                "vncAttached": vnc_attached,
             }
             if daemon_state is not None:
                 payload["daemon"] = daemon_state
@@ -1210,33 +1182,6 @@ def create_app(
     # WebSocket bridge
     ws_router = build_ws_router(app.state.sessions)
     app.include_router(ws_router)
-
-    # VNC WebSocket bridge — gated by x11 state at call time
-    from server.bridge.vnc_ws import build_vnc_ws_router
-
-    def _local_vnc_x11(session_id: str):
-        """X11Manager for sessions whose display lives on THIS host, else None.
-
-        Reauth runs on the master (it owns the credentials), so its display is
-        local even in remote mode; everything else follows the daemon."""
-        if session_id == REAUTH_DISPLAY_KEY:
-            return getattr(app.state, "reauth_x11", None)
-        return None
-
-    async def _vnc_daemon_route(session_id: str):
-        """(endpoint, ssl) of the daemon that owns *session_id*'s display, else None
-        (in-process). Routed by the session's host like every per-session RPC: a worker
-        session's Xvfb runs on the worker, not the primary. ``app.state.sessions`` is
-        read per call — the lifespan swaps in the FleetOrchestrator after routers exist."""
-        if not getattr(app.state, "remote_mode", False):
-            return None
-        return await app.state.sessions.daemon_route_for_session(session_id)
-
-    app.include_router(build_vnc_ws_router(
-        lambda: getattr(app.state, "x11", None),
-        _vnc_daemon_route,
-        _local_vnc_x11,
-    ))
 
     # Server-side dictation — engine only exists when enabled AND the `stt` extra is
     # installed; the config endpoint mirrors that predicate so the UI never offers it otherwise.

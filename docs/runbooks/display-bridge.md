@@ -113,7 +113,7 @@ grace period, and fails closed (treats its set as empty) after about 90 s withou
   edit the fleet's Host rows can point an accepted name at another login the target's key reaches.
 - Only edge-brokered spawns wait for the bridge. A session the daemon spawns on its own (not through
   the edge) stays local.
-- A remote session's dev-server preview opens on the source's own Xvfb/VNC display, exactly as for a
+- A remote session's dev-server preview opens on the source's own Xvfb display, exactly as for a
   native session — not on the target desktop.
 - A target must be an enabled host; disabling the target leaves the source's setting in place (shown
   as "(disabled)") but no bridge is brought up for it.

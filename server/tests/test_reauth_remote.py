@@ -13,7 +13,7 @@ class _FakeClient:
         self.calls.append((method, params))
         if self.error:
             raise self.error
-        return self.responses.get(method, {"state": "running", "vncSession": "__reauth__"})
+        return self.responses.get(method, {"state": "running"})
 
 
 @pytest.mark.asyncio
@@ -21,7 +21,7 @@ async def test_remote_start_returns_state():
     c = _FakeClient()
     mgr = RemoteReauthManager(c)
     s = await mgr.start("primary", "me@example.com")
-    assert s.state == "running" and s.vnc_session == "__reauth__"
+    assert s.state == "running"
     assert c.calls[0] == ("reauth_start", {"name": "primary", "identity": "me@example.com", "mode": "login"})
 
 
@@ -35,10 +35,10 @@ async def test_remote_reraises_busy_by_type():
 
 @pytest.mark.asyncio
 async def test_remote_status_and_cancel():
-    c = _FakeClient(responses={"reauth_status": {"state": "running", "vncSession": "__reauth__"},
+    c = _FakeClient(responses={"reauth_status": {"state": "running"},
                                "reauth_cancel": {"state": "idle", "message": "cancelled"}})
     mgr = RemoteReauthManager(c)
-    assert (await mgr.status("primary")).vnc_session == "__reauth__"
+    assert (await mgr.status("primary")).state == "running"
     assert (await mgr.cancel("primary")).state == "idle"
 
 

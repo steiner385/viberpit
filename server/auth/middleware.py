@@ -740,7 +740,7 @@ async def require_ws_identity(websocket: WebSocket) -> str:
     """
     from server.assistant.token import USER_PREFIX  # noqa: PLC0415
     # A display (kiosk) cookie is refused on EVERY socket, live or dead, before any other
-    # credential is weighed: /ws, /ws/vnc and /ws/stt all carry control frames (prompts,
+    # credential is weighed: /ws and /ws/stt both carry control frames (prompts,
     # permission answers, input) that a read-only wall display must never send, and the
     # narrower scope wins over whatever ambient identity the same browser holds.
     if display_cookie(websocket):

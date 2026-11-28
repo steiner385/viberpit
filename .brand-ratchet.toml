@@ -161,7 +161,7 @@ issue = 1378
 # strings that the compat shim's meta_path finder resolves to the identical
 # `viberpit.<mod>` module object either name is imported under, and the
 # handful of literal-string survivors the pattern above already names.
-ceiling = 342
+ceiling = 334
 
 [[allow]]
 id = "python-package-shim"
@@ -225,4 +225,4 @@ id = "branch-prefix-dual-match"
 # path-owning entries above and hide them under the wrong issue.
 pattern = '(?:(?<![./\w])|(?<=origin/))ccswitch/'
 permanent = "Session-branch matching accepts the pre-rebrand `ccswitch/` prefix forever: old branches live on remotes indefinitely (design Phase 7 'keep forever', #1378)."
-ceiling = 23
+ceiling = 22

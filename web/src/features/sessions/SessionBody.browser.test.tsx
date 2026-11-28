@@ -1,6 +1,6 @@
 /**
  * Task 12b: Conversation|Browser tab strip integration tests.
- * Tests gate the Browser tab on /api/x11/metrics response.
+ * The Browser tab is listed for a session with a detected dev server (D-18).
  */
 
 import { render, screen, waitFor } from '@testing-library/react'
@@ -25,9 +25,9 @@ function renderWithQuery(ui: React.ReactElement, path = '/sessions/s1') {
   )
 }
 
-// Stub BrowserTab so noVNC and vncClient never load
-vi.mock('@/features/sessions/browser/BrowserTab', () => ({
-  BrowserTab: ({ sessionId }: { sessionId: string }) => (
+// Stub the Browser tab's panel: its dev-server list is covered by its own tests.
+vi.mock('@/features/sessions/browser/DevServersTab', () => ({
+  DevServersTab: ({ sessionId }: { sessionId: string }) => (
     <div data-testid="browser-tab-stub">BrowserTab:{sessionId}</div>
   ),
 }))
@@ -101,121 +101,58 @@ describe('SessionBody — Browser tab gating', () => {
     devServersHook.mockReturnValue(NO_SERVERS)
   })
 
-  it('shows Browser tab when /api/x11/metrics returns enabled metrics', async () => {
-    vi.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ active_displays: 1, total_sessions: 1 }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    )
+  const ONE_SERVER = {
+    servers: [{ port: 5173, address: '127.0.0.1', bind: 'loopback' as const, pid: 1, label: 'vite', open: { kind: 'local-link' as const, url: 'http://127.0.0.1:5173/' } }],
+    refetch: () => {},
+  }
+
+  it('lists the Browser tab for a session with a detected dev server', async () => {
+    devServersHook.mockReturnValue(ONE_SERVER)
     renderWithQuery(<SessionBody rt={makeRuntime()} />)
-    await waitFor(() => {
-      expect(screen.getByRole('tab', { name: /browser/i })).toBeInTheDocument()
-    })
+    expect(await screen.findByRole('tab', { name: /browser/i })).toBeInTheDocument()
   })
 
-  it('renders BrowserTab stub when Browser tab is clicked', async () => {
-    vi.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ active_displays: 1, total_sessions: 1 }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    )
+  it('renders the Browser tab panel when the Browser tab is clicked', async () => {
+    devServersHook.mockReturnValue(ONE_SERVER)
     renderWithQuery(<SessionBody rt={makeRuntime()} />)
-    await waitFor(() => {
-      expect(screen.getByRole('tab', { name: /browser/i })).toBeInTheDocument()
-    })
-    await userEvent.click(screen.getByRole('tab', { name: /browser/i }))
-    // The viewer is loaded lazily (#1411), so it arrives a microtask after the click.
+    await userEvent.click(await screen.findByRole('tab', { name: /browser/i }))
+    // The panel is loaded lazily (#1411), so it arrives a microtask after the click.
     expect(await screen.findByTestId('browser-tab-stub')).toBeInTheDocument()
   })
 
-  it('hides Browser tab when /api/x11/metrics returns {enabled: false}', async () => {
-    vi.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ enabled: false }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    )
+  it('hides the Browser tab when no dev server is detected', async () => {
     renderWithQuery(<SessionBody rt={makeRuntime()} />)
-    // Give it time to resolve
-    await waitFor(() => {
-      expect(screen.queryByRole('tab', { name: /browser/i })).toBeNull()
-    })
-  })
-
-  it('hides Browser tab when fetch rejects with a network error', async () => {
-    vi.spyOn(global, 'fetch').mockRejectedValue(new Error('Network error'))
-    renderWithQuery(<SessionBody rt={makeRuntime()} />)
-    await waitFor(() => {
-      expect(screen.queryByRole('tab', { name: /browser/i })).toBeNull()
-    })
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /browser/i })).toBeNull())
   })
 
   // On a wide pane (no Details tab) the conversation alone has no strip.
-  it('conversation container has no role=tabpanel when browser feature is disabled (fetch rejects)', async () => {
+  it('conversation container has no role=tabpanel when no dev server is detected', async () => {
     setElementWidth(1200)
     onTestFinished(resetElementWidth)
-    vi.spyOn(global, 'fetch').mockRejectedValue(new Error('Network error'))
     renderWithQuery(<SessionBody rt={makeRuntime()} />)
-    // Wait for the fetch to settle (browserEnabled stays false)
-    await waitFor(() => {
-      expect(screen.queryByRole('tab', { name: /browser/i })).toBeNull()
-    })
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /browser/i })).toBeNull())
     // The conversation container must NOT carry tab ARIA (dangling reference)
     expect(screen.queryByRole('tabpanel')).toBeNull()
   })
 
-  // On a wide pane (no Details tab) the conversation alone has no strip.
-  it('conversation container has no role=tabpanel when metrics report disabled', async () => {
-    setElementWidth(1200)
-    onTestFinished(resetElementWidth)
-    vi.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ enabled: false }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    )
-    renderWithQuery(<SessionBody rt={makeRuntime()} />)
-    await waitFor(() => {
-      expect(screen.queryByRole('tab', { name: /browser/i })).toBeNull()
-    })
-    expect(screen.queryByRole('tabpanel')).toBeNull()
-  })
-
   it('the strip is the shared Tabs primitive: roving tabindex, ?view=browser deep-links', async () => {
-    vi.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ active_displays: 1, total_sessions: 1 }), {
-        status: 200, headers: { 'Content-Type': 'application/json' },
-      }),
-    )
+    devServersHook.mockReturnValue(ONE_SERVER)
     renderWithQuery(<SessionBody rt={makeRuntime()} />, '/sessions/s1?view=browser')
     await waitFor(() => expect(screen.getByRole('tab', { name: /browser/i })).toHaveAttribute('aria-selected', 'true'))
     expect(screen.getByRole('tab', { name: /conversation/i })).toHaveAttribute('tabindex', '-1')
     expect(screen.getByTestId('browser-tab-stub')).toBeInTheDocument()
   })
 
-  it('?view=browser is ignored while the Browser view is unavailable', async () => {
-    vi.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ enabled: false }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
-    )
+  it('?view=browser is ignored while no dev server is detected', async () => {
     renderWithQuery(<SessionBody rt={makeRuntime()} />, '/sessions/s1?view=browser')
     await waitFor(() => expect(screen.queryByRole('tab', { name: /browser/i })).toBeNull())
     expect(screen.queryByTestId('browser-tab-stub')).toBeNull()
   })
 
-  it('lists the Browser tab for a session with a dev server even when X11 is off (D-18)', async () => {
-    devServersHook.mockReturnValue({
-      servers: [{ port: 5173, address: '127.0.0.1', bind: 'loopback', pid: 1, label: 'vite', open: { kind: 'vnc' } }],
-      refetch: () => {},
-    })
-    vi.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ enabled: false }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
-    )
+  it('polls the dev servers while the Browser view is asked for (D-18)', async () => {
+    devServersHook.mockReturnValue(ONE_SERVER)
     renderWithQuery(<SessionBody rt={makeRuntime()} />, '/sessions/s1?view=browser')
-    expect(await screen.findByRole('tab', { name: /browser/i })).toHaveAttribute('aria-selected', 'true')
     expect(await screen.findByTestId('browser-tab-stub')).toBeInTheDocument()
-    // Polled while the Browser view is asked for; X11 is off here.
-    expect(devServersHook).toHaveBeenLastCalledWith('s1', false, true, false)
+    expect(devServersHook).toHaveBeenLastCalledWith('s1', false, true)
   })
 })

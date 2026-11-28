@@ -279,8 +279,8 @@ def reconstruct_create_session_error(exc: DaemonError) -> Exception:
 def daemon_ws_connect(endpoint: Endpoint, path: str, ssl_ctx=None):
     """Return a websockets connect context manager for a daemon WS path.
 
-    Single source of truth for opening edge→daemon WebSockets (events + vnc).
-    `path` is like "/events" or "/vnc?session=abc".
+    Single source of truth for opening edge→daemon WebSockets.
+    `path` is like "/events".
     """
     if endpoint.is_unix:
         return websockets.unix_connect(endpoint.path, f"ws://daemon{path}")
@@ -805,12 +805,6 @@ class DaemonClient:
             else:
                 return resp.json()
         raise AssertionError("unreachable")          # pragma: no cover
-
-    @property
-    def ssl_context(self):
-        """The mTLS client context this client dials its daemon with (None over a unix
-        socket): a WS proxied to the same daemon (``daemon_ws_connect``) needs it too."""
-        return self._ssl
 
     @property
     def epoch(self) -> str | None:

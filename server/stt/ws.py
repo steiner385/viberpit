@@ -6,7 +6,7 @@ Protocol (server → client): `{"type":"ready"}` once the model is loaded,
 `{"type":"interim"|"final","text":…}`, `{"type":"error","message":…}`, and
 `{"type":"done"}` after the flush that `stop` (or the session deadline) triggers.
 
-Gated by the same Tailscale identity as `/ws` and `/ws/vnc`. Audio lives only in
+Gated by the same Tailscale identity as `/ws`. Audio lives only in
 the DictationSession buffer (≤ max_buffer_s) and is never persisted or logged.
 """
 from __future__ import annotations

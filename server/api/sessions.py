@@ -299,8 +299,7 @@ def _record_to_dict(
         "movingTo": getattr(record, "moving_to", None),
         "movedFrom": getattr(record, "moved_from", None),
         "movedAt": iso_utc(getattr(record, "moved_at", None)),
-        # "native" | "virtual" | null — drives the desktop badge and whether the
-        # Browser tab offers a VNC canvas at all.
+        # "native" | "virtual" | null — drives the desktop badge.
         "displayMode": getattr(record, "display_mode", None),
         "displayFallbackReason": getattr(record, "display_fallback_reason", None),
         "displayTargetHost": getattr(record, "display_target_host", None),
@@ -2624,11 +2623,10 @@ async def session_dev_servers(
     for THIS viewer — ``local-link`` when the viewer's tailnet node is the session's host,
     ``tailnet-link`` (the host's tailnet IP, reported by its daemon) for a server bound
     to every address,
-    else ``vnc`` (``POST …/dev-servers/{port}/open``). The viewer's node comes from
+    else ``{kind: "none", reason}``. The viewer's node comes from
     ``tailscale whois`` of the verified peer only; every URL is built here from detected
     data. Poll every few seconds at most: the daemon caches detection for
-    ``CACHE_TTL_S``. A host without X11 gets ``{kind: "none", reason}`` instead of
-    ``vnc``; detection switched off answers ``enabled: false``. Unknown session 404; an
+    ``CACHE_TTL_S``. Detection switched off answers ``enabled: false``. Unknown session 404; an
     old daemon 409 ``daemon_outdated``."""
     try:
         found = await _get_orchestrator(request).dev_servers(session_id)
@@ -2646,8 +2644,7 @@ async def session_dev_servers(
     client_node = await asyncio.to_thread(client_node_name, request)
     for s in servers:
         s["open"] = dev_server_routes.open_route(s, client_node=client_node, runner=host,
-                                                 tailnet_ip=found.get("tailnetIp"),
-                                                 x11=found.get("x11") is not False)
+                                                 tailnet_ip=found.get("tailnetIp"))
     return {"host": host, "servers": servers}
 
 
@@ -2659,7 +2656,7 @@ async def open_session_dev_server(
     identity: str = Depends(current_identity),
     db=Depends(get_db),
 ) -> Any:
-    """Open a detected dev server in the session's virtual display (D-18 ``vnc`` route),
+    """Open a detected dev server in the session's browser (D-18),
     started on demand on the session's host — also for a native session. Person-only
     (403 ``SESSION_CONTROL_HUMAN_ONLY``); audited ``session.preview_open``. 200
     ``{ok, port, url}``; 404 ``DEV_SERVER_NOT_DETECTED`` (the owning daemon re-detects:

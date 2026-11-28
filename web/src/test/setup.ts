@@ -6,7 +6,7 @@ import { configure } from '@testing-library/dom'
  * `findBy*`/`waitFor` get 5s instead of testing-library's default 1s.
  *
  * The app code-splits its heavy surfaces (#1411): the Roadmap / Delivery /
- * Pipeline / Settings routes, the transcript markdown renderer, the VNC viewer.
+ * Pipeline / Settings routes and the transcript markdown renderer.
  * In a browser that is a chunk fetch measured in tens of milliseconds. In vitest
  * there is no bundle — the "fetch" is a first-time module TRANSFORM of, say,
  * react-markdown plus highlight.js plus KaTeX, and how long that takes depends

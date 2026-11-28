@@ -1,4 +1,4 @@
-"""Per-session virtual X display management (Xvfb + x11vnc + managed browser)."""
+"""Per-session virtual X display management (Xvfb + managed browser)."""
 from __future__ import annotations
 import asyncio
 import logging
@@ -6,11 +6,9 @@ import os
 import secrets
 import shutil
 import tempfile
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from server.aio import cancel_and_reap
 from server.sessions.desktop_session import probe_x11, socket_owner
 from server.sessions.adopt import _proc_lister, read_start_time, terminate_process_tree
 
@@ -21,6 +19,8 @@ log = logging.getLogger("server.x11")
 # and Google's own builds ("google-chrome"/"-stable"). Managed launch resolves the
 # first that exists rather than hardcoding "chromium" (issue #136).
 CHROMIUM_CANDIDATES = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable")
+# CDP port for a managed browser's --remote-debugging-port: one per display, offset from this base.
+_DEBUG_PORT_BASE = 7100
 
 
 def resolve_chromium() -> str | None:
@@ -65,17 +65,15 @@ class PoolExhausted(RuntimeError):
 @dataclass(frozen=True)
 class DisplayLease:
     display: int
-    rfbport: int
 
 
 class DisplayAllocator:
-    """Asyncio-locked pool of (display, rfbport) pairs."""
+    """Asyncio-locked pool of X display numbers."""
 
-    def __init__(self, start: int, count: int, port_base: int, run_dir: str = "/tmp") -> None:
+    def __init__(self, start: int, count: int, run_dir: str = "/tmp") -> None:
         self._run_dir = run_dir
         self._free: list[int] = list(range(start, start + count))
         self._start = start
-        self._port_base = port_base
         self._used: set[int] = set()
         self._lock = asyncio.Lock()
 
@@ -91,7 +89,7 @@ class DisplayAllocator:
                 raise PoolExhausted("display pool exhausted")
             self._free.remove(display)
             self._used.add(display)
-            return DisplayLease(display=display, rfbport=self._port_base + (display - self._start))
+            return DisplayLease(display=display)
 
     async def release(self, lease: DisplayLease) -> None:
         async with self._lock:
@@ -128,33 +126,17 @@ def _default_ready_check(display: int, xauthority: str, run_dir: str = "/tmp") -
     return probe_x11(sock, xauthority)
 
 
-def _default_vnc_ready_check(port: int) -> bool:
-    """True once something accepts a TCP connection on the RFB port (i.e. x11vnc
-    has finished binding). Called off the event loop via asyncio.to_thread."""
-    import socket
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.25):
-            return True
-    except OSError:
-        return False
-
-
 @dataclass
 class DisplaySpec:
     session_id: str
     lease: DisplayLease
     xauthority: str
     xvfb: object | None = None
-    x11vnc: object | None = None
     browsers: list = field(default_factory=list)   # managed Chromium procs
     browser_profiles: list = field(default_factory=list)  # auto-minted --user-data-dir dirs to rm on teardown
     # Each managed browser's /proc start time by pid (None: unreadable at launch): a
     # pid plus its start time names ONE process, so teardown never signals a reused pid.
     browser_starts: dict = field(default_factory=dict)
-    vnc_clients: int = 0
-    # When the last VNC viewer detached (monotonic), None while one is attached: the
-    # preview reaper releases a display unwatched for the WHOLE idle timeout.
-    unwatched_since: float | None = None
     debug_port: int | None = None
     # D-18 dev-server preview: the one Chromium the session's "Open" drives (replaced on
     # every Open), its auto profile, and a generation that retires a stale reaper.
@@ -182,16 +164,13 @@ async def _terminate(proc, timeout: float = 5.0) -> None:
 
 class X11Manager:
     def __init__(self, allocator: DisplayAllocator, *, resolution: str, max_browsers: int,
-                 vnc_idle_timeout_s: float = 1800.0,
                  spawn=asyncio.create_subprocess_exec, ready_check=None, run_dir: str = "/tmp",
                  ready_timeout_s: float = 2.0, ready_interval_s: float = 0.05,
-                 vnc_ready_check=None, vnc_ready_timeout_s: float = 5.0,
                  no_sandbox: bool = False, chromium_cmd: str = "chromium",
                  browser_liveness_s: float = 0.0) -> None:
         self._allocator = allocator
         self._resolution = resolution
         self._max_browsers = max_browsers
-        self._vnc_idle_timeout_s = vnc_idle_timeout_s
         self._spawn = spawn
         self._run_dir = run_dir
         # Managed-browser launch posture (issue #136):
@@ -205,10 +184,6 @@ class X11Manager:
         self._ready_check = ready_check or (lambda d, xa: _default_ready_check(d, xa, run_dir))
         self._ready_timeout_s = ready_timeout_s
         self._ready_interval_s = ready_interval_s
-        # Readiness probe for the VNC RFB port (x11vnc binds asynchronously after
-        # spawn). Injectable for tests, mirroring ready_check.
-        self._vnc_ready_check = vnc_ready_check or _default_vnc_ready_check
-        self._vnc_ready_timeout_s = vnc_ready_timeout_s
         self._specs: dict[str, DisplaySpec] = {}
         self._lock = asyncio.Lock()
         self._idle_tasks: set = set()
@@ -351,7 +326,6 @@ class X11Manager:
                 log.exception("x11: browser tree kill failed")
         for prof in spec.browser_profiles:
             self._cleanup_profile(prof)
-        await _terminate(spec.x11vnc)
         await _terminate(spec.xvfb)
         for p in (spec.xauthority,
                   os.path.join(self._run_dir, f".X{spec.lease.display}-lock"),
@@ -409,9 +383,7 @@ class X11Manager:
 
         ``release_display``: the display exists only for this preview (a native session's
         on-demand one), so it is stopped — Xvfb, pool lease and all — when the preview
-        browser exits, or once no VNC viewer has been attached for the WHOLE VNC idle
-        timeout, counted from the last detach (the bound that stops an unwatched
-        x11vnc)."""
+        browser exits."""
         spec = self._specs.get(session_id)
         if spec is None or not spec.browsers:
             return
@@ -420,8 +392,6 @@ class X11Manager:
         pid = getattr(spec.preview, "pid", None)
         spec.preview_start = spec.browser_starts.get(pid) if pid else None
         spec.preview_gen += 1
-        if spec.vnc_clients == 0 and spec.unwatched_since is None:
-            spec.unwatched_since = time.monotonic()
         if release_display:
             t = asyncio.create_task(
                 self._reap_preview_display(session_id, spec.preview_gen, spec.preview))
@@ -429,33 +399,19 @@ class X11Manager:
             t.add_done_callback(self._idle_tasks.discard)
 
     async def _reap_preview_display(self, session_id: str, gen: int, proc) -> None:
-        exited = asyncio.ensure_future(proc.wait())
-        wait = self._vnc_idle_timeout_s
-        try:
-            while True:
-                await asyncio.wait({exited}, timeout=wait)
-                spec = self._specs.get(session_id)
-                if spec is None or spec.preview_gen != gen:
-                    return  # torn down, or a newer preview owns the display now
-                since = spec.unwatched_since if spec.vnc_clients == 0 else None
-                unwatched = 0.0 if since is None else time.monotonic() - since
-                if exited.done() or unwatched >= self._vnc_idle_timeout_s:
-                    log.info("x11: releasing preview display session=%s (%s)", session_id,
-                             "browser exited" if exited.done() else "idle")
-                    await self.stop_display(session_id)
-                    return
-                # Watched now, or unwatched for less than the bound: wait out the rest.
-                wait = self._vnc_idle_timeout_s - unwatched
-        finally:
-            if not exited.done():
-                await cancel_and_reap(exited, phase="x11.preview_reap")
+        await proc.wait()
+        spec = self._specs.get(session_id)
+        if spec is None or spec.preview_gen != gen:
+            return  # torn down, or a newer preview owns the display now
+        log.info("x11: releasing preview display session=%s (browser exited)", session_id)
+        await self.stop_display(session_id)
 
     async def stop_all(self) -> None:
         """Concurrently tear down every tracked display — the shutdown sweep (issue #206).
 
         Closing sessions sequentially summed each ~10s ``stop_display`` past systemd's
         ``TimeoutStopSec``, so the process was SIGKILLed before cleanup finished and
-        per-session Xvfb/x11vnc/chrome leaked. Stopping all displays concurrently bounds
+        per-session Xvfb/chrome leaked. Stopping all displays concurrently bounds
         total teardown to roughly a single ``stop_display``; ``return_exceptions`` ensures
         one session's failure can't abort the rest.
         """
@@ -463,68 +419,6 @@ class X11Manager:
         if not sids:
             return
         await asyncio.gather(*(self.stop_display(sid) for sid in sids), return_exceptions=True)
-
-    async def _await_vnc_ready(self, port: int) -> bool:
-        deadline = self._vnc_ready_timeout_s
-        waited = 0.0
-        while True:
-            if await asyncio.to_thread(self._vnc_ready_check, port):
-                return True
-            if waited >= deadline:
-                return False
-            await asyncio.sleep(self._ready_interval_s)
-            waited += self._ready_interval_s
-
-    async def ensure_vnc(self, session_id: str) -> int | None:
-        async with self._lock:
-            spec = self._specs.get(session_id)
-            if spec is None:
-                return None
-            just_spawned = spec.x11vnc is None
-            if just_spawned:
-                spec.x11vnc = await self._spawn(
-                    "x11vnc", "-display", f":{spec.lease.display}",
-                    "-rfbport", str(spec.lease.rfbport), "-localhost", "-nopw",
-                    "-auth", spec.xauthority, "-forever", "-shared", "-quiet",
-                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-                )
-        # x11vnc binds its RFB port asynchronously *after* spawn, so a caller that
-        # connects the instant ensure_vnc() returns races the bind and gets
-        # ConnectionRefused. Wait for the port to accept connections before
-        # returning — done OUTSIDE the lock so a first-attach wait can't stall
-        # start_display / other sessions. Best-effort: on timeout we log and still
-        # return the port (unchanged contract; the caller may retry).
-        if just_spawned and not await self._await_vnc_ready(spec.lease.rfbport):
-            log.warning("x11: VNC port %d for session %s not accepting connections after %.1fs",
-                        spec.lease.rfbport, session_id, self._vnc_ready_timeout_s)
-        return spec.lease.rfbport
-
-    async def attach(self, session_id: str) -> int | None:
-        spec = self._specs.get(session_id)
-        if spec is None:
-            return None
-        port = await self.ensure_vnc(session_id)
-        spec.vnc_clients += 1
-        spec.unwatched_since = None
-        return port
-
-    def detach(self, session_id: str) -> None:
-        spec = self._specs.get(session_id)
-        if spec is None:
-            return
-        spec.vnc_clients = max(0, spec.vnc_clients - 1)
-        if spec.vnc_clients == 0:
-            spec.unwatched_since = time.monotonic()
-            t = asyncio.create_task(self._idle_teardown(session_id))
-            self._idle_tasks.add(t)
-            t.add_done_callback(self._idle_tasks.discard)
-
-    async def _idle_teardown(self, session_id: str, timeout: float | None = None) -> None:
-        await asyncio.sleep(timeout if timeout is not None else self._vnc_idle_timeout_s)
-        spec = self._specs.get(session_id)
-        if spec and spec.vnc_clients == 0 and spec.x11vnc is not None:
-            await _terminate(spec.x11vnc)
-            spec.x11vnc = None
 
     async def launch_browser(
         self,
@@ -555,7 +449,7 @@ class X11Manager:
         if self._no_sandbox:
             argv.append("--no-sandbox")
         if debug_port:
-            port = spec.lease.rfbport + 1000
+            port = _DEBUG_PORT_BASE + (spec.lease.display - self._display_start)
             argv.append(f"--remote-debugging-port={port}")
             argv.append("--remote-allow-origins=*")
             spec.debug_port = port
@@ -617,9 +511,7 @@ class X11Manager:
         return {
             "displays_allocated": len(specs),
             "xvfb_count": sum(1 for s in specs if s.xvfb),
-            "x11vnc_count": sum(1 for s in specs if s.x11vnc),
             "browser_count": sum(len(s.browsers) for s in specs),
-            "vnc_clients_attached": sum(s.vnc_clients for s in specs),
             "pool_capacity": self._display_count,
         }
 
@@ -645,7 +537,7 @@ class X11Manager:
         lister=_proc_lister,
         killer=lambda pid: terminate_process_tree(pid, grace=0.5),
     ) -> int:
-        """Reap leaked Xvfb/x11vnc/chromium from a prior run (issue #206, startup half).
+        """Reap leaked Xvfb/chromium from a prior run (issue #206, startup half).
 
         A process is an orphan when its X display falls inside this host's managed pool
         (``display_start … display_start+display_count``) yet maps to no live session.
@@ -668,7 +560,7 @@ class X11Manager:
                 continue
             exe = os.path.basename(cmd[0])
             browser = exe in browser_exes or exe.startswith("chromium")
-            if not (exe == "Xvfb" or exe == "x11vnc" or browser):
+            if not (exe == "Xvfb" or browser):
                 continue
             display = self._display_of(proc)
             if display is None or display not in managed or display in live:
@@ -682,7 +574,7 @@ class X11Manager:
 
     @staticmethod
     def _display_of(proc) -> int | None:
-        """Display number a process is bound to, parsed from argv (Xvfb/x11vnc) or the
+        """Display number a process is bound to, parsed from argv (Xvfb) or the
         ``DISPLAY`` env (chromium). Returns the int N from a ``:N`` / ``:N.screen`` token."""
         cmd = getattr(proc, "cmdline", None) or []
         exe = os.path.basename(cmd[0]) if cmd else ""
@@ -691,10 +583,6 @@ class X11Manager:
                 n = X11Manager._parse_display(tok)
                 if n is not None:
                     return n
-        elif exe == "x11vnc":
-            for i, tok in enumerate(cmd):
-                if tok == "-display" and i + 1 < len(cmd):
-                    return X11Manager._parse_display(cmd[i + 1])
         return X11Manager._parse_display(getattr(proc, "environ", {}).get("DISPLAY", ""))
 
     @staticmethod
@@ -711,16 +599,16 @@ def build_x11_manager(settings) -> "X11Manager | None":
     """Factory: return None when disabled or when binaries are missing (fail-loud warning)."""
     if not getattr(settings, "enable_xvfb", False):
         return None
-    missing = [b for b in ("Xvfb", "x11vnc", "xauth") if shutil.which(b) is None]
+    missing = [b for b in ("Xvfb", "xauth") if shutil.which(b) is None]
     if missing:
         log.warning(
             "x11: ENABLED but missing binaries %s — feature disabled. "
-            "Install: apt install xvfb x11vnc; playwright install --with-deps chromium",
+            "Install: apt install xvfb xauth; playwright install --with-deps chromium",
             missing,
         )
         return None
-    # Chromium is only needed for the managed "Open a browser" action; Xvfb/x11vnc still
-    # serve agent-launched browsers, so a missing binary is a loud warning, not a disable.
+    # Chromium is only needed for the managed "Open a browser" action; Xvfb still
+    # serves agent-launched browsers, so a missing binary is a loud warning, not a disable.
     chromium = resolve_chromium()
     if chromium is None:
         log.warning(
@@ -728,12 +616,11 @@ def build_x11_manager(settings) -> "X11Manager | None":
             "Install one: playwright install --with-deps chromium (or apt install chromium).",
             CHROMIUM_CANDIDATES,
         )
-    alloc = DisplayAllocator(settings.display_start, settings.display_count, settings.vnc_port_base)
+    alloc = DisplayAllocator(settings.display_start, settings.display_count)
     return X11Manager(
         alloc,
         resolution=settings.xvfb_resolution,
         max_browsers=settings.max_browsers,
-        vnc_idle_timeout_s=settings.vnc_idle_timeout_s,
         no_sandbox=getattr(settings, "chromium_no_sandbox", False),
         chromium_cmd=chromium or "chromium",
         browser_liveness_s=getattr(settings, "browser_liveness_s", 0.3),

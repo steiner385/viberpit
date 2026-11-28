@@ -1,9 +1,7 @@
 // The session's detected dev servers (D-18). SessionBody owns the one query: its
-// answer lists the Browser tab even on a host without X11, and the tab's "Dev
-// servers" section renders the same result as a prop — so the lazy Browser tab chunk
-// never imports this module and no shared chunk is split off the entry path. The Open
-// mutation lives in the lazy `devServerHooks.ts`. Neither is in `hooks.ts`, so the
-// ~47 suites that hand-mock `@/api/hooks` never have to learn them.
+// answer lists the Browser tab, and the tab's "Dev servers" section renders the same
+// result as a prop. Not in `hooks.ts`, so the ~47 suites that hand-mock `@/api/hooks`
+// never have to learn it.
 import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from './client'
@@ -21,21 +19,20 @@ export interface SessionDevServers {
 
 /**
  * The session's dev servers. Fetched when the session opens and again when a turn
- * ends; polled only while the Browser tab is actually shown — `?view=browser` and
- * the tab listed (X11 on, or a server already detected) — and the page is visible:
- * React Query's interval never runs in the background. A GET that finds servers
- * costs the edge a `tailscale whois`, so nothing polls behind the user's back.
+ * ends; polled only while the Browser tab is actually shown — `?view=browser` — and
+ * the page is visible: React Query's interval never runs in the background. A GET that
+ * finds servers costs the edge a `tailscale whois`, so nothing polls behind the user's
+ * back.
  */
 export function useSessionDevServers(
-  sessionId: string, busy: boolean, requested: boolean, x11: boolean,
+  sessionId: string, busy: boolean, requested: boolean,
 ): SessionDevServers {
   const { data, refetch } = useQuery({
     queryKey: ['dev-servers', sessionId],
     queryFn: () => api.get<DevServers>(`/sessions/${encodeURIComponent(sessionId)}/dev-servers`),
     retry: false,
     refetchOnWindowFocus: false,
-    refetchInterval: (q) =>
-      requested && (x11 || (q.state.data?.servers?.length ?? 0) > 0) ? DEV_SERVERS_POLL_MS : false,
+    refetchInterval: requested ? DEV_SERVERS_POLL_MS : false,
   })
   // Re-ask whenever the session goes idle (a turn ended), and twice more shortly
   // after — `npm run dev &` is often still starting when the turn ends. Bounded, not

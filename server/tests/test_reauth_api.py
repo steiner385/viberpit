@@ -39,7 +39,6 @@ def _fresh_db(isolated_db):
     coupling these files to whatever ran (or leaked a writer) before them."""
 
 
-
 class FakeReauthManager:
     """Injectable fake for testing the API layer without a real ReauthManager."""
 
@@ -79,7 +78,6 @@ class FakeReauthManager:
             account=s.account,
             started_at=s.started_at,
             message=s.message,
-            vnc_session=s.vnc_session,
         )
 
     async def cancel(self, name: str) -> ReauthState:
@@ -439,25 +437,6 @@ def test_reauth_requires_auth():
     assert resp.status_code == 401
 
 
-def test_reauth_status_returns_vnc_session():
-    """GET reauth status surfaces the vncSession key when a virtual display is live."""
-    fake_rm = FakeReauthManager()
-    fake_rm._state = ReauthState(state="running", vnc_session="__reauth__")
-    with temp_env():
-        _seed_slot("primary")
-        with patch.dict(os.environ, {"VIBERPIT_DB_URL": "sqlite+aiosqlite:///:memory:"}):
-            client = _make_client(fake_rm)
-        with client:
-            resp = client.get("/api/accounts/primary/reauth", headers=IDENTITY_HEADERS)
-    assert resp.status_code == 200
-    assert resp.json()["vncSession"] == "__reauth__"
-
-
-# ---------------------------------------------------------------------------
-# B2c: POST /{name}/reauth/code + mode query param
-# ---------------------------------------------------------------------------
-
-
 def test_reauth_submit_code_returns_state():
     """POST /api/accounts/{name}/reauth/code calls submit_code and returns state dict."""
     fake_rm = FakeReauthManager()
@@ -500,7 +479,7 @@ def test_reauth_submit_code_404_unknown():
 def test_reauth_start_always_uses_setup_token_mode():
     """POST /api/accounts/{name}/reauth always drives the PKCE exchange (#1130) —
 
-    no mode query param, no browser/VNC option. The browser flow (mode="login")
+    no mode query param, no browser option. The browser flow (mode="login")
     is reserved for POST /accounts/add, which needs it to bootstrap a brand-new
     slot; an existing account's reauth never touches it."""
     fake_rm = FakeReauthManager()

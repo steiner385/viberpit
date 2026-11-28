@@ -16,7 +16,6 @@ links:
     - server/ipc/serve.py
     - server/ipc/drain_on_signal.py
     - server/bridge/ws.py
-    - server/bridge/vnc_ws.py
     - src/viberpit/launcher.py
     - src/viberpit/runner.py
     - web/src/ws/client.ts
@@ -55,9 +54,9 @@ never starves under many concurrent sessions (#737, #738).
 
 **Non-goals** — Not a raw PTY byte relay to the browser: the web transcript is a stream of
 *normalized* session events (turns, text deltas, tool calls, permission requests, status)
-rendered by React, not xterm.js terminal emulation over raw bytes. Raw framebuffer streaming
-exists only for the separate X11/VNC (RFB) path used by GUI-tool sessions
-(`server/bridge/vnc_ws.py`), not for the main session terminal. The engine also does not fork or
+rendered by React, not xterm.js terminal emulation over raw bytes. No framebuffer is streamed to
+the web: GUI-tool sessions render on a host display, and the main session terminal has no raw byte
+path. The engine also does not fork or
 patch the `claude` binary — it drives the real binary through the Claude Agent SDK (constitution
 Principle I).
 
@@ -95,5 +94,5 @@ and control-event preservation (#681); event-replay across the attach/reconnect 
 RemoteOrchestrator/RemoteDriver shim for the daemon topology (#118); event-loop-starvation fix on
 the session daemon (#737). Code: `server/sessions/driver.py`, `facade.py`, `events.py`,
 `status.py`, `completion.py`, `failure.py`; `server/ipc/daemon.py`, `serve.py`,
-`drain_on_signal.py`; `server/bridge/ws.py`, `vnc_ws.py`; `web/src/ws/client.ts`,
+`drain_on_signal.py`; `server/bridge/ws.py`; `web/src/ws/client.ts`,
 `web/src/components/session/TranscriptView.tsx`.

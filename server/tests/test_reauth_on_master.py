@@ -24,8 +24,7 @@ def test_reauth_manager_is_in_process_even_in_remote_mode(monkeypatch):
     """The routing decision, isolated from app construction."""
     from server.app import _build_reauth_facade
 
-    facade = _build_reauth_facade(remote_mode=True, x11_getter=lambda: None,
-                                  timeout_s=900.0, reauth_manager=None)
+    facade = _build_reauth_facade(remote_mode=True, timeout_s=900.0, reauth_manager=None)
     assert isinstance(facade, InProcessReauthAdapter), (
         "reauth must run on the master, not proxy to a worker daemon")
     assert not isinstance(facade, RemoteReauthManager)
@@ -34,8 +33,7 @@ def test_reauth_manager_is_in_process_even_in_remote_mode(monkeypatch):
 def test_reauth_manager_is_in_process_in_single_host_mode():
     from server.app import _build_reauth_facade
 
-    facade = _build_reauth_facade(remote_mode=False, x11_getter=lambda: None,
-                                  timeout_s=900.0, reauth_manager=None)
+    facade = _build_reauth_facade(remote_mode=False, timeout_s=900.0, reauth_manager=None)
     assert isinstance(facade, InProcessReauthAdapter)
 
 
@@ -45,25 +43,6 @@ def test_injected_manager_still_wins():
     from server.reauth import ReauthManager
 
     mine = ReauthManager(timeout_s=1.0)
-    facade = _build_reauth_facade(remote_mode=True, x11_getter=lambda: None,
-                                  timeout_s=900.0, reauth_manager=mine)
+    facade = _build_reauth_facade(remote_mode=True, timeout_s=900.0, reauth_manager=mine)
     assert isinstance(facade, InProcessReauthAdapter)
 
-
-def test_x11_getter_is_used_for_the_reauth_display():
-    """The master builds its OWN display manager for reauth; session displays
-    stay on the worker, where the sessions actually run."""
-    from server.app import _build_reauth_facade
-
-    sentinel = object()
-    calls = []
-
-    def getter():
-        calls.append(1)
-        return sentinel
-
-    facade = _build_reauth_facade(remote_mode=True, x11_getter=getter,
-                                  timeout_s=900.0, reauth_manager=None)
-    assert facade is not None
-    # the manager holds the getter, not a resolved value (display is built lazily)
-    assert calls == [], "x11 must be resolved lazily, at reauth time"
