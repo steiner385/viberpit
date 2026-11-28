@@ -29,7 +29,6 @@ import { SessionAriaLive } from './SessionAriaLive'
 import { statusTier } from '@/session/statusTier'
 import { summaryOutcome } from '@/session/turnSummary'
 import { selectRunningSubAgentCount } from '@/session/selectors'
-import { DevServersTab } from '@/features/sessions/browser/DevServersTab'
 import { useSessionDevServers } from '@/api/devServers'
 import { useAccounts, useSessions, useModelApproval, useSetAccountPin, useEngineCapabilities, useResolveSuspectedComplete, useSessionDiff, useSetPrAutofix } from '@/api/hooks'
 import { canUseEngine } from '@/session/engineCapabilities'
@@ -48,6 +47,9 @@ const ChangesTab = lazy(() => import('@/features/sessions/diff/ChangesTab'))
 const FilesTab = lazy(() => import('@/features/sessions/files/FilesTab'))
 /** The PR tab too (D-15): checks, review threads and the merge actions. */
 const PrTab = lazy(() => import('@/features/sessions/pr/PrTab'))
+/** The Browser tab's dev-server panel too: its DevServers code was lazy behind the
+ *  removed viewer, and eager here it lands in the entry chunk (`npm run budget`). */
+const DevServersTab = lazy(() => import('@/features/sessions/browser/DevServersTab').then((m) => ({ default: m.DevServersTab })))
 /** The rail's cards too (D-6): secondary to the transcript, so they load after it. */
 const SessionRail = lazy(() => import('./rail/SessionRail').then((m) => ({ default: m.SessionRail })))
 /** The lost-hold banner (FR-406) too: only a session a restart orphaned ever needs it,
@@ -471,9 +473,11 @@ export function SessionBody({ rt, onClosed }: { rt: SessionRuntime; onClosed?: (
             if (view === 'browser') {
               return (
                 <div id="tab-panel-browser" role="tabpanel" aria-labelledby="tab-browser" className="flex-1 min-h-0">
-                  <DevServersTab sessionId={rt.sessionId}
-                                 displayMode={sessionRecord?.displayMode} displayTargetHost={sessionRecord?.displayTargetHost}
-                                 host={sessionRecord?.host} devServers={devServers} />
+                  <Suspense fallback={<div className="h-full w-full" aria-busy="true" />}>
+                    <DevServersTab sessionId={rt.sessionId}
+                                   displayMode={sessionRecord?.displayMode} displayTargetHost={sessionRecord?.displayTargetHost}
+                                   host={sessionRecord?.host} devServers={devServers} />
+                  </Suspense>
                 </div>
               )
             }

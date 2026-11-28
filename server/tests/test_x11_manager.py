@@ -61,7 +61,7 @@ async def test_stop_display_idempotent(tmp_path):
 @pytest.mark.asyncio
 async def test_launch_browser_respects_cap(tmp_path):
     async def fake_spawn(*argv, **kw): return FakeProc()
-    mgr = X11Manager(DisplayAllocator(100,2,6100), resolution="800x600x24", max_browsers=1,
+    mgr = X11Manager(DisplayAllocator(100,2), resolution="800x600x24", max_browsers=1,
                      spawn=fake_spawn, ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display("S")
     assert await mgr.launch_browser("S", "https://example.com") is True
