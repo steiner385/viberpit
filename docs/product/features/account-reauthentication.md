@@ -31,8 +31,8 @@ MCP-backed tools who need `mcpOAuth` refreshed across accounts.
 
 **Desired outcome** — A one-at-a-time, observable re-auth flow that recovers an expired/logged-out
 account without shell access: the user starts re-auth on an account, receives an authorize URL,
-pastes back the code (headless paste-back OAuth) or drives a browser on a virtual X display viewable
-over web VNC, and the account returns to healthy. A successful re-auth clears the sticky
+pastes back the code (headless paste-back OAuth) or drives a browser on the host's own screen, and
+the account returns to healthy. A successful re-auth clears the sticky
 dead-account / needs-reauth caches so rotation immediately picks the account up again. MCP auth
 follows the same paste-back shape across accounts.
 
@@ -78,7 +78,8 @@ Running re-auth on a worker — it must run on the master and stream the display
   as a blank quota badge later. Tokens minted before #1387 was deployed — the reauth ran against the
   edge's *deployed* build, not the merged one — are narrow-scope and must simply be re-minted.
 - Browser login on the host (#331), now only for **adding** an account (`/accounts/add`, mode
-  `login`): the login browser runs on a virtual X display viewable via web VNC; `auth_login.py`
+  `login`): the login browser opens on the host's own screen (there is no web viewer, so a headless
+  host cannot run it); `auth_login.py`
   prepares a temp Chrome profile with Claude cookies stripped and cleans it up on
   cancel/timeout/error (#745).
 - claude.ai sign-in for Remote Control (`/accounts/{name}/browser-login`, mode `claude_login`): the

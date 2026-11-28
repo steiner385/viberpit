@@ -1633,7 +1633,7 @@ async def reauth_start(
     Always the in-process PKCE/setup-token exchange (issue #1130) — no browser,
     no virtual display, no Chrome profile copy. The account's slot already
     exists, so this only needs to mint a fresh long-lived setup-token; the
-    browser/VNC login (mode="login" on ReauthManager) is reserved for
+    browser login (mode="login" on ReauthManager) is reserved for
     /accounts/add, which still needs it to bootstrap a brand-new slot's full
     OAuth credential — setup_token_oauth.exchange() yields a bare access token,
     with no refresh_token, so it cannot create a new account by itself. The full

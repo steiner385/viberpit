@@ -156,7 +156,7 @@ def test_display_allowlist_rows_are_reads_except_logout():
 
 def test_display_cookie_refused_on_all_sockets(client):
     _display_client(client, _mint(client)["token"])
-    for path in ("/ws", "/ws/vnc?session=x", "/ws/stt"):
+    for path in ("/ws", "/ws/stt"):
         try:
             with client.websocket_connect(path, headers=_OWNER) as ws:
                 ws.receive_text()

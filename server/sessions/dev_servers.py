@@ -16,7 +16,7 @@ and the session match are ``memory_watch``'s (``scan_proc``, ``_subtree``,
      nobody's (the Codex app-server is one per account, shared by every thread; a
      daemon helper), in which case the process's OWN cwd must be inside the session's
      MANAGED worktree (:func:`worktree_session_of`). A process whose own cwd matches
-     ANOTHER session is never claimed, whatever its root. A root itself (the CLI, x11vnc, a proxy) is never a dev server,
+     ANOTHER session is never claimed, whatever its root. A root itself (the CLI, a proxy) is never a dev server,
      and neither is anything below a direct child of a root that launches MCP (the
      session's MCP servers): a non-shell child whose command line names MCP, or a shell
      wrapper (``bash -c "npx …-mcp"``) whose first non-shell program does. A tool shell's
@@ -107,8 +107,8 @@ PREVIEW_LAUNCH_FAILED = "PREVIEW_LAUNCH_FAILED"
 DEV_SERVER_CODES = frozenset({DEV_SERVER_NOT_DETECTED, DEV_SERVER_DETECT_DISABLED,
                               PREVIEW_SESSION_NOT_LIVE, PREVIEW_NO_DISPLAY,
                               PREVIEW_LAUNCH_FAILED})
-#: ``open.reason`` of a ``none`` route: the owning host has no X11 for a ``vnc`` preview.
-NO_ROUTE_NO_DISPLAY = "host_no_display"
+#: ``open.reason`` of a ``none`` route: no link reaches this viewer.
+NO_ROUTE = "no_route"
 
 _LISTEN = "0A"
 _SHELLS = frozenset({"bash", "sh", "dash", "zsh", "fish", "ksh"})
@@ -690,23 +690,22 @@ def _ip_or_none(value: object) -> str | None:
 
 
 def open_route(server: dict, *, client_node: str | None, runner: str,
-               tailnet_ip: str | None, x11: bool = True) -> dict:
+               tailnet_ip: str | None) -> dict:
     """The ``open`` object for one entry, for this viewer (``display_policy`` decides).
 
     ``local-link`` is the detected address itself (``127.0.0.2`` is not ``localhost``).
     ``tailnet-link`` is the host's tailnet IP, never its MagicDNS name: Vite >= 6
     refuses an unlisted ``Host`` name but accepts an IP literal. A bind to one address
     is reachable over the tailnet only when that address IS the tailnet IP. No valid IP
-    → ``vnc``, or ``{kind: "none", reason}`` when the owning host reports no X11
-    (``x11``)."""
+    → ``{kind: "none", reason}``."""
     ip = _ip_or_none(tailnet_ip)
     bind = server.get("bind")
     reachable = ip is not None and (bind == "all" or _ip_or_none(server.get("address")) == ip)
     kind = resolve_preview_route(client_node=client_node, runner=runner,
                                  exposed=bind in ("all", "address"),
-                                 tailnet_reachable=reachable, vnc_available=x11)
+                                 tailnet_reachable=reachable)
     if kind == PREVIEW_NONE:
-        return {"kind": kind, "reason": NO_ROUTE_NO_DISPLAY}
+        return {"kind": kind, "reason": NO_ROUTE}
     port = int(server["port"])
     if kind == PREVIEW_LOCAL:
         return {"kind": kind, "url": server_url(server)}

@@ -1,7 +1,7 @@
 # server/tests/test_daemon_shutdown_x11.py
 """Issue #206 (daemon half): the session daemon must tear down virtual displays on
 shutdown. orchestrator.stop() only cancels background tasks, so without an explicit
-sweep the daemon-owned Xvfb/x11vnc/chrome leak on every restart."""
+sweep the daemon-owned Xvfb/chrome leak on every restart."""
 import types
 
 import pytest
@@ -51,7 +51,7 @@ async def test_daemon_shutdown_tears_down_displays(monkeypatch):
 @pytest.mark.asyncio
 async def test_daemon_startup_reaps_orphan_displays(monkeypatch):
     """Issue #206 (startup half): the daemon swept nothing at boot, so orphaned
-    Xvfb/x11vnc/chrome from a prior SIGKILLed run accumulated. Startup must now both
+    Xvfb/chrome from a prior SIGKILLed run accumulated. Startup must now both
     unlink stale files and reap orphan processes."""
     monkeypatch.setenv("VIBERPIT_DB_URL", "sqlite+aiosqlite:///:memory:")
     x11 = _X11()

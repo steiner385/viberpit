@@ -138,11 +138,6 @@ const { browserLoginMutate } = vi.hoisted(() => ({ browserLoginMutate: vi.fn() }
 vi.mock('./useBrowserLogin', () => ({
   useBrowserLoginAccount: () => ({ mutate: browserLoginMutate, isPending: false }),
 }))
-vi.mock('./ReauthBrowserPanel', () => ({
-  ReauthBrowserPanel: ({ vncSession }: { vncSession: string }) => (
-    <div data-testid="reauth-browser-panel">{vncSession}</div>
-  ),
-}))
 
 const SIGN_IN = /sign in to claude\.ai for kindash \(remote control\)/i
 
@@ -195,13 +190,12 @@ describe('AccountRow — Sign in to claude.ai (Remote Control)', () => {
     render(<AccountsManager />, { wrapper })
     const authUrl = 'https://claude.com/cai/oauth/authorize?code=true&scope=user%3Asessions%3Aclaude_code'
     vi.mocked(hooks.useReauthStatus).mockReturnValue(queryResult(makeReauthState({
-      state: 'awaiting_code', account: 'kindash', authUrl, vncSession: 'reauth' })))
+      state: 'awaiting_code', account: 'kindash', authUrl })))
     await user.click(screen.getByRole('button', { name: SIGN_IN }))
     await waitFor(() =>
       expect(screen.getByRole('link', { name: authUrl })).toHaveAttribute('href', authUrl))
     expect(screen.getByText(/open this link in your browser, where you're signed in to claude\.ai/i))
       .toBeInTheDocument()
-    expect(screen.queryByTestId('reauth-browser-panel')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: SIGN_IN })).not.toBeInTheDocument()
 
     await user.type(screen.getByLabelText('Authorization code for kindash'), 'CODE#STATE')
@@ -216,10 +210,9 @@ describe('AccountRow — Sign in to claude.ai (Remote Control)', () => {
       makeAccount({ status: 'ok', provider: 'anthropic', remoteControlLogin: 'login_needed' })]))
     render(<AccountsManager />, { wrapper })
     vi.mocked(hooks.useReauthStatus).mockReturnValue(queryResult(makeReauthState({
-      state: 'running', account: 'kindash', vncSession: 'reauth' })))
+      state: 'running', account: 'kindash' })))
     await user.click(screen.getByRole('button', { name: SIGN_IN }))
     await waitFor(() => expect(screen.getByText('Verifying the pasted code…')).toBeInTheDocument())
-    expect(screen.queryByTestId('reauth-browser-panel')).not.toBeInTheDocument()
   })
 
   it('says who signed in when the login was for another claude.ai account', () => {
@@ -239,9 +232,8 @@ describe('AccountRow — Sign in to claude.ai (Remote Control)', () => {
       makeAccount({ status: 'needs-reauth', provider: 'anthropic', remoteControlLogin: 'ok' })]))
     render(<AccountsManager />, { wrapper })
     vi.mocked(hooks.useReauthStatus).mockReturnValue(queryResult(makeReauthState({
-      state: 'running', account: 'kindash', vncSession: 'reauth' })))
+      state: 'running', account: 'kindash' })))
     await user.click(screen.getByRole('button', { name: /re-authenticate kindash/i }))
     await waitFor(() => expect(screen.getByText('Verifying the pasted code…')).toBeInTheDocument())
-    expect(screen.queryByTestId('reauth-browser-panel')).not.toBeInTheDocument()
   })
 })

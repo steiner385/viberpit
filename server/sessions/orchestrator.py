@@ -25407,30 +25407,26 @@ class SessionOrchestrator:
             repo_roots=await self._managed_roots())
 
     async def dev_servers(self, session_id: str) -> dict:
-        """``{host, enabled, x11, tailnetIp, servers}``: the dev servers this session
+        """``{host, enabled, tailnetIp, servers}``: the dev servers this session
         started, detected on this — the owning — host (D-18), the host's fleet name, which
         the edge compares with the viewer's tailnet node to route "Open", and its tailnet
         IP (or None). ``KeyError`` for an unknown session. Cached for a few seconds per
         session, so polling stays cheap. ``enabled`` is the kill switch
         (``VIBERPIT_DEV_SERVER_DETECT_ENABLED``): off, nothing is detected and the UI
-        hides the section. ``x11``: whether this host can show a ``vnc`` preview at all,
-        so the edge never offers one that always refuses."""
+        hides the section."""
         self.record(session_id)
         host = self_host_name()
-        x11 = self._x11 is not None
         if not _dev_server_detect_enabled():
-            return {"host": host, "enabled": False, "x11": x11, "tailnetIp": None,
-                    "servers": []}
+            return {"host": host, "enabled": False, "tailnetIp": None, "servers": []}
         servers = await self._detect_dev_servers(session_id, fresh=False)
         # ``tailnetIp``: this host's own tailnet address, for the edge's tailnet-link —
         # only needed (and only looked up) when a server is reachable off loopback.
         ip = (await asyncio.to_thread(_dev_servers.self_tailnet_ip)
               if any(s.get("bind") != "loopback" for s in servers) else None)
-        return {"host": host, "enabled": True, "x11": x11, "tailnetIp": ip,
-                "servers": servers}
+        return {"host": host, "enabled": True, "tailnetIp": ip, "servers": servers}
 
     async def open_dev_server(self, session_id: str, *, port: int) -> dict:
-        """Open a detected dev server in the session's virtual display (D-18 "vnc").
+        """Open a detected dev server in the session's virtual display (Chromium on Xvfb).
 
         Re-detects (never the cache) and refuses a port that is not detected now
         (``DEV_SERVER_NOT_DETECTED``), so the URL can only ever be
@@ -25440,7 +25436,7 @@ class SessionOrchestrator:
         is what stops a session's display, so a display started without one would leak.
         Each Open replaces the previous preview Chromium (one live preview per session);
         a native session's on-demand display is released when its preview browser exits
-        or sits unwatched for the VNC idle timeout (``X11Manager.track_preview``)."""
+        (``X11Manager.track_preview``)."""
         rec = self.record(session_id)
         # No Xvfb lease of its own (native, or remote via the bridge): on-demand display.
         native = rec.display_mode in (DISPLAY_NATIVE, DISPLAY_REMOTE)

@@ -20,10 +20,6 @@ vi.mock('@/api/hooks', () => ({
   useAssessDispatch: vi.fn(() => ({ assess: vi.fn() })),
 }))
 
-// Also mock ReauthBrowserPanel since it needs a VNC connection
-vi.mock('@/features/accounts/ReauthBrowserPanel', () => ({
-  ReauthBrowserPanel: () => <div data-testid="reauth-panel" />,
-}))
 
 function makeCopilotState(overrides: Partial<DeviceCodeState> = {}): DeviceCodeState {
   return { state: 'pending', userCode: null, verificationUri: null, ...overrides }

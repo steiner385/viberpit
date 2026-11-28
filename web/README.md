@@ -33,9 +33,9 @@ Every entry is a top-level folder of `web/src`, except the last: `e2e/` sits at 
 - `lib/` — cross-cutting utilities with no UI: `storageKey.ts`, `utils.ts` (`cn`), formatting,
   swipe/gesture math, dictation.
 - `hooks/` — small standalone hooks not tied to one feature (`useNow`, `usePageVisible`, …).
-- `initiatives/`, `projects/`, `vnc/`, `pwa/`, `obs/` — narrower surfaces: roadmap initiative and
-  incident tracks; dependency panel and onboarding wizard; the noVNC client (zoom, key relay,
-  clipboard); the web-app manifest; browser logging/instrumentation.
+- `initiatives/`, `projects/`, `pwa/`, `obs/` — narrower surfaces: roadmap initiative and
+  incident tracks; dependency panel and onboarding wizard; the web-app manifest; browser
+  logging/instrumentation.
 - `test/` — shared test helpers (`renderApp.tsx`, `factories.ts`, `matchMedia.ts`, `regions.ts`,
   `setup.ts`); this is what a new page's test imports.
 - `__tests__/` — whole-tree guards that walk the source instead of rendering it (`contrast.test.ts`,

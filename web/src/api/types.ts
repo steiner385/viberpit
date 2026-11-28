@@ -9,7 +9,6 @@ export interface ReauthState {
   message?: string | null
   account?: string | null   // the account/slot this operation targets (scopes per-account status)
   startedAt?: number | null
-  vncSession?: string | null
   authUrl?: string | null
 }
 
@@ -413,8 +412,7 @@ export interface Session {
   /** ISO UTC time of the last completed move, or null. */
   movedAt?: string | null
   /** Where the session's GUI renders: 'native' = the runner host's real desktop,
-   *  'virtual' = a pooled Xvfb display viewed over VNC. Null for pre-feature rows
-   *  (read as virtual). */
+   *  'virtual' = a pooled Xvfb display. Null for pre-feature rows (read as virtual). */
   displayMode?: 'native' | 'virtual' | 'remote' | null
   /** The fleet host whose desktop a `remote` session's windows open on; null otherwise. */
   displayTargetHost?: string | null
@@ -1610,8 +1608,7 @@ export interface MoveResult {
 export type DevServerOpen =
   | { kind: 'local-link'; url: string }
   | { kind: 'tailnet-link'; url: string; note?: string }
-  | { kind: 'vnc' }
-  /** No way to open it from this viewer: the session's host has no X11 for `vnc`. */
+  /** No link reaches this viewer. */
   | { kind: 'none'; reason: string }
 
 /** One dev server the session started. `label` and `title` are untrusted text

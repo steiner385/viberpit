@@ -140,10 +140,7 @@ def build_daemon(orchestrator=None):
     from server.sessions.display_bridge import build_display_bridge
     app.state.display_bridge = build_display_bridge(get_settings(), orchestrator._native)
     register_display_bridge(app, app.state.display_bridge)
-    app.state.reauth = ReauthManager(
-        timeout_s=get_settings().reauth_timeout_s,
-        x11=lambda: app.state.x11,
-    )
+    app.state.reauth = ReauthManager(timeout_s=get_settings().reauth_timeout_s)
     register_reauth(app, app.state.reauth)
     register_creds(app)
     from server.mcp_auth import build_default_manager as _build_mcp_auth
@@ -325,7 +322,7 @@ async def daemon_lifespan(app, orchestrator):
         asyncio.create_task(memory_watch.run(), name="session-memory-watch"),
         name="session-memory-watch",
     )
-    # Sweep stale X lock/socket files AND reap orphaned Xvfb/x11vnc/chrome left by a
+    # Sweep stale X lock/socket files AND reap orphaned Xvfb/chrome left by a
     # prior SIGKILLed run (issue #206, startup half). The daemon owns the displays in
     # remote mode yet swept nothing at boot, so orphans accumulated across restarts.
     x11 = getattr(orchestrator, "_x11", None)
@@ -393,7 +390,7 @@ async def daemon_lifespan(app, orchestrator):
                 log.warning("daemon shutdown: codex teardown failed", exc_info=True)
         # Tear down every virtual display before stopping (issue #206, daemon half).
         # orchestrator.stop() only cancels background tasks — it never freed displays,
-        # so the daemon (which owns sessions in remote mode) leaked Xvfb/x11vnc/chrome
+        # so the daemon (which owns sessions in remote mode) leaked Xvfb/chrome
         # on every restart. stop_all() tears them down CONCURRENTLY; the wait_for cap
         # keeps it well inside systemd's TimeoutStopSec (mirrors the edge sweep).
         x11 = getattr(orchestrator, "_x11", None)

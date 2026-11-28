@@ -20,9 +20,9 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>
 }
 
-const ONE = { host: 'h', servers: [{ port: 5173, address: '127.0.0.1', bind: 'loopback', pid: 1, label: 'vite', open: { kind: 'vnc' } }] }
+const ONE = { host: 'h', servers: [{ port: 5173, address: '127.0.0.1', bind: 'loopback', pid: 1, label: 'vite', open: { kind: 'local-link', url: 'http://127.0.0.1:5173/' } }] }
 const NONE = { host: 'h', servers: [] }
-const HIDDEN = { requested: false, x11: true }
+const HIDDEN = { requested: false }
 
 afterEach(() => {
   vi.useRealTimers()
@@ -32,7 +32,7 @@ afterEach(() => {
 describe('useSessionDevServers', () => {
   it('answers the detected servers', async () => {
     const fetchFn = stubFetch([{ body: ONE }])
-    const { result } = renderHook(() => useSessionDevServers('S', false, HIDDEN.requested, HIDDEN.x11), { wrapper })
+    const { result } = renderHook(() => useSessionDevServers('S', false, HIDDEN.requested), { wrapper })
     await waitFor(() => expect(result.current.servers).toHaveLength(1))
     expect(fetchFn).toHaveBeenCalledWith('/api/sessions/S/dev-servers', expect.anything())
   })
@@ -43,7 +43,7 @@ describe('useSessionDevServers', () => {
     ['the shape is not a list', { body: [] }],
   ])('is null (no section) when %s', async (_why, reply) => {
     const fetchFn = stubFetch([reply])
-    const { result } = renderHook(() => useSessionDevServers('S', false, HIDDEN.requested, HIDDEN.x11), { wrapper })
+    const { result } = renderHook(() => useSessionDevServers('S', false, HIDDEN.requested), { wrapper })
     await waitFor(() => expect(fetchFn).toHaveBeenCalled())
     await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
     expect(result.current.servers).toBeNull()
@@ -51,7 +51,7 @@ describe('useSessionDevServers', () => {
 
   it('re-asks when a turn ends', async () => {
     const fetchFn = stubFetch([{ body: NONE }, { body: ONE }])
-    const { result, rerender } = renderHook(({ busy }) => useSessionDevServers('S', busy, HIDDEN.requested, HIDDEN.x11), {
+    const { result, rerender } = renderHook(({ busy }) => useSessionDevServers('S', busy, HIDDEN.requested), {
       wrapper, initialProps: { busy: true },
     })
     await waitFor(() => expect(result.current.servers).toEqual([]))
@@ -62,7 +62,7 @@ describe('useSessionDevServers', () => {
 
   it('switching sessions fetches the new one once', async () => {
     const fetchFn = stubFetch([{ body: NONE }])
-    const { rerender } = renderHook(({ id, busy }) => useSessionDevServers(id, busy, HIDDEN.requested, HIDDEN.x11), {
+    const { rerender } = renderHook(({ id, busy }) => useSessionDevServers(id, busy, HIDDEN.requested), {
       wrapper, initialProps: { id: 'A', busy: true },
     })
     await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1))
@@ -72,15 +72,14 @@ describe('useSessionDevServers', () => {
   })
 
   it.each([
-    ['the tab is not shown', { requested: false, x11: true }, NONE, 1],
-    ['the tab is asked for but not listed (no X11, nothing detected)', { requested: true, x11: false }, NONE, 1],
-    ['the tab is shown on an X11 host', { requested: true, x11: true }, NONE, 3],
-    ['the tab is listed for a detected server', { requested: true, x11: false }, ONE, 3],
+    ['the tab is not shown', { requested: false }, NONE, 1],
+    ['the tab is shown', { requested: true }, NONE, 3],
+    ['the tab is shown for a detected server', { requested: true }, ONE, 3],
   ])('polls only while the Browser tab is shown: %s', async (_why, view, body, calls) => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const fetchFn = stubFetch([{ body }])
     // Mid-turn, so the turn-end retries stay out of the count.
-    renderHook(() => useSessionDevServers('S', true, view.requested, view.x11), { wrapper })
+    renderHook(() => useSessionDevServers('S', true, view.requested), { wrapper })
     await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1))
     for (let i = 0; i < 2; i++) await act(async () => { await vi.advanceTimersByTimeAsync(DEV_SERVERS_POLL_MS) })
     expect(fetchFn).toHaveBeenCalledTimes(calls)
@@ -89,7 +88,7 @@ describe('useSessionDevServers', () => {
   it('after a turn ends, re-asks at once and again at +5 s and +15 s — then stops', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const fetchFn = stubFetch([{ body: NONE }])
-    const { rerender } = renderHook(({ busy }) => useSessionDevServers('S', busy, HIDDEN.requested, HIDDEN.x11), {
+    const { rerender } = renderHook(({ busy }) => useSessionDevServers('S', busy, HIDDEN.requested), {
       wrapper, initialProps: { busy: true },
     })
     await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1))
@@ -106,7 +105,7 @@ describe('useSessionDevServers', () => {
   it('a new turn cancels the pending retries', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const fetchFn = stubFetch([{ body: NONE }])
-    const { rerender } = renderHook(({ busy }) => useSessionDevServers('S', busy, HIDDEN.requested, HIDDEN.x11), {
+    const { rerender } = renderHook(({ busy }) => useSessionDevServers('S', busy, HIDDEN.requested), {
       wrapper, initialProps: { busy: false },
     })
     await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1))

@@ -362,7 +362,7 @@ async def test_held_native_request_persists_and_promotes_native(spawn_env):
     decision either: resolved and persisted at hold time (same helper, same
     precedence), so a human approving it minutes or hours later — or after a daemon
     restart rebuilds the in-memory record from the row via rehydrate — still gets a
-    native session, not a silent fallback to the VNC viewport."""
+    native session, not a silent fallback to the virtual display."""
     x11, native = FakeX11(), FakeNative()
     orch = await _orch(spawn_env, x11, native)
     try:

@@ -6,7 +6,7 @@
  * that. Rendered by `MainPaneSession`. Does NOT render the header or composer.
  */
 
-import { useState, useEffect, useMemo, useRef, useId, lazy, Suspense } from 'react'
+import { useEffect, useMemo, useRef, useId, lazy, Suspense } from 'react'
 import { cn } from '@/lib/utils'
 import { Tabs } from '@/ui/Tabs'
 import type { SessionRuntime } from '@/session/useSessionRuntime'
@@ -29,7 +29,7 @@ import { SessionAriaLive } from './SessionAriaLive'
 import { statusTier } from '@/session/statusTier'
 import { summaryOutcome } from '@/session/turnSummary'
 import { selectRunningSubAgentCount } from '@/session/selectors'
-import { DeferredBrowserTab } from '@/features/sessions/browser/DeferredBrowserTab'
+import { DevServersTab } from '@/features/sessions/browser/DevServersTab'
 import { useSessionDevServers } from '@/api/devServers'
 import { useAccounts, useSessions, useModelApproval, useSetAccountPin, useEngineCapabilities, useResolveSuspectedComplete, useSessionDiff, useSetPrAutofix } from '@/api/hooks'
 import { canUseEngine } from '@/session/engineCapabilities'
@@ -82,10 +82,6 @@ export function SessionBody({ rt, onClosed }: { rt: SessionRuntime; onClosed?: (
   // Per-viewer read state (D-10): this is the live open session, so it is read.
   useAutoMarkViewed(rt.sessionId, sessionRecord?.updatedAt)
 
-  // Whether the x11/browser feature is available on this server.
-  // Starts as false (unknown); set to true only when /api/x11/metrics returns
-  // a metrics object that does NOT have {enabled: false}.
-  const [browserEnabled, setBrowserEnabled] = useState(false)
   // Active view, persisted in `?view=` (see `sessionView.ts`).
   const [requestedView, setView] = useSessionView()
   // The Files tab's open file and line (`?file=&line=`), handed to the lazy pane.
@@ -106,11 +102,13 @@ export function SessionBody({ rt, onClosed }: { rt: SessionRuntime; onClosed?: (
   // The PR tab (D-15) reads the session payload's PRs, so it needs one.
   const prs = sessionRecord?.prs ?? []
   const hasPrs = prs.length > 0
-  // The Browser tab (D-18) is also listed for a session with a detected dev server,
-  // even where the edge has no X11, so a viewer at the desk can still open its links.
-  // Polled only while the Browser tab is shown; the tab renders the same list.
-  const devServers = useSessionDevServers(rt.sessionId, busy, requestedView === 'browser', browserEnabled)
-  const hasBrowser = browserEnabled || (devServers.servers?.length ?? 0) > 0
+  // The Browser tab (D-18) lists a session's dev servers, so a viewer at the desk can open
+  // their links; a native or remote session's windows open on a desktop, so the tab also
+  // offers "Open a browser" there. Polled only while the tab is shown; the tab renders the
+  // same list.
+  const devServers = useSessionDevServers(rt.sessionId, busy, requestedView === 'browser')
+  const desktopWindows = sessionRecord?.displayMode === 'native' || sessionRecord?.displayMode === 'remote'
+  const hasBrowser = desktopWindows || (devServers.servers?.length ?? 0) > 0
   // Transcript paths under the cwd open the Files tab and attach to the dock
   // composer (D-7, `transcript/PathRef`); without a cwd they stay click-to-copy.
   const attachMention = useComposerAttach()
@@ -162,24 +160,6 @@ export function SessionBody({ rt, onClosed }: { rt: SessionRuntime; onClosed?: (
     prevRequestedView.current = requestedView
     if (opened) void refetchDiffSummary({ cancelRefetch: false })
   }, [requestedView, refetchDiffSummary])
-
-  useEffect(() => {
-    let cancelled = false
-    fetch('/api/x11/metrics')
-      .then((r) => r.json())
-      .then((data) => {
-        if (!cancelled && data?.enabled !== false) {
-          setBrowserEnabled(true)
-        }
-      })
-      .catch(() => {
-        // fetch error → keep browserEnabled=false, no Browser tab
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
 
   // An error card's Switch model / Lower effort / Compact (D-19).
   const recovery: ErrorRecovery = {
@@ -491,10 +471,9 @@ export function SessionBody({ rt, onClosed }: { rt: SessionRuntime; onClosed?: (
             if (view === 'browser') {
               return (
                 <div id="tab-panel-browser" role="tabpanel" aria-labelledby="tab-browser" className="flex-1 min-h-0">
-                  <DeferredBrowserTab sessionId={rt.sessionId} statusState={rt.state.status.state}
-                                      displayMode={sessionRecord?.displayMode} displayTargetHost={sessionRecord?.displayTargetHost}
-                                      host={sessionRecord?.host}
-                                      x11Enabled={browserEnabled} devServers={devServers} />
+                  <DevServersTab sessionId={rt.sessionId}
+                                 displayMode={sessionRecord?.displayMode} displayTargetHost={sessionRecord?.displayTargetHost}
+                                 host={sessionRecord?.host} devServers={devServers} />
                 </div>
               )
             }

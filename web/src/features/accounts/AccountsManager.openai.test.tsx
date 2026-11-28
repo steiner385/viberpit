@@ -44,10 +44,6 @@ vi.mock('@/api/hooks', () => ({
   useAssessDispatch: vi.fn(() => ({ assess: vi.fn() })),
 }))
 
-vi.mock('@/features/accounts/ReauthBrowserPanel', () => ({
-  ReauthBrowserPanel: ({ vncSession }: { vncSession: string }) =>
-    <div data-testid="reauth-vnc">{vncSession}</div>,
-}))
 
 const NOOP_MUTATION = { mutate: vi.fn(), isPending: false, isSuccess: false }
 

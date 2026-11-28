@@ -954,8 +954,7 @@ class AutomationContext:
         # every automation session fell back to a pooled Xvfb display even when
         # dispatched on a runner sitting at an attended desktop (#1899). Unlike a
         # browser session (where None means "locality unknown, possibly remote" —
-        # e.g. behind `tailscale serve` fronting, see
-        # docs/product/features/remote-desktop-vnc-x11.md), None here always means
+        # e.g. behind `tailscale serve` fronting), None here always means
         # "no browser, ever" — a request-level "native" needs no locality proof
         # (display_policy.resolve_display_decision), so this is safe without touching
         # that shared decision. ``native_available`` still gates it per-host: a

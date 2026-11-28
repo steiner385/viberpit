@@ -8,7 +8,7 @@
   ``text/html`` within 1 s.
 - ``GET /api/sessions/{id}/dev-servers`` adds an ``open`` route per entry from the
   REQUESTING viewer's verified tailnet node: ``local-link`` on the session's own host,
-  ``tailnet-link`` for a ``0.0.0.0`` bind, else ``vnc``.
+  ``tailnet-link`` for a ``0.0.0.0`` bind, else ``none``.
 - ``POST …/dev-servers/{port}/open`` re-detects, refuses an undetected port, starts the
   session's virtual display on demand (even for a native session) and opens the
   detected URL in it. Person-only, audited ``session.preview_open``.
@@ -177,15 +177,15 @@ def host(tmp_path: Path) -> SimpleNamespace:
     p.add(603, 600, ["bash", "-lc", "pnpm dev"], cwd="/w/a/app")
     p.add(604, 603, ["node", "vite"], cwd="/w/a/app", sockets=(9021,))
     p.listen(9021, "127.0.0.1", 5401)
-    # The daemon's own infrastructure: x11vnc is a direct child (a root), even with
-    # A's cwd — never a dev server.
-    p.add(110, 100, ["x11vnc", "-rfbport", "5901"], cwd="/w/a", sockets=(9030,))
+    # The daemon's own infrastructure: a tmux server is a direct child (a root), even
+    # with A's cwd — never a dev server.
+    p.add(110, 100, ["tmux", "new-session"], cwd="/w/a", sockets=(9030,))
     p.listen(9030, "127.0.0.1", 5901)
     # Postgres on the host: another cgroup, not in any subtree.
     p.add(400, 1, ["postgres"], cwd="/var/lib/postgresql",
           cgroup="0::/system.slice/postgresql.service\n", sockets=(9004,))
     p.listen(9004, "127.0.0.1", 5432)
-    # The VM's VNC, outside the daemon, in A's cwd even: other cgroup, never listed.
+    # The VM's console, outside the daemon, in A's cwd even: other cgroup, never listed.
     p.add(410, 1, ["qemu"], cwd="/w/a", cgroup="0::/machine.slice/win11.scope\n",
           sockets=(9005,))
     p.listen(9005, "127.0.0.1", 5900)
@@ -244,7 +244,7 @@ async def test_detects_only_the_sessions_servers_and_probes_nothing_outside(host
     by_port = {s["port"]: s for s in servers}
     assert sorted(by_port) == [3000, 5173, 5180, 5401, 8080]
     probed = {port for _, port in host.probe.calls}
-    # Review Focus 1: B's server, C's server, Postgres, the VM's VNC, x11vnc, the MCP
+    # Review Focus 1: B's server, C's server, Postgres, the VM's console, tmux, the MCP
     # server, the debug port, port 80 and the unattributed detached process are never
     # even probed.
     assert probed == {3000, 5173, 5180, 5401, 8080, 5199}
@@ -1072,40 +1072,26 @@ _ADDR_LAN = {"port": 5501, "address": "192.168.1.20", "bind": "address", "pid": 
     (_LOOP2, "rocky", None, {"kind": "local-link", "url": "http://127.0.0.2:5174/"}),
     (_V6, "rocky", None, {"kind": "local-link", "url": "http://[::1]:5180/"}),
     (_ALL, "rocky", _IP, {"kind": "local-link", "url": "http://127.0.0.1:8080/"}),
-    (_LOOP, "phone", _IP, {"kind": "vnc"}),
-    (_LOOP, None, _IP, {"kind": "vnc"}),
+    (_LOOP, "phone", _IP, {"kind": "none", "reason": ds.NO_ROUTE}),
+    (_LOOP, None, _IP, {"kind": "none", "reason": ds.NO_ROUTE}),
     # tailnet-link: the host's tailnet IP (Vite accepts IP literals as Host).
     (_ALL, "phone", _IP,
      {"kind": "tailnet-link", "url": f"http://{_IP}:8080/", "note": ds.EXPOSED_NOTE}),
     (_ALL6, None, _IP6,
      {"kind": "tailnet-link", "url": f"http://[{_IP6}]:8081/", "note": ds.EXPOSED_NOTE}),
-    # No known tailnet IP, or not an IP at all (never a name): vnc.
-    (_ALL, "phone", None, {"kind": "vnc"}),
-    (_ALL, "phone", "rocky.tail0dd570.ts.net", {"kind": "vnc"}),
+    # No known tailnet IP, or not an IP at all (never a name): no route.
+    (_ALL, "phone", None, {"kind": "none", "reason": ds.NO_ROUTE}),
+    (_ALL, "phone", "rocky.tail0dd570.ts.net", {"kind": "none", "reason": ds.NO_ROUTE}),
     # One specific address (#3329): the tailnet link only when it IS the tailnet IP;
-    # a LAN-only bind is not reachable over the tailnet, so vnc. Locally, the address.
+    # a LAN-only bind is not reachable over the tailnet, so no route. Locally, the address.
     (_ADDR_TS, "phone", _IP,
      {"kind": "tailnet-link", "url": f"http://{_IP}:5500/", "note": ds.EXPOSED_NOTE}),
-    (_ADDR_LAN, "phone", _IP, {"kind": "vnc"}),
+    (_ADDR_LAN, "phone", _IP, {"kind": "none", "reason": ds.NO_ROUTE}),
     (_ADDR_LAN, "rocky", _IP, {"kind": "local-link", "url": "http://192.168.1.20:5501/"}),
 ])
 def test_open_route(server, client_node, tailnet, expected) -> None:
     assert ds.open_route(server, client_node=client_node, runner="rocky",
                          tailnet_ip=tailnet) == expected
-
-
-@pytest.mark.parametrize("server,client_node,tailnet,expected", [
-    # Final review item 7: a host without X11 has no vnc route to offer.
-    (_LOOP, "phone", _IP, {"kind": "none", "reason": ds.NO_ROUTE_NO_DISPLAY}),
-    (_ALL, "phone", None, {"kind": "none", "reason": ds.NO_ROUTE_NO_DISPLAY}),
-    # The links do not need the host's display.
-    (_LOOP, "rocky", None, {"kind": "local-link", "url": "http://127.0.0.1:5173/"}),
-    (_ALL, "phone", _IP,
-     {"kind": "tailnet-link", "url": f"http://{_IP}:8080/", "note": ds.EXPOSED_NOTE}),
-])
-def test_open_route_without_x11_on_the_host(server, client_node, tailnet, expected) -> None:
-    assert ds.open_route(server, client_node=client_node, runner="rocky",
-                         tailnet_ip=tailnet, x11=False) == expected
 
 
 @pytest.mark.parametrize("own,expected", [
@@ -1196,7 +1182,7 @@ async def test_orchestrator_dev_servers_names_this_host(orch) -> None:
             patch("server.sessions.dev_servers.self_tailnet_ip") as ip:
         res = await orch.o.dev_servers(SID_A)
     # No bind-all server: no tailnet IP is looked up.
-    assert res == {"host": "rocky", "enabled": True, "x11": True, "tailnetIp": None,
+    assert res == {"host": "rocky", "enabled": True, "tailnetIp": None,
                    "servers": orch.found}
     ip.assert_not_called()
     # The managed worktrees are resolved from the same roots as _ensure_session_cwd,
@@ -1280,15 +1266,6 @@ async def test_dev_servers_kill_switch_says_it_is_off(orch, monkeypatch) -> None
     assert orch.calls == [] and orch.o._x11.started == []
     monkeypatch.setenv("VIBERPIT_DEV_SERVER_DETECT_ENABLED", "true")
     assert (await orch.o.dev_servers(SID_A))["enabled"] is True
-
-
-@pytest.mark.asyncio
-async def test_dev_servers_reports_whether_this_host_has_x11(orch) -> None:
-    """Final review item 7: the owning daemon says whether it can show a ``vnc`` preview
-    at all, so the edge never offers a route that always refuses."""
-    assert (await orch.o.dev_servers(SID_A))["x11"] is True
-    orch.o._x11 = None
-    assert (await orch.o.dev_servers(SID_A))["x11"] is False
 
 
 @pytest.mark.asyncio
@@ -1427,10 +1404,8 @@ def real_x11(orch, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             argvs.append(argv)
             await asyncio.sleep(0)  # a real spawn yields: lets concurrent Opens interleave
         return proc
-    mgr = X11Manager(DisplayAllocator(100, 2, 6100), resolution="800x600x24", max_browsers=6,
-                     spawn=spawn, ready_check=lambda d, xa: True,
-                     vnc_ready_check=lambda p: True, run_dir=str(tmp_path),
-                     vnc_idle_timeout_s=0.05)
+    mgr = X11Manager(DisplayAllocator(100, 2), resolution="800x600x24", max_browsers=6,
+                     spawn=spawn, ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     orch.o._x11 = mgr
     return SimpleNamespace(o=orch.o, mgr=mgr, browsers=browsers, argvs=argvs)
 
@@ -1494,61 +1469,6 @@ async def test_a_native_sessions_preview_display_is_released_when_its_browser_ex
     # Xvfb gone and the pool lease back: both displays allocatable again.
     assert real_x11.mgr.metrics()["displays_allocated"] == 0
     assert real_x11.o._records[SID_A].display_mode == DISPLAY_NATIVE
-
-
-@pytest.mark.asyncio
-async def test_a_native_sessions_idle_preview_display_is_released(real_x11) -> None:
-    """Nobody attached a viewer within the VNC idle bound: the preview display goes,
-    the browser with it."""
-    assert (await real_x11.o.open_dev_server(SID_A, port=5173))["ok"] is True
-    for _ in range(100):
-        if real_x11.mgr.display_for(SID_A) is None:
-            break
-        await asyncio.sleep(0.01)
-    assert real_x11.mgr.display_for(SID_A) is None
-    for _ in range(100):  # stop_display forgets the spec first, then kills
-        if not _live(real_x11.browsers):
-            break
-        await asyncio.sleep(0.01)
-    assert _live(real_x11.browsers) == []
-
-
-@pytest.mark.asyncio
-async def test_a_watched_native_preview_display_stays_while_viewed(real_x11) -> None:
-    assert (await real_x11.o.open_dev_server(SID_A, port=5173))["ok"] is True
-    await real_x11.mgr.attach(SID_A)
-    await asyncio.sleep(0.2)  # several idle bounds
-    assert real_x11.mgr.display_for(SID_A) is not None
-    real_x11.mgr.detach(SID_A)
-    for _ in range(100):
-        if real_x11.mgr.display_for(SID_A) is None:
-            break
-        await asyncio.sleep(0.01)
-    assert real_x11.mgr.display_for(SID_A) is None
-
-
-@pytest.mark.asyncio
-async def test_a_native_preview_display_is_released_only_after_a_whole_unwatched_timeout(
-        real_x11) -> None:
-    """Final review item 6: "idle" is unwatched for the WHOLE timeout, measured from the
-    last viewer's detach — not "no viewer at the moment the reaper ticks"."""
-    mgr = real_x11.mgr
-    mgr._vnc_idle_timeout_s = 0.4
-    t0 = time.monotonic()
-    assert (await real_x11.o.open_dev_server(SID_A, port=5173))["ok"] is True
-    await mgr.attach(SID_A)
-    await asyncio.sleep(0.3 - (time.monotonic() - t0))
-    mgr.detach(SID_A)  # watched until t0+0.3
-    await asyncio.sleep(0.55 - (time.monotonic() - t0))
-    # The reaper ticked at ~t0+0.4 with nobody attached, but nobody has been unwatched
-    # for 0.4 s yet: the display stays.
-    assert mgr.display_for(SID_A) is not None
-    for _ in range(150):
-        if mgr.display_for(SID_A) is None:
-            break
-        await asyncio.sleep(0.01)
-    assert mgr.display_for(SID_A) is None
-    assert time.monotonic() - t0 >= 0.3 + 0.4
 
 
 @pytest.mark.asyncio
@@ -1624,9 +1544,8 @@ async def sleeper_x11(tmp_path: Path):
         if argv[0] == "xauth":
             p.exit()
         return p
-    mgr = X11Manager(DisplayAllocator(100, 1, 6100), resolution="800x600x24", max_browsers=6,
-                     spawn=spawn, ready_check=lambda d, xa: True,
-                     vnc_ready_check=lambda p: True, run_dir=str(tmp_path))
+    mgr = X11Manager(DisplayAllocator(100, 1), resolution="800x600x24", max_browsers=6,
+                     spawn=spawn, ready_check=lambda d, xa: True, run_dir=str(tmp_path))
     await mgr.start_display(SID_A)
     try:
         yield SimpleNamespace(mgr=mgr, procs=procs)
@@ -1768,7 +1687,7 @@ async def test_uds_round_trip_runs_on_the_owner_daemon(orch) -> None:
 
 @pytest.mark.asyncio
 async def test_fleet_runs_detection_and_open_on_the_owning_host() -> None:
-    """Review Focus 4: a rocky session's detection and VNC open run on rocky."""
+    """Review Focus 4: a rocky session's detection and open run on rocky."""
     assert {"dev_servers", "open_dev_server"} <= _PER_SESSION
     assert "open_dev_server" in _MOVE_BLOCKED and "dev_servers" not in _MOVE_BLOCKED
 
@@ -1838,9 +1757,9 @@ def _route_client(*, host_name: str = "rocky", error: Exception | None = None,
 _NODE = "server.api.sessions.client_node_name"
 @pytest.mark.parametrize("viewer,tailnet,kinds", [
     ("rocky", _IP, ["local-link", "local-link"]),
-    ("dobby", _IP, ["vnc", "tailnet-link"]),
-    ("phone", None, ["vnc", "vnc"]),
-    (None, _IP, ["vnc", "tailnet-link"]),
+    ("dobby", _IP, ["none", "tailnet-link"]),
+    ("phone", None, ["none", "none"]),
+    (None, _IP, ["none", "tailnet-link"]),
 ])
 def test_get_routes_open_per_viewer(viewer, tailnet, kinds) -> None:
     client, fake = _route_client()
@@ -1863,18 +1782,6 @@ def test_get_says_detection_is_off() -> None:
         r = client.get(f"/api/sessions/{SID}/dev-servers", headers=_H)
     assert r.status_code == 200, r.text
     assert r.json() == {"host": "rocky", "enabled": False, "servers": []}
-
-
-def test_get_offers_no_vnc_route_from_a_host_without_x11() -> None:
-    """Final review item 7: ``vnc`` on a host with no X11 always 409s — offer
-    ``{kind: "none", reason}`` instead; a link that needs no display stays."""
-    client, _ = _route_client(extra={"x11": False})
-    with patch.dict(os.environ, _ENV), patch(_NODE, return_value="phone"), client:
-        r = client.get(f"/api/sessions/{SID}/dev-servers", headers=_H)
-    assert r.status_code == 200, r.text
-    assert [s["open"] for s in r.json()["servers"]] == [
-        {"kind": "none", "reason": ds.NO_ROUTE_NO_DISPLAY},
-        {"kind": "tailnet-link", "url": f"http://{_IP}:8080/", "note": ds.EXPOSED_NOTE}]
 
 
 def test_get_from_the_session_host_links_to_the_detected_address() -> None:
@@ -1913,9 +1820,9 @@ def test_locality_cannot_be_spoofed_by_headers_or_params(monkeypatch) -> None:
         forwarded = client.get(f"/api/sessions/{SID}/dev-servers",
                                headers={**_H, "X-Forwarded-For": claimed})
     assert r.status_code == 200
-    assert [s["open"]["kind"] for s in r.json()["servers"]] == ["vnc", "vnc"]
+    assert [s["open"]["kind"] for s in r.json()["servers"]] == ["none", "none"]
     assert forwarded.status_code == 200, forwarded.text
-    assert [s["open"]["kind"] for s in forwarded.json()["servers"]] == ["vnc", "vnc"]
+    assert [s["open"]["kind"] for s in forwarded.json()["servers"]] == ["none", "none"]
 
 
 def test_get_with_no_servers_skips_the_whois() -> None:

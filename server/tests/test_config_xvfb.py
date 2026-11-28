@@ -7,17 +7,14 @@ def _fresh():
 
 def test_xvfb_defaults(monkeypatch):
     for k in ("VIBERPIT_ENABLE_XVFB","VIBERPIT_DISPLAY_START","VIBERPIT_DISPLAY_COUNT",
-              "VIBERPIT_MAX_BROWSERS","VIBERPIT_VNC_PORT_BASE","VIBERPIT_XVFB_RESOLUTION",
-              "VIBERPIT_VNC_IDLE_TIMEOUT_S"):
+              "VIBERPIT_MAX_BROWSERS","VIBERPIT_XVFB_RESOLUTION"):
         monkeypatch.delenv(k, raising=False)
     s = _fresh()
     assert s.enable_xvfb is False
     assert s.display_start == 100
     assert s.display_count == 12
     assert s.max_browsers == 6
-    assert s.vnc_port_base == 6100
     assert s.xvfb_resolution == "1280x800x24"
-    assert s.vnc_idle_timeout_s == 1800.0
 
 def test_xvfb_env_override(monkeypatch):
     monkeypatch.setenv("VIBERPIT_ENABLE_XVFB", "true")
@@ -25,18 +22,6 @@ def test_xvfb_env_override(monkeypatch):
     s = _fresh()
     assert s.enable_xvfb is True
     assert s.display_count == 4
-
-def test_reauth_virtual_display_defaults_true(monkeypatch):
-    monkeypatch.delenv("VIBERPIT_REAUTH_VIRTUAL_DISPLAY", raising=False)
-    s = _fresh()
-    assert s.reauth_virtual_display is True
-
-
-def test_reauth_virtual_display_env_override(monkeypatch):
-    monkeypatch.setenv("VIBERPIT_REAUTH_VIRTUAL_DISPLAY", "false")
-    s = _fresh()
-    assert s.reauth_virtual_display is False
-
 
 def test_reauth_extensions_unset_means_core_default(monkeypatch):
     monkeypatch.delenv("VIBERPIT_REAUTH_EXTENSIONS", raising=False)

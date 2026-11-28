@@ -17,9 +17,7 @@ class S:  # minimal settings stand-in
     display_start = 100
     display_count = 4
     max_browsers = 2
-    vnc_port_base = 6100
     xvfb_resolution = "800x600x24"
-    vnc_idle_timeout_s = 1800.0
 
 
 def test_disabled_returns_none():
@@ -44,7 +42,7 @@ class _FakeX11:
 
 def test_edge_startup_reaps_orphan_display_processes(tmp_path):
     """Issue #206 (startup half): the edge sweep only unlinked stale files; it must now
-    also reap orphaned Xvfb/x11vnc/chrome processes left by a prior SIGKILLed run."""
+    also reap orphaned Xvfb/chrome processes left by a prior SIGKILLed run."""
     orch = SessionOrchestrator(sdk_factory=fake_sdk_factory())
     app = create_app(orchestrator=orch)
     fake = _FakeX11()

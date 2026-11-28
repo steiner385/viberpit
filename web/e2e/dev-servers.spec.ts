@@ -1,10 +1,10 @@
 /**
  * Dev servers in the Browser tab (D-18). The session's detected dev servers are
- * listed with an Open that goes to the VIEWER's display by the route the server
- * picked: a link opens exactly the server's URL in a new tab, and a `vnc` Open
- * posts the port and switches the tab to the session's display. The tab is listed
- * for a session with a dev server even when the edge has no X11. Neither width
- * scrolls sideways. The API is mocked with `page.route`, like the other session specs.
+ * listed with an Open that goes to the VIEWER's browser: a link opens exactly the
+ * server's URL in a new tab. A native session also offers "Open a browser" for the
+ * desktop its windows open on. The tab is listed for a session with a dev server.
+ * Neither width scrolls sideways. The API is mocked with `page.route`, like the other
+ * session specs.
  */
 import { test, expect, type Page } from '@playwright/test'
 import { replayFrame, wire } from './fixtures/wsFrames'
@@ -19,69 +19,19 @@ const SERVERS = [
     open: { kind: 'local-link', url: 'http://127.0.0.1:5173/' },
   },
   {
-    port: 8080, address: '127.0.0.1', bind: 'all', pid: 4300, label: 'node vite --host',
-    note: 'Also reachable from your network',
-    open: { kind: 'vnc' },
+    port: 8080, address: '0.0.0.0', bind: 'all', pid: 4300, label: 'node vite --host',
+    open: { kind: 'tailnet-link', url: 'http://100.64.0.2:8080/' },
   },
 ]
 
 interface Opts {
-  x11: boolean
   servers?: unknown[]
-  openReply?: { status: number; json: unknown }
-  /** Close the preview stream with this code once it opens (default: hold it open). */
-  vncClose?: number
+  /** The reply to "Open a browser" (`POST /api/sessions/{id}/browser/open`). */
+  browserOpenReply?: { status: number; json: unknown }
 }
 
-async function openSession(page: Page, width: number, { x11, servers = SERVERS, openReply, vncClose }: Opts) {
+async function openSession(page: Page, width: number, { servers = SERVERS, browserOpenReply }: Opts) {
   await page.setViewportSize({ width, height: 900 })
-  // The preview stream (`/ws/vnc`) is a stand-in socket the REAL noVNC accepts:
-  // it opens, sends nothing, and — with `vncClose` — is closed by the "server" as
-  // the daemon closes a preview display that is gone (4404). Not `routeWebSocket`:
-  // noVNC refuses Playwright's routed socket ("Raw channel missing property").
-  // Every other socket goes to the original constructor.
-  await page.addInitScript((closeCode) => {
-    // Playwright's own socket routing (for `/ws`) installs its constructor after
-    // this script; keep ours outermost and route everything else to whichever
-    // constructor was installed last.
-    let Native = window.WebSocket
-    class StandIn extends EventTarget {
-      binaryType = 'blob'; protocol = ''; readyState = 0; url: string
-      onopen: ((e: Event) => void) | null = null
-      onmessage: ((e: Event) => void) | null = null
-      onerror: ((e: Event) => void) | null = null
-      onclose: ((e: CloseEvent) => void) | null = null
-      send = () => {}
-      close = () => { this.finish(1000) }
-      constructor(url: string) {
-        super()
-        this.url = url
-        setTimeout(() => {
-          this.readyState = 1
-          const e = new Event('open')
-          this.dispatchEvent(e)
-          this.onopen?.(e)
-          if (closeCode) setTimeout(() => this.finish(closeCode), 200)
-        }, 50)
-      }
-      finish(code: number) {
-        if (this.readyState === 3) return
-        this.readyState = 3
-        const e = new CloseEvent('close', { code, reason: 'no display', wasClean: true })
-        this.dispatchEvent(e)
-        this.onclose?.(e)
-      }
-    }
-    const Patched = function (url: string | URL, protocols?: string | string[]) {
-      return String(url).includes('/ws/vnc') ? new StandIn(String(url)) : new Native(url, protocols)
-    } as unknown as typeof WebSocket
-    Object.assign(Patched, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3, prototype: Native.prototype })
-    Object.defineProperty(window, 'WebSocket', {
-      configurable: true,
-      get: () => Patched,
-      set: (v: typeof WebSocket) => { Native = v },
-    })
-  }, vncClose ?? 0)
   // `window.open` is recorded, never followed.
   await page.addInitScript(() => {
     const w = window as unknown as { __opened: unknown[][] }
@@ -96,16 +46,12 @@ async function openSession(page: Page, width: number, { x11, servers = SERVERS, 
   }] }))
   await page.route('**/api/config', (route) => route.fulfill({ json: { repoRoot: '', adoptionEnabled: false } }))
   await page.route('**/api/daemon/health', (route) => route.fulfill({ json: { status: 'ok' } }))
-  await page.route('**/api/x11/metrics', (route) => route.fulfill({ json: x11 ? { active_displays: 0 } : { enabled: false } }))
   await page.route(`**/api/sessions/${sid}/diff**`, (route) => route.fulfill({ status: 404, json: { detail: 'no worktree' } }))
-  const posts: string[] = []
-  await page.route(`**/api/sessions/${sid}/dev-servers**`, (route) => {
-    const req = route.request()
-    if (req.method() === 'POST') {
-      posts.push(new URL(req.url()).pathname)
-      return route.fulfill(openReply ?? { json: { ok: true, port: 8080, url: 'http://127.0.0.1:8080/' } })
-    }
-    return route.fulfill({ json: { host: 'dobby', servers } })
+  await page.route(`**/api/sessions/${sid}/dev-servers**`, (route) => route.fulfill({ json: { host: 'dobby', servers } }))
+  const browserOpens: string[] = []
+  await page.route(`**/api/sessions/${sid}/browser/open`, (route) => {
+    browserOpens.push(new URL(route.request().url()).pathname)
+    return route.fulfill(browserOpenReply ?? { json: { ok: true } })
   })
   await page.routeWebSocket('**/ws', (ws) => ws.onMessage((msg) => {
     const frame = JSON.parse(msg.toString()) as { type: string }
@@ -113,7 +59,7 @@ async function openSession(page: Page, width: number, { x11, servers = SERVERS, 
   }))
   await page.goto('/')
   await page.getByRole('button', { name: /open session dev servers/i }).click()
-  return posts
+  return browserOpens
 }
 
 async function noOverflow(page: Page) {
@@ -129,8 +75,8 @@ async function noOverflow(page: Page) {
 const section = (page: Page) => page.getByRole('region', { name: 'Dev servers' })
 
 for (const width of [1440, 390]) {
-  test(`X11 off: the tab is listed for the dev servers, links open as given, vnc opens the viewer at ${width}px`, async ({ page }) => {
-    const posts = await openSession(page, width, { x11: false })
+  test(`the tab lists the dev servers and their links open as given at ${width}px`, async ({ page }) => {
+    const browserOpens = await openSession(page, width, {})
     await page.getByRole('tab', { name: 'Browser' }).click()
     await expect(page).toHaveURL(/view=browser/)
 
@@ -141,53 +87,43 @@ for (const width of [1440, 390]) {
     // The untrusted title is text: the markup shows, nothing runs.
     await expect(list.getByText(/<img src=x/)).toBeVisible()
     expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined()
-    // Nothing streams before an Open.
-    await expect(page.getByLabel('Live browser view')).toHaveCount(0)
     await noOverflow(page)
     await page.screenshot({ path: `/tmp/d18-${width}.png` })
 
     await list.getByRole('button', { name: 'Open :5173 in a new tab' }).click()
+    await list.getByRole('button', { name: 'Open :8080 in a new tab' }).click()
     const opened = await page.evaluate(() => (window as unknown as { __opened: unknown[][] }).__opened)
-    expect(opened).toEqual([['http://127.0.0.1:5173/', '_blank', 'noopener,noreferrer']])
-    expect(posts).toEqual([])
-
-    await list.getByRole('button', { name: "Open :8080 in the session's browser" }).click()
-    await expect(page.getByLabel('Live browser view')).toBeAttached()
-    expect(posts).toEqual([`/api/sessions/${sid}/dev-servers/8080/open`])
+    expect(opened).toEqual([
+      ['http://127.0.0.1:5173/', '_blank', 'noopener,noreferrer'],
+      ['http://100.64.0.2:8080/', '_blank', 'noopener,noreferrer'],
+    ])
+    expect(browserOpens).toEqual([])
     await noOverflow(page)
   })
 }
 
-test('X11 on, nothing detected: the empty state sits above the native notice', async ({ page }) => {
-  await openSession(page, 1440, { x11: true, servers: [] })
+test('nothing detected: the empty state sits above the native notice', async ({ page }) => {
+  await openSession(page, 1440, { servers: [] })
   await page.getByRole('tab', { name: 'Browser' }).click()
   await expect(section(page).getByText(
     'No dev servers detected — when the session starts one (e.g. npm run dev), it shows up here.')).toBeVisible()
   await expect(page.getByText(/opens windows on dobby's desktop/i)).toBeVisible()
 })
 
-test('a refused vnc Open says why in plain words and stays on the list', async ({ page }) => {
+test('Open a browser posts to the session and shows no error on success', async ({ page }) => {
+  const browserOpens = await openSession(page, 1440, {})
+  await page.getByRole('tab', { name: 'Browser' }).click()
+  await page.getByRole('button', { name: 'Open a browser' }).click()
+  await expect.poll(() => browserOpens.length).toBe(1)
+  expect(browserOpens).toEqual([`/api/sessions/${sid}/browser/open`])
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('a refused Open a browser says why in plain words', async ({ page }) => {
   await openSession(page, 390, {
-    x11: true,
-    openReply: { status: 409, json: { detail: { code: 'PREVIEW_NO_DISPLAY', message: 'x11 disabled' } } },
+    browserOpenReply: { status: 409, json: { detail: 'native display unavailable' } },
   })
   await page.getByRole('tab', { name: 'Browser' }).click()
-  await section(page).getByRole('button', { name: "Open :8080 in the session's browser" }).click()
-  await expect(section(page).getByRole('alert')).toHaveText(/^No preview open/)
-  await expect(page.getByLabel('Live browser view')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Open a browser' }).click()
+  await expect(page.getByRole('alert')).toHaveText(/^The host desktop is not available/)
 })
-
-test('a native preview whose display is gone (4404) reads "No preview open" — real noVNC, not a reconnect loop', async ({ page }) => {
-  const errors: string[] = []
-  page.on('pageerror', (e) => errors.push(e.message))
-  await openSession(page, 1440, { x11: true, vncClose: 4404 })
-  await page.getByRole('tab', { name: 'Browser' }).click()
-  await section(page).getByRole('button', { name: "Open :8080 in the session's browser" }).click()
-  await expect(section(page).getByRole('status')).toHaveText('No preview open')
-  await expect(page.getByLabel('Live browser view')).toHaveCount(0)
-  await expect(page.getByText('Reconnecting…')).toHaveCount(0)
-  await expect(page.getByText(/opens windows on dobby's desktop/i)).toBeVisible()
-  // noVNC took the socket and failed cleanly — no exception (e.g. a refused channel).
-  expect(errors).toEqual([])
-})
-

@@ -260,7 +260,7 @@ class Session(Base):
     # config — the same mistake archive_root exists to prevent.
     host: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
     # Where this session's GUI renders: "native" (the runner host's real X display)
-    # or "virtual" (a pooled Xvfb display viewed over VNC). Decided once at spawn from
+    # or "virtual" (a pooled Xvfb display). Decided once at spawn from
     # the requesting client's locality and honoured on every rehydrate. NULL = created
     # before this column existed → treated as virtual. Nullable so init_db backfills
     # without a migration. Design: docs/superpowers/specs/2026-09-06-native-display-routing-design.md

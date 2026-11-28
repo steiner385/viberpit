@@ -24,8 +24,7 @@ SHA = "abc1234"
 
 
 def _body(**over) -> str:
-    d = {"status": "ok", "sha": SHA, "busy": False, "activeSessions": 0,
-         "vncAttached": False}
+    d = {"status": "ok", "sha": SHA, "busy": False, "activeSessions": 0}
     d.update(over)
     return json.dumps(d, separators=(",", ":"))
 
