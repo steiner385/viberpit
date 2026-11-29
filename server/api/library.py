@@ -657,13 +657,13 @@ async def lift_connector(key: str, body: LiftBody,
         raise HTTPException(status_code=409, detail={"error": "no_url"})
     url = chosen.url
     servers = (await asyncio.to_thread(scan.list_mcp_servers))["servers"]
-    want = connectors._normalize_url(url)
+    want = connectors.normalize_url(url)
     server_name = None
     for s in servers:
         cfg_url = s["config"].get("url") if s["source"] == "user" else None
         if isinstance(cfg_url, str) and cfg_url.strip():
             try:
-                if connectors._normalize_url(cfg_url) == want:
+                if connectors.normalize_url(cfg_url) == want:
                     server_name = s["name"]
                     break
             except ValueError:

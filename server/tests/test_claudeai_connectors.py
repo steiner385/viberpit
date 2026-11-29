@@ -58,6 +58,11 @@ def test_connector_key_normalizes_url():
     assert c.connector_key({"url": ""}) is None
 
 
+def test_connector_key_strips_query_userinfo_fragment():
+    key = c.connector_key({"url": "https://user:pw@Host.example/mcp/?token=SECRET#x"})
+    assert key == "url:https://host.example/mcp"
+
+
 @pytest.mark.asyncio
 async def test_inventory_parses_entries():
     _seed("alpha")

@@ -133,3 +133,21 @@ def test_lift_reuses_existing_server_with_same_url(client, home):
     assert r.json() == {"server_name": "mine", "created": False}
     assert set(_servers(home)) == {"mine"}
     assert lifted.load()["dir:gmail"].server_name == "mine"
+
+
+def test_lift_url_keyed_connector_never_audits_query(client, home, monkeypatch):
+    async def inv(*, refresh=False):
+        return [_inv("a", _conn(key="url:https://mcp.example.com/gmail", url=URL))]
+
+    monkeypatch.setattr(library.connectors, "inventory", inv)
+    r = _lift(client, key="url:https://mcp.example.com/gmail")
+    assert r.status_code == 200 and r.json()["created"] is True
+    assert _servers(home)["gmail-tools"] == {"type": "http", "url": URL}
+    audits = _audits(client, "claudeai_connector_lifted")
+    assert audits and "SECRET" not in json.dumps(audits)
+
+
+def test_lift_config_unreadable_409(client, home):
+    (home / "home" / "store" / "claude.shared.json").write_text("not json")
+    r = _lift(client)
+    assert r.status_code == 409 and r.json()["error"] == "config_unreadable"

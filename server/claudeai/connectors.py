@@ -57,10 +57,12 @@ class AccountConnectors:
     fetched_at: datetime
 
 
-def _normalize_url(url: str) -> str:
-    """Lower-case scheme and host, strip the trailing ``/``."""
+def normalize_url(url: str) -> str:
+    """Lower-case scheme and host, strip the trailing ``/``; drop userinfo, query and fragment
+    so the result is safe to use in keys, audit details and API responses."""
     parts = httpx.URL(url.strip())
-    return str(parts.copy_with(scheme=parts.scheme.lower(), host=parts.host.lower())).rstrip("/")
+    return str(parts.copy_with(scheme=parts.scheme.lower(), host=parts.host.lower(), userinfo=b"",
+                               query=None, fragment=None)).rstrip("/")
 
 
 def connector_key(entry: Mapping[str, Any]) -> str | None:
@@ -72,7 +74,7 @@ def connector_key(entry: Mapping[str, Any]) -> str | None:
     url = entry.get("url")
     if isinstance(url, str) and url.strip():
         try:
-            return f"url:{_normalize_url(url)}"
+            return f"url:{normalize_url(url)}"
         except (httpx.InvalidURL, ValueError):
             return None
     return None
