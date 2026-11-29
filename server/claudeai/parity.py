@@ -40,7 +40,8 @@ def _connector_rows(inv: Iterable[AccountConnectors], lifted: Mapping[str, LiftR
     keys = sorted({k for per in held.values() for k in per})
     rows: list[ParityRow] = []
     for key in keys:
-        label_src = next(held[a][key] for a in accounts if key in held.get(a, {}))
+        label_src = next((held[a][key] for a in accounts if key in held.get(a, {})),
+                         next(h[key] for h in held.values() if key in h))
         record = lifted.get(key)
         if record is not None and record.server_name in authed_servers:
             rows.append(ParityRow("connector", key, label_src.display_name, "shared",

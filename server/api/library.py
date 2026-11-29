@@ -620,8 +620,7 @@ async def get_mcp(_identity: str = Depends(current_identity)) -> dict:
 @router.get("/parity")
 async def get_parity(refresh: bool = False, _identity: str = Depends(current_identity)) -> dict:
     """Per-account matrix of claude.ai connectors, skills and agents (account parity)."""
-    names = sorted(n for n, provider in await asyncio.to_thread(accounts.all_accounts)
-                   if provider == "anthropic")
+    names = await asyncio.to_thread(connectors.anthropic_account_names)
     inv = await connectors.inventory(refresh=refresh)
     servers = (await asyncio.to_thread(scan.list_mcp_servers))["servers"]
     grants = await _server_grants(servers)

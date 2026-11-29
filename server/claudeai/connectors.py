@@ -147,11 +147,16 @@ def clear_cache() -> None:
     _cache.clear()
 
 
+def anthropic_account_names() -> list[str]:
+    """The sorted claude.ai (Anthropic) account names — the parity columns. Blocking."""
+    return sorted(n for n, prov in accounts.all_accounts()
+                  if prov == account_registry.PROVIDER_ANTHROPIC)
+
+
 async def inventory(*, refresh: bool = False) -> list[AccountConnectors]:
     """Every Anthropic account's connectors, cached in memory for ``CACHE_TTL_S`` per
     account; ``refresh=True`` bypasses the cache."""
-    names = sorted(n for n, prov in accounts.all_accounts()
-                   if prov == account_registry.PROVIDER_ANTHROPIC)
+    names = anthropic_account_names()
     now = time.monotonic()
     stale = [n for n in names
              if refresh or n not in _cache or now - _cache[n][0] >= CACHE_TTL_S]
