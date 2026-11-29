@@ -5,6 +5,7 @@ which run the ``claude plugin`` CLI on every host through the daemon RPC."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 import re
@@ -17,7 +18,8 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from viberpit import accounts, brand, creds
+from viberpit import accounts, brand, configdir, creds
+from server.claudeai import connectors, lifted, parity
 from server.audit import record_audit
 from server.auth.identity import human_gate_via
 from server.auth.middleware import current_identity
@@ -562,11 +564,8 @@ async def _live_session_ids() -> set[str]:
             select(SessionRow.id).where(SessionRow.status.not_in(INACTIVE_SESSION_STATUSES)))).scalars())
 
 
-@router.get("/mcp")
-async def get_mcp(_identity: str = Depends(current_identity)) -> dict:
-    out = scan.list_mcp_servers(status_rows=await _status_rows())
-    enabled = await _enabled_accounts()
-    live = await _live_session_ids()
+async def _grant_inputs() -> tuple[dict, dict]:
+    """The shared MCP credential store and grant-health rows, each tolerant of being unreadable."""
     try:
         store = await asyncio.to_thread(creds.read_shared_mcp)
     except Exception:
@@ -581,11 +580,33 @@ async def get_mcp(_identity: str = Depends(current_identity)) -> dict:
         # Health only refines the grant state; the MCP list must not fail without it.
         log.warning("mcp grant health unreadable; reporting grants without it", exc_info=True)
         health = {}
+    return store, health
+
+
+def _grant_of(server: dict, store: dict, health: dict, now_ms: int) -> tuple[str | None, dict | None, mcp_overall.Grant]:
+    """``(cli key, health row, grant)`` for one server; no knowable CLI key means no grant lookup."""
+    key = mcp_grants.key_for(server)
+    hrow = health.get(key) if key else None
+    grant = mcp_overall.grant_state(store, key=key, now_ms=now_ms, health=hrow) if key else "none"
+    return key, hrow, grant
+
+
+async def _server_grants(servers: list[dict]) -> dict[str, mcp_overall.Grant]:
+    """Grant state keyed by server name."""
+    store, health = await _grant_inputs()
+    now_ms = int(time.time() * 1000)
+    return {s["name"]: _grant_of(s, store, health, now_ms)[2] for s in servers}
+
+
+@router.get("/mcp")
+async def get_mcp(_identity: str = Depends(current_identity)) -> dict:
+    out = scan.list_mcp_servers(status_rows=await _status_rows())
+    enabled = await _enabled_accounts()
+    live = await _live_session_ids()
+    store, health = await _grant_inputs()
     now_ms = int(time.time() * 1000)
     for server in out["servers"]:
-        key = mcp_grants.key_for(server)  # None: no knowable CLI key, so no grant lookup
-        hrow = health.get(key) if key else None
-        grant = mcp_overall.grant_state(store, key=key, now_ms=now_ms, health=hrow) if key else "none"
+        key, hrow, grant = _grant_of(server, store, health, now_ms)
         for row in server["status"]:
             row["counted"] = mcp_overall.counted(row, enabled_accounts=enabled, live_session_ids=live, now_ms=now_ms)
         server["overall"] = mcp_overall.derive_overall(
@@ -594,6 +615,24 @@ async def get_mcp(_identity: str = Depends(current_identity)) -> dict:
             expires_at_ms=mcp_overall.best_expiry(store, key=key) if key else None,
             refresh_error=mcp_overall.refresh_error_for(grant, hrow))
     return out
+
+
+@router.get("/parity")
+async def get_parity(refresh: bool = False, _identity: str = Depends(current_identity)) -> dict:
+    """Per-account matrix of claude.ai connectors, skills and agents (account parity)."""
+    names = sorted(n for n, provider in await asyncio.to_thread(accounts.all_accounts)
+                   if provider == "anthropic")
+    inv = await connectors.inventory(refresh=refresh)
+    servers = (await asyncio.to_thread(scan.list_mcp_servers))["servers"]
+    grants = await _server_grants(servers)
+    authed = {name for name, grant in grants.items() if grant in ("live", "expiring")}
+    private = {n: await asyncio.to_thread(configdir.private_user_dirs, n) for n in names}
+    skills = [s["name"] for s in (await asyncio.to_thread(scan.list_skills))["skills"]
+              if s["source"] == "user"]
+    agents = await asyncio.to_thread(parity.shared_agent_names)
+    rows = parity.build_parity(inv, await asyncio.to_thread(lifted.load), authed, private, names,
+                               skills=skills, agents=agents)
+    return {"accounts": names, "rows": [dataclasses.asdict(r) for r in rows]}
 
 
 class McpTestBody(BaseModel):
