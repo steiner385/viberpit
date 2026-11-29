@@ -23,6 +23,8 @@ const MATRIX: ParityMatrix = {
       cells: { alpha: 'present', beta: 'missing' } },
     { kind: 'connector', key: 'dir:abc', label: 'Linear', identity: 'shared',
       cells: { alpha: 'present', beta: 'needs_relogin' } },
+    { kind: 'connector', key: 'dir:pend', label: 'Slack', identity: 'lifted_pending', server_name: 'slack-tools',
+      cells: { alpha: 'present', beta: 'missing' } },
     { kind: 'skill', key: 'skill:lint', label: 'lint', identity: 'shared',
       cells: { alpha: 'present', beta: 'private_copy' } },
   ],
@@ -68,7 +70,7 @@ describe('AccountParitySection', () => {
     expect(link).toHaveAttribute('href', 'https://claude.ai/settings/connectors')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
-    expect(screen.getByText('Sign in to beta on claude.ai first')).toBeInTheDocument()
+    expect(screen.getAllByText('Sign in to beta on claude.ai first').length).toBeGreaterThan(0)
   })
 
   it('offers lift only on per-account connectors', () => {
@@ -110,7 +112,33 @@ describe('AccountParitySection', () => {
     await user.click(screen.getByRole('button', { name: 'Use in all sessions: Notion' }))
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Use in all sessions' }))
     const row = screen.getByRole('rowheader', { name: /Notion/ })
-    expect(within(row).getByRole('alert')).toHaveTextContent(/no URL/i)
+    expect(within(row).queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent(/no URL/i)
+  })
+
+  it('keeps buttons and errors out of the row header so cells do not re-announce them', async () => {
+    const user = userEvent.setup()
+    mutate.mockImplementation((_v, opts) => opts.onError({ detail: { code: 'no_url' } }))
+    render(<AccountParitySection />)
+    expect(screen.getAllByRole('columnheader', { name: 'Actions' })).toHaveLength(2)
+    const header = screen.getByRole('rowheader', { name: /Notion/ })
+    expect(within(header).queryByRole('button')).toBeNull()
+    const tr = header.closest('tr') as HTMLElement
+    expect(within(tr).getByRole('button', { name: 'Use in all sessions: Notion' })).toBeInTheDocument()
+    await user.click(within(tr).getByRole('button', { name: 'Use in all sessions: Notion' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Use in all sessions' }))
+    expect(within(tr).getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('shows a lifted-but-unsigned connector as pending with a Finish sign-in action', async () => {
+    const user = userEvent.setup()
+    render(<AccountParitySection />)
+    expect(screen.getByText('Lifted — sign in to finish')).toBeInTheDocument()
+    // Not offered a second lift.
+    expect(screen.queryByRole('button', { name: 'Use in all sessions: Slack' })).toBeNull()
+    expect(screen.queryByText('auth-flow:slack-tools')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Finish sign-in: Slack' }))
+    expect(screen.getByText('auth-flow:slack-tools')).toBeInTheDocument()
   })
 
   it('Refresh is one-shot: each click fires one refresh request; the query stays refresh-free', async () => {

@@ -53,7 +53,10 @@ Conversations, projects and memories are out of scope.
 `dir:<directory_entry_id>`, else `url:<normalized url>` with userinfo, query and fragment dropped,
 so a key never carries a secret into audit details or API responses. rocky needs no propagation: it
 mounts dobby's `~/.claude` and `~/.claude-accounts` (`docs/runbooks/rocky-session-host.md`). Lift is
-refused on a worker host.
+refused on a worker host. Refresh is on demand (the Refresh button) plus a 15-minute in-memory cache;
+there is no background refresh. A lifted connector not yet signed in shows as "Lifted — sign in to
+finish" with a Finish sign-in action. Lift reuses an existing shared server only when its URL
+matches the Claude CLI's dedupe signature (query included), so the CLI suppresses the claude.ai copy.
 
 **Evidence** — `src/viberpit/configdir.py` (`SHARE_ALLOWLIST`, `SHARED_USER_DIRS`,
 `private_user_dirs`); `server/claudeai/connectors.py` (inventory, `connector_key`,

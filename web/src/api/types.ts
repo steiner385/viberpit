@@ -1248,8 +1248,10 @@ export interface ParityRow {
   /** `dir:<uuid>` or `url:<https url>` for connectors. */
   key: string
   label: string
-  identity: 'shared' | 'per_account'
+  identity: 'shared' | 'per_account' | 'lifted_pending'
   cells: Record<string, ParityCellState>
+  /** Only for `lifted_pending`: the shared server still awaiting sign-in. */
+  server_name?: string | null
 }
 
 export interface ParityMatrix {

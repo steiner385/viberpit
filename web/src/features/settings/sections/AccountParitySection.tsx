@@ -24,10 +24,17 @@ const KINDS: { kind: ParityRow['kind']; title: string }[] = [
   { kind: 'agent', title: 'Agents' },
 ]
 
+const IDENTITY_LABEL: Record<ParityRow['identity'], string> = {
+  shared: 'Shared (one sign-in)',
+  per_account: 'Per account',
+  lifted_pending: 'Lifted — sign in to finish',
+}
+
 const LIFT_ERRORS: Record<string, string> = {
   confirm_required: 'Confirmation is required.',
   worker_read_only: 'This host is read-only; lift it from the primary host.',
   no_url: 'This connector has no URL, so it cannot be shared.',
+  invalid_config: 'This connector’s URL is not valid for a shared server.',
   config_unreadable: 'The shared MCP config could not be read.',
 }
 
@@ -135,6 +142,7 @@ export default function AccountParitySection() {
                   {data.accounts.map((a) => (
                     <th key={a} scope="col" className="px-2 py-1 font-normal">{a}</th>
                   ))}
+                  <th scope="col" className="px-2 py-1 font-normal"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -143,26 +151,39 @@ export default function AccountParitySection() {
                     <th scope="row" className="px-2 py-2 text-left font-normal">
                       <div className="font-medium break-all">{row.label}</div>
                       <span className="text-xs px-1.5 py-0.5 rounded-full border border-edge text-ink-muted">
-                        {row.identity === 'shared' ? 'Shared (one sign-in)' : 'Per account'}
+                        {IDENTITY_LABEL[row.identity]}
                       </span>
+                    </th>
+                    {data.accounts.map((a) => (
+                      <Cell key={a} state={row.cells[a]} account={a} row={row} />
+                    ))}
+                    <td className="px-2 py-2 align-top text-xs font-normal">
                       {row.kind === 'connector' && row.identity === 'per_account' && (
-                        <div className="mt-1">
-                          <button
-                            type="button"
-                            aria-label={`Use in all sessions: ${row.label}`}
-                            disabled={lift.isPending}
-                            onClick={() => void startLift(row)}
-                            className="rounded border border-edge-strong px-2 py-1 text-xs font-normal hover:bg-surface-raised disabled:opacity-40"
-                          >
-                            Use in all sessions
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Use in all sessions: ${row.label}`}
+                          disabled={lift.isPending}
+                          onClick={() => void startLift(row)}
+                          className="rounded border border-edge-strong px-2 py-1 text-xs font-normal hover:bg-surface-raised disabled:opacity-40"
+                        >
+                          Use in all sessions
+                        </button>
+                      )}
+                      {row.identity === 'lifted_pending' && row.server_name && !signIn[row.key] && (
+                        <button
+                          type="button"
+                          aria-label={`Finish sign-in: ${row.label}`}
+                          onClick={() => setSignIn((s) => ({ ...s, [row.key]: row.server_name as string }))}
+                          className="rounded border border-edge-strong px-2 py-1 text-xs font-normal hover:bg-surface-raised"
+                        >
+                          Finish sign-in
+                        </button>
                       )}
                       {errors[row.key] && (
-                        <p className="mt-1 text-xs text-danger font-normal" role="alert">{errors[row.key]}</p>
+                        <p className="mt-1 text-xs text-danger" role="alert">{errors[row.key]}</p>
                       )}
                       {signIn[row.key] && (
-                        <div className="mt-1 font-normal">
+                        <div className="mt-1">
                           <p className="text-xs text-ink-muted">
                             Shared. Sign in once to finish setting up {signIn[row.key]}.
                           </p>
@@ -179,10 +200,7 @@ export default function AccountParitySection() {
                           </button>
                         </div>
                       )}
-                    </th>
-                    {data.accounts.map((a) => (
-                      <Cell key={a} state={row.cells[a]} account={a} row={row} />
-                    ))}
+                    </td>
                   </tr>
                 ))}
               </tbody>
