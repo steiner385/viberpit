@@ -141,13 +141,14 @@ def remote_control_slot_ready(account: str) -> bool:
             and organization_uuid(account) is not None)
 
 
-def _usable_access_token(blob: dict, *, skew_s: float) -> str | None:
-    """The blob's access token when it carries the Remote Control scope and outlives
-    *skew_s*, else None."""
+def _usable_access_token(blob: dict, *, skew_s: float,
+                         scope: str = _accounts.REMOTE_CONTROL_SCOPE) -> str | None:
+    """The blob's access token when it carries *scope* (default: the Remote Control scope)
+    and outlives *skew_s*, else None."""
     tok = blob.get("accessToken")
     if not isinstance(tok, str) or not tok:
         return None
-    if _accounts.REMOTE_CONTROL_SCOPE not in (blob.get("scopes") or []):
+    if scope not in (blob.get("scopes") or []):
         return None
     expires = blob.get("expiresAt")
     if not isinstance(expires, (int, float)) or expires - time.time() * 1000 <= skew_s * 1000:
@@ -204,6 +205,19 @@ def slot_access_token(account: str) -> str | None:
         return env.token if env is not None else None
     cred = slot_remote_control_credential(account)
     return cred[0] if cred is not None else None
+
+
+def slot_access_token_for_scope(account: str, scope: str) -> str | None:
+    """*account*'s browser-login slot access token when it carries *scope* and is not
+    expired, else None. Authority only: a broker runner holds no slot and answers None.
+    Reads only; never refreshes. A secret: never log it."""
+    if _accounts.runner_uses_envelope(account):
+        return None
+    try:
+        blob = read_json(_paths.slot_path(account))
+    except (OSError, ValueError):
+        return None
+    return _usable_access_token(blob, skew_s=0, scope=scope) if isinstance(blob, dict) else None
 
 
 def remote_control_env_for(account: str, *, allow_refresh: bool = True) -> dict[str, str] | None:
