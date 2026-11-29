@@ -178,7 +178,8 @@ def issue_states(repo: str, numbers: Sequence[int], *,
         proc = run(["api", "graphql", "-f", f"query={query}"])
         if proc.returncode != 0:
             log_gh_failure(log, proc.stderr,
-                           "github.issue_states_failed repo=%s: %s", repo, proc.stderr.strip())
+                           "github.issue_states_failed repo=%s: %s", repo, proc.stderr.strip(),
+                           demote_edge_failures=True)
             return {}
         repo_data = (json.loads(proc.stdout).get("data") or {}).get("repository") or {}
         out: dict[int, tuple[bool, str | None]] = {}

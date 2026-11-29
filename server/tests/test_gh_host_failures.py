@@ -331,14 +331,27 @@ def test_two_owners_are_one_lineage(caplog, monkeypatch):
 # --------------------------------------------------------------------------
 
 def test_a_failure_about_the_target_still_names_the_target(caplog):
-    """The collapse is for HOST conditions only. A 502 against one repo is that
-    repo's problem and must keep reporting at WARNING with its detail."""
+    """The collapse is for HOST conditions only. A 403 against one repo is that
+    repo's problem and must keep reporting at WARNING with its detail. (A 5xx
+    is GitHub's edge, demoted to INFO by ci_issues — see the 504 test below.)"""
     with caplog.at_level(logging.DEBUG, logger=ci_issues.log.name):
-        ci_issues.issue_states("o/r", [7], run=_runner(STDERR_UNRELATED))
+        ci_issues.issue_states("o/r", [7], run=_runner(STDERR_UNRELATED_NOT_5XX))
     warned = [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert len(warned) == 1
     assert warned[0].getMessage() == (
-        "github.issue_states_failed repo=o/r: gh: Bad Gateway (HTTP 502)")
+        "github.issue_states_failed repo=o/r: "
+        "gh: Resource not accessible by integration (HTTP 403)")
+
+
+def test_a_github_edge_504_through_issue_states_is_info_not_a_warning(caplog):
+    """#3574: issue_states runs on every triage tick, so a GitHub GraphQL edge
+    504 is an outage to retry next tick, not an auto-error. Still returns {}."""
+    with caplog.at_level(logging.DEBUG, logger=ci_issues.log.name):
+        result = ci_issues.issue_states("o/r", [7], run=_runner("gh: HTTP 504"))
+    assert result == {}
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.INFO] == [
+        "github.issue_states_failed repo=o/r: gh: HTTP 504"]
 
 
 def test_a_new_condition_reports_promptly_while_another_is_latched(caplog):

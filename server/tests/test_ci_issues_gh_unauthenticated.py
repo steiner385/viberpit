@@ -131,9 +131,9 @@ def test_an_unrelated_failure_keeps_its_exact_message(caplog):
 
 def test_unrelated_issue_states_failure_keeps_its_exact_message(caplog):
     with caplog.at_level(logging.DEBUG, logger=ci_issues.log.name):
-        ci_issues.issue_states("o/r", [7], run=_runner(stderr="gh: Bad Gateway (HTTP 502)"))
+        ci_issues.issue_states("o/r", [7], run=_runner(stderr="gh: Not Found (HTTP 404)"))
     assert _warnings(caplog)[0].getMessage() == (
-        "github.issue_states_failed repo=o/r: gh: Bad Gateway (HTTP 502)")
+        "github.issue_states_failed repo=o/r: gh: Not Found (HTTP 404)")
 
 
 def test_unrelated_create_and_pr_comment_messages_are_unchanged(caplog):
