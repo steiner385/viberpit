@@ -5,14 +5,15 @@ import type { ParityMatrix } from '@/api/types'
 
 vi.mock('@/api/hooks', () => ({
   useAccountParity: vi.fn(),
+  useRefreshAccountParity: vi.fn(),
   useLiftConnector: vi.fn(),
 }))
 vi.mock('./McpAuthFlow', () => ({
   McpAuthFlow: ({ server }: { server: string }) => <div>auth-flow:{server}</div>,
 }))
 
-import { AccountParitySection } from './AccountParitySection'
-import { useAccountParity, useLiftConnector } from '@/api/hooks'
+import AccountParitySection from './AccountParitySection'
+import { useAccountParity, useLiftConnector, useRefreshAccountParity } from '@/api/hooks'
 import { queryResult, mutationResult } from '@/test/reactQuery'
 
 const MATRIX: ParityMatrix = {
@@ -29,9 +30,11 @@ const MATRIX: ParityMatrix = {
 
 const mutate = vi.fn()
 const refetch = vi.fn()
+const refreshMutate = vi.fn()
 
 function setup(over: Parameters<typeof mutationResult>[0] = {}) {
   vi.mocked(useAccountParity).mockReturnValue(queryResult(MATRIX, { refetch } as never))
+  vi.mocked(useRefreshAccountParity).mockReturnValue(mutationResult({ mutate: refreshMutate }) as never)
   vi.mocked(useLiftConnector).mockReturnValue(mutationResult({ mutate, ...over }) as never)
 }
 
@@ -61,7 +64,7 @@ describe('AccountParitySection', () => {
 
   it('links a missing connector cell to claude.ai with the sign-in note', () => {
     render(<AccountParitySection />)
-    const link = screen.getByRole('link', { name: /Open on claude\.ai/ })
+    const link = screen.getByRole('link', { name: 'Open on claude.ai: Notion for beta' })
     expect(link).toHaveAttribute('href', 'https://claude.ai/settings/connectors')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
@@ -70,15 +73,15 @@ describe('AccountParitySection', () => {
 
   it('offers lift only on per-account connectors', () => {
     render(<AccountParitySection />)
-    expect(screen.getAllByRole('button', { name: /Use .* in all sessions/ })).toHaveLength(1)
-    expect(screen.getByRole('button', { name: 'Use Notion in all sessions' })).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /^Use in all sessions: / })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Use in all sessions: Notion' })).toBeInTheDocument()
   })
 
   it('lifts only after the confirm dialog, then shows the sign-in flow', async () => {
     const user = userEvent.setup()
     mutate.mockImplementation((_v, opts) => opts.onSuccess({ server_name: 'notion', created: true }))
     render(<AccountParitySection />)
-    await user.click(screen.getByRole('button', { name: 'Use Notion in all sessions' }))
+    await user.click(screen.getByRole('button', { name: 'Use in all sessions: Notion' }))
     expect(screen.getByText(
       'Every session on every account will use one sign-in for Notion. ' +
       'Accounts connected to a different Notion account will lose that access in ViberPit sessions.',
@@ -94,7 +97,7 @@ describe('AccountParitySection', () => {
   it('does not lift when the dialog is cancelled', async () => {
     const user = userEvent.setup()
     render(<AccountParitySection />)
-    await user.click(screen.getByRole('button', { name: 'Use Notion in all sessions' }))
+    await user.click(screen.getByRole('button', { name: 'Use in all sessions: Notion' }))
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
     expect(mutate).not.toHaveBeenCalled()
   })
@@ -104,18 +107,20 @@ describe('AccountParitySection', () => {
     mutate.mockImplementation((_v, opts) =>
       opts.onError({ detail: { code: 'no_url' } }))
     render(<AccountParitySection />)
-    await user.click(screen.getByRole('button', { name: 'Use Notion in all sessions' }))
+    await user.click(screen.getByRole('button', { name: 'Use in all sessions: Notion' }))
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Use in all sessions' }))
     const row = screen.getByRole('rowheader', { name: /Notion/ })
     expect(within(row).getByRole('alert')).toHaveTextContent(/no URL/i)
   })
 
-  it('Refresh asks the server to re-read claude.ai', async () => {
+  it('Refresh is one-shot: each click fires one refresh request; the query stays refresh-free', async () => {
     const user = userEvent.setup()
     render(<AccountParitySection />)
-    expect(vi.mocked(useAccountParity)).toHaveBeenLastCalledWith(false)
+    expect(vi.mocked(useAccountParity)).toHaveBeenLastCalledWith()
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
-    expect(vi.mocked(useAccountParity)).toHaveBeenLastCalledWith(true)
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(refreshMutate).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(useAccountParity)).toHaveBeenLastCalledWith()
   })
 
   it('shows loading and error states', () => {

@@ -27,7 +27,6 @@ import { PermissionRulesSection } from './sections/PermissionRulesSection'
 import { SkillsSection } from './sections/SkillsSection'
 import { CommandsSection } from './sections/CommandsSection'
 import { McpSection } from './sections/McpSection'
-import { AccountParitySection } from './sections/AccountParitySection'
 import { DisplayLinksSection } from './sections/DisplayLinksSection'
 import { SecuritySection } from './sections/SecuritySection'
 
@@ -38,6 +37,8 @@ const MemorySection = lazy(() => import('./sections/MemorySection'))
 const OutputStylesSection = lazy(() => import('./sections/OutputStylesSection'))
 // Lazy (D-16c): marketplaces, browse and the consent card are their own chunk.
 const PluginsSection = lazy(() => import('./sections/PluginsSection'))
+// Lazy: the parity matrix and lift flow are their own chunk (initialJs is at its budget ceiling).
+const AccountParitySection = lazy(() => import('./sections/AccountParitySection'))
 
 export type SettingsBadgeKey = 'accountsAttention' | 'deployPending'
 

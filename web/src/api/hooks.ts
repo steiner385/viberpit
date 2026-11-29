@@ -2112,16 +2112,26 @@ export function useLibraryMcp() {
   })
 }
 
-/**
- * The account parity matrix. `refresh` asks the server to re-read claude.ai
- * instead of serving its cached inventory; it is part of the key so a refresh
- * result never overwrites the cached one.
- */
-export function useAccountParity(refresh = false) {
+const PARITY_KEY = [...QK.libraryParity] as const
+
+/** The account parity matrix, served from the server's cached claude.ai inventory. */
+export function useAccountParity() {
   return useQuery<ParityMatrix>({
-    queryKey: [...QK.libraryParity, { refresh }],
-    queryFn: () => api.get(`/library/parity?refresh=${refresh ? 'true' : 'false'}`),
+    queryKey: PARITY_KEY,
+    queryFn: () => api.get('/library/parity?refresh=false'),
     staleTime: 30_000,
+  })
+}
+
+/**
+ * One-shot Refresh: re-reads claude.ai (`refresh=true`) and writes the result
+ * into the normal cache entry, so every other refetch stays `refresh=false`.
+ */
+export function useRefreshAccountParity() {
+  const qc = useQueryClient()
+  return useMutation<ParityMatrix, ApiRequestError, void>({
+    mutationFn: () => api.get<ParityMatrix>('/library/parity?refresh=true'),
+    onSuccess: (data) => qc.setQueryData(PARITY_KEY, data),
   })
 }
 

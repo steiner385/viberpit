@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Check, CircleHelp, CircleSlash, Copy, KeyRound, Minus, type LucideIcon } from 'lucide-react'
-import { useAccountParity, useLiftConnector } from '@/api/hooks'
+import { useAccountParity, useLiftConnector, useRefreshAccountParity } from '@/api/hooks'
 import { apiErrorCode } from '@/api/client'
 import type { ParityCellState, ParityRow } from '@/api/types'
 import { useConfirm } from '@/ui/useConfirm'
@@ -55,6 +55,7 @@ function Cell({ state, account, row }: { state: ParityCellState | undefined; acc
           <a
             href={CLAUDE_AI_CONNECTORS}
             target="_blank"
+            aria-label={`Open on claude.ai: ${row.label} for ${account}`}
             rel="noopener noreferrer"
             className="text-accent hover:underline"
           >
@@ -67,9 +68,9 @@ function Cell({ state, account, row }: { state: ParityCellState | undefined; acc
   )
 }
 
-export function AccountParitySection() {
-  const [refresh, setRefresh] = useState(false)
-  const { data, isLoading, isError, isFetching, refetch } = useAccountParity(refresh)
+export default function AccountParitySection() {
+  const { data, isLoading, isError, isFetching, refetch } = useAccountParity()
+  const refreshParity = useRefreshAccountParity()
   const lift = useLiftConnector()
   const { confirm, dialog } = useConfirm()
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -114,8 +115,8 @@ export function AccountParitySection() {
         </p>
         <button
           type="button"
-          onClick={() => setRefresh(true)}
-          disabled={isFetching}
+          onClick={() => refreshParity.mutate()}
+          disabled={isFetching || refreshParity.isPending}
           className="rounded border border-edge-strong px-2 py-1 text-xs hover:bg-surface-raised disabled:opacity-40"
         >
           Refresh
@@ -148,7 +149,7 @@ export function AccountParitySection() {
                         <div className="mt-1">
                           <button
                             type="button"
-                            aria-label={`Use ${row.label} in all sessions`}
+                            aria-label={`Use in all sessions: ${row.label}`}
                             disabled={lift.isPending}
                             onClick={() => void startLift(row)}
                             className="rounded border border-edge-strong px-2 py-1 text-xs font-normal hover:bg-surface-raised disabled:opacity-40"
