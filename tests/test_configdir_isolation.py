@@ -5,7 +5,7 @@ Verifies:
     settings.local.json, projects, file-history, CLAUDE.md, output-styles) are symlinked into the cfg dir;
     a private CLAUDE.md, output-styles or file-history is never deleted.
   - .credentials.json and .claude.json are NEVER symlinked (must be real files).
-  - Non-allowlisted entries (e.g. sessions/, agents/, tasks/) are NOT symlinked.
+  - Non-allowlisted entries (e.g. sessions/, tasks/) are NOT symlinked.
   - Behavior is idempotent (calling twice raises no error, symlinks stable).
 """
 import os
@@ -532,22 +532,78 @@ class TestReconcileLinks(unittest.TestCase):
             self.assertEqual(Path(os.readlink(cfg_dir / "CLAUDE.md")), base / "CLAUDE.md")
 
     # -------------------------------------------------------------------------
+    # skills / agents: user-authored dirs shared like output-styles
+    # -------------------------------------------------------------------------
+    def test_skills_dir_is_shared(self):
+        with temp_env():
+            from viberpit import configdir, paths
+            base = paths.shared_base()
+            (base / "skills" / "foo").mkdir(parents=True)
+            (base / "skills" / "foo" / "SKILL.md").write_text("---\nname: foo\n---\n")
+            self._seed_slot("alpha")
+            cfg_dir = configdir.compose("alpha")
+            self.assertTrue((cfg_dir / "skills").is_symlink())
+            self.assertEqual(Path(os.readlink(cfg_dir / "skills")), base / "skills")
+            self.assertTrue((cfg_dir / "skills" / "foo" / "SKILL.md").is_file())
+
+    def test_agents_dir_is_shared(self):
+        with temp_env():
+            from viberpit import configdir, paths
+            base = paths.shared_base()
+            (base / "agents").mkdir()
+            (base / "agents" / "x.md").write_text("---\nname: x\n---\n")
+            self._seed_slot("alpha")
+            cfg_dir = configdir.compose("alpha")
+            self.assertTrue((cfg_dir / "agents").is_symlink())
+            self.assertEqual(Path(os.readlink(cfg_dir / "agents")), base / "agents")
+            self.assertTrue((cfg_dir / "agents" / "x.md").is_file())
+
+    def test_private_skills_dir_is_kept(self):
+        with temp_env():
+            from viberpit import configdir, paths
+            base = paths.shared_base()
+            (base / "skills").mkdir()
+            self._seed_slot("alpha")
+            cfg_dir = paths.account_cfg_dir("alpha")
+            (cfg_dir / "skills" / "mine").mkdir(parents=True)
+            (cfg_dir / "skills" / "mine" / "SKILL.md").write_text("private\n")
+            configdir.reconcile_links("alpha")
+            self.assertFalse((cfg_dir / "skills").is_symlink())
+            self.assertEqual((cfg_dir / "skills" / "mine" / "SKILL.md").read_text(), "private\n")
+            self.assertEqual(configdir.private_user_dirs("alpha"), {"skills"})
+
+    def test_private_user_dirs_empty_when_all_linked(self):
+        with temp_env():
+            from viberpit import configdir, paths
+            (paths.shared_base() / "skills").mkdir()
+            self._seed_slot("alpha")
+            configdir.compose("alpha")
+            self.assertEqual(configdir.private_user_dirs("alpha"), set())
+
+    def test_skills_not_linked_when_base_missing(self):
+        with temp_env():
+            from viberpit import configdir, paths
+            self._seed_slot("alpha")
+            cfg_dir = configdir.compose("alpha")
+            self.assertFalse((paths.shared_base() / "skills").exists())
+            self.assertFalse(os.path.lexists(cfg_dir / "skills"))
+
+    # -------------------------------------------------------------------------
     # non-allowlist entries are NOT symlinked
     # -------------------------------------------------------------------------
     def test_non_allowlist_entries_not_symlinked(self):
-        """Dirs like sessions/, agents/, tasks/ must NOT appear as symlinks in the cfg dir."""
+        """Dirs like sessions/, tasks/ must NOT appear as symlinks in the cfg dir."""
         with temp_env():
             from viberpit import configdir, paths
             base = paths.shared_base()
             # create non-allowlisted entries in shared_base
             (base / "sessions").mkdir()
-            (base / "agents").mkdir()
             (base / "tasks").mkdir()
             (base / "some-random-file.txt").write_text("data")
             self._seed_slot("alpha")
             cfg_dir = configdir.compose("alpha")
 
-            for name in ("sessions", "agents", "tasks", "some-random-file.txt"):
+            for name in ("sessions", "tasks", "some-random-file.txt"):
                 entry = cfg_dir / name
                 self.assertFalse(
                     entry.exists() or entry.is_symlink(),
@@ -597,7 +653,7 @@ class TestReconcileLinks(unittest.TestCase):
     def test_stale_overshare_symlinks_are_pruned(self):
         """reconcile_links() removes stale symlinks into shared_base that are not allowlisted.
 
-        Simulates a cfg dir composed by old code that symlinked sessions/ and agents/
+        Simulates a cfg dir composed by old code that symlinked sessions/ and tasks/
         (which are NOT in SHARE_ALLOWLIST).  After reconcile_links(), those stale
         symlinks must be gone.  Allowlist entries (plugins/, projects) and real files
         (.credentials.json, .claude.json) must be untouched.
@@ -610,7 +666,7 @@ class TestReconcileLinks(unittest.TestCase):
 
             # Create non-allowlisted dirs in shared_base (mimicking old over-sharing)
             (base / "sessions").mkdir()
-            (base / "agents").mkdir()
+            (base / "tasks").mkdir()
 
             # Ensure an allowlist entry exists in shared_base so we can verify it
             (base / "plugins").mkdir()
@@ -623,7 +679,7 @@ class TestReconcileLinks(unittest.TestCase):
             cfg_dir = paths.account_cfg_dir("alpha")
             cfg_dir.mkdir(parents=True, exist_ok=True)
             (cfg_dir / "sessions").symlink_to(base / "sessions")
-            (cfg_dir / "agents").symlink_to(base / "agents")
+            (cfg_dir / "tasks").symlink_to(base / "tasks")
 
             # Also seed real files that must be preserved (.credentials.json / .claude.json)
             (cfg_dir / ".credentials.json").write_text('{"accessToken":"stale-test-A"}')
@@ -638,8 +694,8 @@ class TestReconcileLinks(unittest.TestCase):
                 "sessions symlink must be pruned (stale over-share)",
             )
             self.assertFalse(
-                (cfg_dir / "agents").exists() or (cfg_dir / "agents").is_symlink(),
-                "agents symlink must be pruned (stale over-share)",
+                (cfg_dir / "tasks").exists() or (cfg_dir / "tasks").is_symlink(),
+                "tasks symlink must be pruned (stale over-share)",
             )
 
             # Allowlist symlinks (plugins, projects, settings.json) must be present

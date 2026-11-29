@@ -18,7 +18,7 @@ CREDENTIALS_NAME = ".credentials.json"
 CLAUDE_JSON_NAME = ".claude.json"
 
 # Only these names from shared_base() are symlinked into the per-account cfg dir.
-# Everything else (sessions/, agents/, tasks/, .credentials.json, .claude.json, …)
+# Everything else (sessions/, tasks/, .credentials.json, .claude.json, …)
 # stays isolated to each account.  (Principle VI — no over-sharing.)
 # `file-history` (D-9 rewind) holds the CLI's file-checkpoint backups, not credentials:
 # shared so a session rotated onto another account can still restore its files (a
@@ -28,8 +28,10 @@ CLAUDE_JSON_NAME = ".claude.json"
 # operator's instructions as user memory (D-13 verification spike §1/§2).
 # `output-styles` (D-16a) holds the user's custom output styles; the CLI reads them from
 # $CLAUDE_CONFIG_DIR/output-styles, so without the link a style reaches one account only.
+# `skills` and `agents` hold the user's own skills and subagent definitions; the CLI reads
+# them from $CLAUDE_CONFIG_DIR/{skills,agents}, so without the link they reach one account only.
 SHARE_ALLOWLIST = {"plugins", "commands", "settings.json", "settings.local.json", "projects",
-                   "file-history", "CLAUDE.md", "output-styles"}
+                   "file-history", "CLAUDE.md", "output-styles", "skills", "agents"}
 
 # Allowlisted DIRECTORIES the CLI creates on demand and that must be shared from an
 # account's first spawn: created in shared_base() when missing, and an account's real
@@ -48,7 +50,14 @@ SHARED_USER_FILES = {"CLAUDE.md"}
 # Allowlisted user-authored DIRECTORIES. Linked only once the shared dir exists (nothing
 # invents it); an account's real copy is user content — kept private, never deleted, never
 # merged — exactly like a private SHARED_USER_FILES entry.
-SHARED_USER_DIRS = {"output-styles"}
+SHARED_USER_DIRS = {"output-styles", "skills", "agents"}
+
+
+def private_user_dirs(name: str) -> set[str]:
+    """Names in SHARED_USER_DIRS that account *name* holds as a real (non-link) dir."""
+    cfg_dir = paths.account_cfg_dir(name)
+    return {d for d in SHARED_USER_DIRS
+            if (cfg_dir / d).is_dir() and not (cfg_dir / d).is_symlink()}
 
 
 _AT_FDCWD = -100
