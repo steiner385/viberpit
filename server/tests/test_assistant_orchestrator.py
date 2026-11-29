@@ -162,12 +162,12 @@ def test_assistant_scratch_config_dir_drops_customisation_but_keeps_projects(
     dst = Path(helper_config_dir(str(src), isolated=True))
     assert dst != src
     assert (dst / ".claude.json").exists()          # auth/config still copied
-    assert ISOLATED_EXCLUDED_SHARED == {"plugins", "commands",
+    assert ISOLATED_EXCLUDED_SHARED == {"plugins", "commands", "skills", "agents",
                                         "settings.json", "settings.local.json"}
     for name in ISOLATED_EXCLUDED_SHARED:
         assert not (dst / name).exists() and not (dst / name).is_symlink(), name
     assert (dst / "projects").is_symlink()
-    # Nothing outside the named four is dropped.
+    # Nothing outside the named set is dropped.
     for name in SHARE_ALLOWLIST - ISOLATED_EXCLUDED_SHARED:
         assert (dst / name).is_symlink(), name
 

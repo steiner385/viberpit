@@ -81,9 +81,9 @@ log = logging.getLogger(__name__)
 _COPIED = (CLAUDE_JSON_NAME, CREDENTIALS_NAME)
 
 # The share-allowlist entries an ISOLATED (assistant) scratch dir must NOT inherit:
-# third-party plugins, the operator's custom commands, and the settings files that carry
-# shared hooks/permissions. This is what removes the coding-agent customisation surface
-# from an assistant session (spec §4.1).
+# third-party plugins, the operator's custom commands, skills and subagent definitions, and
+# the settings files that carry shared hooks/permissions. This is what removes the
+# coding-agent customisation surface from an assistant session (spec §4.1).
 #
 # `projects` is deliberately NOT in this set even though it is share-allowlisted. It is
 # not a shared asset — it is where the CLI writes each session's own transcript
@@ -91,7 +91,7 @@ _COPIED = (CLAUDE_JSON_NAME, CREDENTIALS_NAME)
 # the assistant's history somewhere `resolve_transcript_path` never looks, so a resume
 # after an idle reap or a daemon restart would silently start a blank conversation.
 ISOLATED_EXCLUDED_SHARED = frozenset({
-    "plugins", "commands", "settings.json", "settings.local.json",
+    "plugins", "commands", "skills", "agents", "settings.json", "settings.local.json",
 })
 
 _TORN_READS_DIRNAME = "torn-reads"
@@ -247,8 +247,8 @@ def helper_config_dir(config_dir: str, *, isolated: bool = False) -> str:
     shared file directly is no worse than today.
 
     ``isolated=True`` returns the ASSISTANT variant: same copies, but the
-    ``ISOLATED_EXCLUDED_SHARED`` links (plugins, commands, settings.json,
-    settings.local.json) are omitted, while ``projects`` — the session's own transcript
+    ``ISOLATED_EXCLUDED_SHARED`` links (plugins, commands, skills, agents,
+    settings.json, settings.local.json) are omitted, while ``projects`` — the session's own transcript
     store, not a shared asset — stays linked. It is a separate directory from the
     ordinary mirror, so the two variants of one account never overwrite each other's
     links.
