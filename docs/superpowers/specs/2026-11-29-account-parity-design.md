@@ -137,8 +137,9 @@ account on one, personal on another). Therefore:
 ## Calls made by the author (owner may override)
 
 - **Worker hosts get parity too.** Sessions rotated onto rocky must see the same skills, agents and
-  lifted connectors; the builder adds an authority→worker propagation (workers read only), reusing
-  the #3287 push path where it fits. Treating accounts as one implies treating hosts as one here.
+  lifted connectors. Treating accounts as one implies treating hosts as one here. No new
+  propagation is needed: rocky mounts dobby's `~/.claude` and `~/.claude-accounts` over sshfs
+  (`docs/runbooks/rocky-session-host.md`), so shared links and `store/claude.shared.json` reach it.
 - **"Missing" = the union.** The reference set is the union of every account's connectors plus
   ViberPit's shared `mcpServers`; "Add to all missing" targets that union. Pushing a ViberPit-only
   server *to* claude.ai is in scope but only through the experimental auto-copy.
