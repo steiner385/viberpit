@@ -5,9 +5,11 @@ Worker hosts never write shared stores, so :func:`save` refuses there."""
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass
 
 from viberpit import creds, fleet_role, paths
+from server.library.names import valid_mcp_name
 
 
 @dataclass(frozen=True)
@@ -41,3 +43,13 @@ def save(records: dict[str, LiftRecord]) -> None:
     if fleet_role.is_worker():
         raise RuntimeError("worker hosts do not write the lifted-connector store")
     creds.write_json_secure(_path(), {k: asdict(r) for k, r in records.items()})
+
+
+def lift_server_name(display_name: str, existing: set[str]) -> str:
+    """Slug of *display_name* valid for ``valid_mcp_name``, suffixed ``-2``, ``-3`` on collision."""
+    slug = re.sub(r"[^a-z0-9]+", "-", display_name.lower()).strip("-")[:56].strip("-") or "connector"
+    name, n = slug, 1
+    while name in existing or not valid_mcp_name(name):
+        n += 1
+        name = f"{slug}-{n}"
+    return name

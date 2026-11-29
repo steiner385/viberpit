@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -18,7 +19,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from viberpit import accounts, brand, configdir, creds
+from viberpit import accounts, brand, configdir, creds, fleet_role
 from server.claudeai import connectors, lifted, parity
 from server.audit import record_audit
 from server.auth.identity import human_gate_via
@@ -632,6 +633,60 @@ async def get_parity(refresh: bool = False, _identity: str = Depends(current_ide
     rows = parity.build_parity(inv, await asyncio.to_thread(lifted.load), authed, private, names,
                                skills=skills, agents=agents)
     return {"accounts": names, "rows": [dataclasses.asdict(r) for r in rows]}
+
+
+class LiftBody(BaseModel):
+    confirm: bool = False
+
+
+@router.post("/parity/connectors/{key:path}/lift")
+async def lift_connector(key: str, body: LiftBody,
+                         identity: str = Depends(current_identity), db=Depends(get_db)) -> Any:
+    """Copy one claude.ai connector into the shared MCP list so every account's sessions use it."""
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail={"error": "confirm_required"})
+    if fleet_role.is_worker():
+        raise HTTPException(status_code=403, detail={"error": "worker_read_only"})
+    inv = await connectors.inventory()
+    entries = [c for a in sorted(inv, key=lambda i: i.account) if a.state == "ok"
+               for c in a.connectors if c.key == key]
+    if not entries:
+        raise HTTPException(status_code=404, detail={"error": "unknown_connector"})
+    chosen = next((c for c in entries if c.url), None)
+    if chosen is None or chosen.url is None:
+        raise HTTPException(status_code=409, detail={"error": "no_url"})
+    url = chosen.url
+    servers = (await asyncio.to_thread(scan.list_mcp_servers))["servers"]
+    want = connectors._normalize_url(url)
+    server_name = None
+    for s in servers:
+        cfg_url = s["config"].get("url") if s["source"] == "user" else None
+        if isinstance(cfg_url, str) and cfg_url.strip():
+            try:
+                if connectors._normalize_url(cfg_url) == want:
+                    server_name = s["name"]
+                    break
+            except ValueError:
+                continue
+    created = server_name is None
+    if server_name is None:
+        server_name = lifted.lift_server_name(chosen.display_name, {s["name"] for s in servers})
+        try:
+            await asyncio.to_thread(mutate.put_mcp_server, server_name, {"type": "http", "url": url})
+        except ConfigUnreadableError as err:
+            return JSONResponse(status_code=409, content={"error": "config_unreadable", "path": err.path.name})
+
+    def _record() -> None:
+        records = lifted.load()
+        records[key] = lifted.LiftRecord(key=key, server_name=server_name,
+                                         lifted_at=datetime.now(timezone.utc).isoformat())
+        lifted.save(records)
+
+    await asyncio.to_thread(_record)
+    # Names/keys only — the URL can carry a token.
+    await record_audit(db=db, type="claudeai_connector_lifted", identity=identity,
+                       detail={"key": key, "server_name": server_name})
+    return {"server_name": server_name, "created": created}
 
 
 class McpTestBody(BaseModel):
