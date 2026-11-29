@@ -656,23 +656,27 @@ async def lift_connector(key: str, body: LiftBody,
     if chosen is None or chosen.url is None:
         raise HTTPException(status_code=409, detail={"error": "no_url"})
     url = chosen.url
+    # Reuse only what the CLI would dedupe against (query-sensitive), else the claude.ai copy
+    # stays active beside ours and its tools appear twice.
+    want = connectors.cli_dedupe_signature(url)
+    if want is None:
+        raise HTTPException(status_code=409, detail={"error": "no_url"})
+    config = {"type": "http", "url": url}
+    error = mutate.validate_mcp_config(config)
+    if error:
+        raise HTTPException(status_code=400, detail={"error": "invalid_config", "message": error})
     servers = (await asyncio.to_thread(scan.list_mcp_servers))["servers"]
-    want = connectors.normalize_url(url)
     server_name = None
     for s in servers:
         cfg_url = s["config"].get("url") if s["source"] == "user" else None
-        if isinstance(cfg_url, str) and cfg_url.strip():
-            try:
-                if connectors.normalize_url(cfg_url) == want:
-                    server_name = s["name"]
-                    break
-            except ValueError:
-                continue
+        if isinstance(cfg_url, str) and cfg_url.strip() and connectors.cli_dedupe_signature(cfg_url) == want:
+            server_name = s["name"]
+            break
     created = server_name is None
     if server_name is None:
         server_name = lifted.lift_server_name(chosen.display_name, {s["name"] for s in servers})
         try:
-            await asyncio.to_thread(mutate.put_mcp_server, server_name, {"type": "http", "url": url})
+            await asyncio.to_thread(mutate.put_mcp_server, server_name, config)
         except ConfigUnreadableError as err:
             return JSONResponse(status_code=409, content={"error": "config_unreadable", "path": err.path.name})
 

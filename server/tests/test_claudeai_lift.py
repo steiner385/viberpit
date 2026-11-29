@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -18,17 +17,16 @@ from server.db import db_session
 from server.db.models import AuditEvent
 
 IDENTITY_HEADERS = {"Tailscale-User-Login": "libtest@example.com"}
-NOW = datetime(2026, 11, 29, tzinfo=timezone.utc)
 URL = "https://mcp.example.com/gmail?token=SECRET"
 
 
 def _conn(key="dir:gmail", name="Gmail Tools", url=URL) -> Connector:
     return Connector(key=key, id="x", display_name=name, url=url, directory_entry_id=None,
-                     eligible=True, enterprise_managed=False)
+                     eligible=True)
 
 
 def _inv(account, *conns, state="ok") -> AccountConnectors:
-    return AccountConnectors(account=account, state=state, connectors=tuple(conns), fetched_at=NOW)
+    return AccountConnectors(account=account, state=state, connectors=tuple(conns))
 
 
 def _audits(c, type_: str) -> list[dict]:
@@ -151,3 +149,53 @@ def test_lift_config_unreadable_409(client, home):
     (home / "home" / "store" / "claude.shared.json").write_text("not json")
     r = _lift(client)
     assert r.status_code == 409 and r.json()["error"] == "config_unreadable"
+
+
+def _put_user_server(client, name, url):
+    r = client.put(f"/api/library/mcp/{name}", json={"config": {"type": "http", "url": url}},
+                   headers=IDENTITY_HEADERS)
+    assert r.status_code == 200
+
+
+def test_lift_does_not_reuse_server_differing_only_by_query(client, home, monkeypatch):
+    async def inv(*, refresh=False):
+        return [_inv("a", _conn(url="https://h.example/mcp?x=2"))]
+
+    monkeypatch.setattr(library.connectors, "inventory", inv)
+    _put_user_server(client, "mine", "https://h.example/mcp?x=1")
+    r = _lift(client)
+    assert r.json() == {"server_name": "gmail-tools", "created": True}
+    assert set(_servers(home)) == {"mine", "gmail-tools"}
+
+
+def test_lift_reuses_server_with_identical_url_including_query(client, home, monkeypatch):
+    async def inv(*, refresh=False):
+        return [_inv("a", _conn(url="https://h.example/mcp?x=1"))]
+
+    monkeypatch.setattr(library.connectors, "inventory", inv)
+    _put_user_server(client, "mine", "HTTPS://H.example/mcp/?x=1")
+    assert _lift(client).json() == {"server_name": "mine", "created": False}
+
+
+def test_lift_skips_shared_server_with_malformed_url(client, home):
+    _put_user_server(client, "broken", "https://a.com:abc/")
+    r = _lift(client)
+    assert r.status_code == 200 and r.json() == {"server_name": "gmail-tools", "created": True}
+
+
+@pytest.mark.parametrize("key", ["dir:gmail", "url:https://a.com/x"])
+def test_lift_connector_with_malformed_url_is_409_no_url(client, monkeypatch, key):
+    async def inv(*, refresh=False):
+        return [_inv("a", _conn(key=key, url="https://a.com:abc/"))]
+
+    monkeypatch.setattr(library.connectors, "inventory", inv)
+    r = _lift(client, key=key)
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "no_url"
+
+
+def test_lift_validates_config_like_put_mcp(client, home, monkeypatch):
+    monkeypatch.setattr(library.mutate, "validate_mcp_config", lambda cfg: "bad config")
+    r = _lift(client)
+    assert r.status_code == 400
+    assert r.json()["detail"] == {"error": "invalid_config", "message": "bad config"}
+    assert _servers(home) == {}

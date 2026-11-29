@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -16,16 +15,15 @@ from server.claudeai.lifted import LiftRecord
 from server.claudeai.parity import build_parity
 
 IDENTITY_HEADERS = {"Tailscale-User-Login": "libtest@example.com"}
-NOW = datetime(2026, 11, 29, tzinfo=timezone.utc)
 
 
 def _conn(key="dir:gmail", name="Gmail", eligible=True) -> Connector:
     return Connector(key=key, id="x", display_name=name, url="https://u/mcp?token=SECRET",
-                     directory_entry_id=None, eligible=eligible, enterprise_managed=False)
+                     directory_entry_id=None, eligible=eligible)
 
 
 def _inv(account, *conns, state="ok") -> AccountConnectors:
-    return AccountConnectors(account=account, state=state, connectors=tuple(conns), fetched_at=NOW)
+    return AccountConnectors(account=account, state=state, connectors=tuple(conns))
 
 
 def _cells(rows, kind="connector"):
@@ -49,11 +47,19 @@ def test_lifted_with_login_is_shared_present():
     assert rows[0].cells == {"a": "present", "b": "present"}
 
 
-def test_lifted_without_login_stays_per_account():
+def test_lifted_pending_when_record_but_not_signed_in():
     lf = {"dir:gmail": LiftRecord("dir:gmail", "gmail", "t")}
     rows = build_parity([_inv("a", _conn()), _inv("b")], lf, set(), {}, ["a", "b"])
-    assert rows[0].identity == "per_account"
+    assert rows[0].identity == "lifted_pending"
+    assert rows[0].server_name == "gmail"
     assert rows[0].cells == {"a": "present", "b": "missing"}
+
+
+def test_server_name_only_set_for_lifted_pending():
+    lf = {"dir:gmail": LiftRecord("dir:gmail", "gmail", "t")}
+    shared = build_parity([_inv("a", _conn())], lf, {"gmail"}, {}, ["a"])
+    plain = build_parity([_inv("a", _conn())], {}, set(), {}, ["a"])
+    assert shared[0].server_name is None and plain[0].server_name is None
 
 
 def test_relogin_column_propagates():

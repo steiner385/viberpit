@@ -3,8 +3,8 @@
 Lists each Anthropic account's claude.ai connectors via ``GET /v1/mcp_servers`` with that
 account's browser-login slot ACCESS token (scope ``user:mcp_servers``). Verified response
 shape (docs/superpowers/specs/spikes/2026-11-29-claudeai-sync-spike.md section 4): envelope
-``{data, next_page}``; entries carry ``id, display_name, url, directory_entry_id, eligible,
-enterprise_managed`` among others, and NO connected/needs-auth field.
+``{data, next_page}``; entries carry ``id, display_name, url, directory_entry_id, eligible``
+among others, and NO connected/needs-auth field.
 
 The token is a secret: it exists only in the outgoing header and is never logged, stored or
 put in an exception message. :func:`inventory` never raises: a refused login is
@@ -17,7 +17,6 @@ import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any, Literal
 
 import httpx
@@ -46,7 +45,6 @@ class Connector:
     url: str | None
     directory_entry_id: str | None
     eligible: bool
-    enterprise_managed: bool
 
 
 @dataclass(frozen=True)
@@ -54,15 +52,35 @@ class AccountConnectors:
     account: str
     state: State
     connectors: tuple[Connector, ...]
-    fetched_at: datetime
 
 
 def normalize_url(url: str) -> str:
     """Lower-case scheme and host, strip the trailing ``/``; drop userinfo, query and fragment
-    so the result is safe to use in keys, audit details and API responses."""
-    parts = httpx.URL(url.strip())
+    so the result is safe to use in keys, audit details and API responses. Raises
+    ``ValueError`` for a malformed URL (httpx's ``InvalidURL`` is not one)."""
+    try:
+        parts = httpx.URL(url.strip())
+    except httpx.InvalidURL as exc:
+        raise ValueError("malformed url") from exc
     return str(parts.copy_with(scheme=parts.scheme.lower(), host=parts.host.lower(), userinfo=b"",
                                query=None, fragment=None)).rstrip("/")
+
+
+def cli_dedupe_signature(url: str) -> str | None:
+    """The Claude CLI's (2.1.332, ``mgt``) dedupe signature of a manual MCP server URL, minus
+    its ``url:`` prefix: lower-cased scheme and host, fragment cleared, trailing ``/`` stripped
+    from the path (``/`` kept for a bare host with a query), QUERY KEPT. The CLI suppresses a
+    claude.ai connector only when a manual server's signature equals its own, so a server
+    differing by query is not a duplicate. Unlike :func:`normalize_url` this value can carry a
+    token: compare with it, never store, log or return it. None when malformed."""
+    try:
+        parts = httpx.URL(url.strip())
+        path = parts.path.rstrip("/") or "/"
+        out = str(parts.copy_with(scheme=parts.scheme.lower(), host=parts.host.lower(),
+                                  path=path, fragment=None))
+    except (httpx.InvalidURL, ValueError):
+        return None
+    return out if parts.query else out.rstrip("/")
 
 
 def connector_key(entry: Mapping[str, Any]) -> str | None:
@@ -96,12 +114,11 @@ def _parse_entry(entry: Any) -> Connector | None:
         url=url if isinstance(url, str) and url else None,
         directory_entry_id=dir_id if isinstance(dir_id, str) and dir_id else None,
         eligible=entry.get("eligible") is True,
-        enterprise_managed=entry.get("enterprise_managed") is True,
     )
 
 
 def _result(account: str, state: State, connectors: tuple[Connector, ...] = ()) -> AccountConnectors:
-    return AccountConnectors(account, state, connectors, datetime.now(timezone.utc))
+    return AccountConnectors(account, state, connectors)
 
 
 async def fetch_account_connectors(account: str, *, client: httpx.AsyncClient) -> AccountConnectors:

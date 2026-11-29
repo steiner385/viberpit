@@ -52,6 +52,23 @@ def test_connector_key_prefers_directory_id():
     assert c.connector_key({"directory_entry_id": "abc", "url": "https://x.io/mcp"}) == "dir:abc"
 
 
+def test_normalize_url_malformed_raises_value_error():
+    for bad in ("https://a.com:abc/", "http://[::1/"):
+        with pytest.raises(ValueError):
+            c.normalize_url(bad)
+        assert c.connector_key({"url": bad}) is None
+
+
+def test_cli_dedupe_signature_keeps_query_drops_slash_and_fragment():
+    sig = c.cli_dedupe_signature
+    assert sig("HTTPS://H.Example/mcp/?x=1#frag") == "https://h.example/mcp?x=1"
+    assert sig("https://h/mcp?x=1") != sig("https://h/mcp?x=2")
+    assert sig("https://h/mcp/") == sig("https://h/mcp")
+    assert sig("https://h/?x=1") == "https://h/?x=1"
+    assert sig("https://h/") == "https://h"
+    assert sig("http://[::1/") is None
+
+
 def test_connector_key_normalizes_url():
     assert c.connector_key({"url": "HTTPS://HuggingFace.co/mcp/"}) == "url:https://huggingface.co/mcp"
     assert c.connector_key({}) is None

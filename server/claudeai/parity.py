@@ -20,8 +20,10 @@ class ParityRow:
     kind: Literal["connector", "skill", "agent"]
     key: str
     label: str
-    identity: Literal["shared", "per_account"]
+    identity: Literal["shared", "per_account", "lifted_pending"]
     cells: dict[str, CellState]
+    #: Only for ``lifted_pending``: the shared server awaiting sign-in.
+    server_name: str | None = None
 
 
 def shared_agent_names() -> list[str]:
@@ -47,6 +49,7 @@ def _connector_rows(inv: Iterable[AccountConnectors], lifted: Mapping[str, LiftR
             rows.append(ParityRow("connector", key, label_src.display_name, "shared",
                                   {a: "present" for a in accounts}))
             continue
+        pending = record is not None
         cells: dict[str, CellState] = {}
         for a in accounts:
             state = by_account[a].state if a in by_account else "unknown"
@@ -56,7 +59,9 @@ def _connector_rows(inv: Iterable[AccountConnectors], lifted: Mapping[str, LiftR
                 cells[a] = "present" if held[a][key].eligible else "not_eligible"
             else:
                 cells[a] = "missing"
-        rows.append(ParityRow("connector", key, label_src.display_name, "per_account", cells))
+        rows.append(ParityRow("connector", key, label_src.display_name,
+                              "lifted_pending" if pending else "per_account", cells,
+                              record.server_name if record is not None else None))
     return rows
 
 
