@@ -2,7 +2,7 @@ import { lazy, type ComponentType } from 'react'
 import {
   SlidersHorizontal, Palette, Bell, Play, Bookmark, FileText, ShieldCheck, ListChecks,
   Users, Server, Puzzle, Sparkles, SquareTerminal, Plug, Webhook, Camera, Info,
-  Rocket, Gauge, Send, Route, Brain, Type, Tv, KeyRound,
+  Rocket, Gauge, Equal, Send, Route, Brain, Type, Tv, KeyRound,
   type LucideIcon,
 } from 'lucide-react'
 import type { SettingsScope } from './scope'
@@ -27,6 +27,7 @@ import { PermissionRulesSection } from './sections/PermissionRulesSection'
 import { SkillsSection } from './sections/SkillsSection'
 import { CommandsSection } from './sections/CommandsSection'
 import { McpSection } from './sections/McpSection'
+import { AccountParitySection } from './sections/AccountParitySection'
 import { DisplayLinksSection } from './sections/DisplayLinksSection'
 import { SecuritySection } from './sections/SecuritySection'
 
@@ -92,6 +93,7 @@ const PAGE: Record<SettingsSectionId, SettingsPageFields> = {
   skills:        { icon: Sparkles, scope: 'server',  component: SkillsSection, layout: 'wide' },
   commands:      { icon: SquareTerminal, scope: 'server',  component: CommandsSection, layout: 'wide' },
   mcp:           { icon: Plug, scope: 'server',  component: McpSection, layout: 'wide' },
+  'account-parity': { icon: Equal, scope: 'server', component: AccountParitySection, layout: 'wide' },
   hooks:         { icon: Webhook, scope: 'server',  component: HooksSection, layout: 'wide' },
   snapshots:     { icon: Camera, scope: 'server',  component: SnapshotsSection, layout: 'wide' },
   // The phone's ONLY deploy surface (`shell/useAppBanners` hides the deploy
