@@ -6,8 +6,8 @@ import {
 import { readLastSection, writeLastSection, LAST_SECTION_KEY } from './lastSection'
 
 describe('settingsDefs', () => {
-  it('has 25 sections in 5 groups, ids unique and URL-safe, every def described', () => {
-    expect(SETTINGS_DEFS).toHaveLength(25)
+  it('has 26 sections in 5 groups, ids unique and URL-safe, every def described', () => {
+    expect(SETTINGS_DEFS).toHaveLength(26)
     expect(SETTINGS_GROUPS.map((g) => g.id)).toEqual(['workspace', 'sessions', 'capacity', 'claude', 'about'])
     const ids = SETTINGS_DEFS.map((d) => d.id)
     expect(new Set(ids).size).toBe(ids.length)
@@ -48,7 +48,7 @@ describe('settingsDefs', () => {
     expect(sectionsInGroup('capacity').map((d) => d.id)).toEqual(['capacity', 'fleet', 'accounts'])
     expect(sectionsInGroup('about').map((d) => d.id)).toEqual(['deploy', 'about'])
     // D-13: the user memory file sits first in Claude config — the one edited most.
-    expect(sectionsInGroup('claude').map((d) => d.id)).toEqual(['memory', 'output-styles', 'plugins', 'skills', 'commands', 'mcp', 'hooks', 'snapshots'])
+    expect(sectionsInGroup('claude').map((d) => d.id)).toEqual(['memory', 'output-styles', 'plugins', 'skills', 'commands', 'mcp', 'account-parity', 'hooks', 'snapshots'])
     expect(SETTINGS_BY_ID.accounts.badge).toBe('accountsAttention')
     expect(SETTINGS_BY_ID.appearance.scope).toBe('browser')
     expect(SETTINGS_BY_ID.about.scope).toBe('none')

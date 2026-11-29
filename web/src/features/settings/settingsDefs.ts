@@ -2,7 +2,7 @@ import { lazy, type ComponentType } from 'react'
 import {
   SlidersHorizontal, Palette, Bell, Play, Bookmark, FileText, ShieldCheck, ListChecks,
   Users, Server, Puzzle, Sparkles, SquareTerminal, Plug, Webhook, Camera, Info,
-  Rocket, Gauge, Send, Route, Brain, Type, Tv, KeyRound,
+  Rocket, Gauge, Equal, Send, Route, Brain, Type, Tv, KeyRound,
   type LucideIcon,
 } from 'lucide-react'
 import type { SettingsScope } from './scope'
@@ -37,6 +37,8 @@ const MemorySection = lazy(() => import('./sections/MemorySection'))
 const OutputStylesSection = lazy(() => import('./sections/OutputStylesSection'))
 // Lazy (D-16c): marketplaces, browse and the consent card are their own chunk.
 const PluginsSection = lazy(() => import('./sections/PluginsSection'))
+// Lazy: the parity matrix and lift flow are their own chunk (initialJs is at its budget ceiling).
+const AccountParitySection = lazy(() => import('./sections/AccountParitySection'))
 
 export type SettingsBadgeKey = 'accountsAttention' | 'deployPending'
 
@@ -92,6 +94,7 @@ const PAGE: Record<SettingsSectionId, SettingsPageFields> = {
   skills:        { icon: Sparkles, scope: 'server',  component: SkillsSection, layout: 'wide' },
   commands:      { icon: SquareTerminal, scope: 'server',  component: CommandsSection, layout: 'wide' },
   mcp:           { icon: Plug, scope: 'server',  component: McpSection, layout: 'wide' },
+  'account-parity': { icon: Equal, scope: 'server', component: AccountParitySection, layout: 'wide' },
   hooks:         { icon: Webhook, scope: 'server',  component: HooksSection, layout: 'wide' },
   snapshots:     { icon: Camera, scope: 'server',  component: SnapshotsSection, layout: 'wide' },
   // The phone's ONLY deploy surface (`shell/useAppBanners` hides the deploy

@@ -5,10 +5,12 @@ which run the ``claude plugin`` CLI on every host through the daemon RPC."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 import re
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -17,7 +19,8 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from viberpit import accounts, brand, creds
+from viberpit import accounts, brand, configdir, creds, fleet_role
+from server.claudeai import connectors, lifted, parity
 from server.audit import record_audit
 from server.auth.identity import human_gate_via
 from server.auth.middleware import current_identity
@@ -562,11 +565,8 @@ async def _live_session_ids() -> set[str]:
             select(SessionRow.id).where(SessionRow.status.not_in(INACTIVE_SESSION_STATUSES)))).scalars())
 
 
-@router.get("/mcp")
-async def get_mcp(_identity: str = Depends(current_identity)) -> dict:
-    out = scan.list_mcp_servers(status_rows=await _status_rows())
-    enabled = await _enabled_accounts()
-    live = await _live_session_ids()
+async def _grant_inputs() -> tuple[dict, dict]:
+    """The shared MCP credential store and grant-health rows, each tolerant of being unreadable."""
     try:
         store = await asyncio.to_thread(creds.read_shared_mcp)
     except Exception:
@@ -581,11 +581,33 @@ async def get_mcp(_identity: str = Depends(current_identity)) -> dict:
         # Health only refines the grant state; the MCP list must not fail without it.
         log.warning("mcp grant health unreadable; reporting grants without it", exc_info=True)
         health = {}
+    return store, health
+
+
+def _grant_of(server: dict, store: dict, health: dict, now_ms: int) -> tuple[str | None, dict | None, mcp_overall.Grant]:
+    """``(cli key, health row, grant)`` for one server; no knowable CLI key means no grant lookup."""
+    key = mcp_grants.key_for(server)
+    hrow = health.get(key) if key else None
+    grant = mcp_overall.grant_state(store, key=key, now_ms=now_ms, health=hrow) if key else "none"
+    return key, hrow, grant
+
+
+async def _server_grants(servers: list[dict]) -> dict[str, mcp_overall.Grant]:
+    """Grant state keyed by server name."""
+    store, health = await _grant_inputs()
+    now_ms = int(time.time() * 1000)
+    return {s["name"]: _grant_of(s, store, health, now_ms)[2] for s in servers}
+
+
+@router.get("/mcp")
+async def get_mcp(_identity: str = Depends(current_identity)) -> dict:
+    out = scan.list_mcp_servers(status_rows=await _status_rows())
+    enabled = await _enabled_accounts()
+    live = await _live_session_ids()
+    store, health = await _grant_inputs()
     now_ms = int(time.time() * 1000)
     for server in out["servers"]:
-        key = mcp_grants.key_for(server)  # None: no knowable CLI key, so no grant lookup
-        hrow = health.get(key) if key else None
-        grant = mcp_overall.grant_state(store, key=key, now_ms=now_ms, health=hrow) if key else "none"
+        key, hrow, grant = _grant_of(server, store, health, now_ms)
         for row in server["status"]:
             row["counted"] = mcp_overall.counted(row, enabled_accounts=enabled, live_session_ids=live, now_ms=now_ms)
         server["overall"] = mcp_overall.derive_overall(
@@ -594,6 +616,81 @@ async def get_mcp(_identity: str = Depends(current_identity)) -> dict:
             expires_at_ms=mcp_overall.best_expiry(store, key=key) if key else None,
             refresh_error=mcp_overall.refresh_error_for(grant, hrow))
     return out
+
+
+@router.get("/parity")
+async def get_parity(refresh: bool = False, _identity: str = Depends(current_identity)) -> dict:
+    """Per-account matrix of claude.ai connectors, skills and agents (account parity)."""
+    names = await asyncio.to_thread(connectors.anthropic_account_names)
+    inv = await connectors.inventory(refresh=refresh)
+    servers = (await asyncio.to_thread(scan.list_mcp_servers))["servers"]
+    grants = await _server_grants(servers)
+    authed = {name for name, grant in grants.items() if grant in ("live", "expiring")}
+    private = {n: await asyncio.to_thread(configdir.private_user_dirs, n) for n in names}
+    skills = [s["name"] for s in (await asyncio.to_thread(scan.list_skills))["skills"]
+              if s["source"] == "user"]
+    agents = await asyncio.to_thread(parity.shared_agent_names)
+    rows = parity.build_parity(inv, await asyncio.to_thread(lifted.load), authed, private, names,
+                               skills=skills, agents=agents)
+    return {"accounts": names, "rows": [dataclasses.asdict(r) for r in rows]}
+
+
+class LiftBody(BaseModel):
+    confirm: bool = False
+
+
+@router.post("/parity/connectors/{key:path}/lift")
+async def lift_connector(key: str, body: LiftBody,
+                         identity: str = Depends(current_identity), db=Depends(get_db)) -> Any:
+    """Copy one claude.ai connector into the shared MCP list so every account's sessions use it."""
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail={"error": "confirm_required"})
+    if fleet_role.is_worker():
+        raise HTTPException(status_code=403, detail={"error": "worker_read_only"})
+    inv = await connectors.inventory()
+    entries = [c for a in sorted(inv, key=lambda i: i.account) if a.state == "ok"
+               for c in a.connectors if c.key == key]
+    if not entries:
+        raise HTTPException(status_code=404, detail={"error": "unknown_connector"})
+    chosen = next((c for c in entries if c.url), None)
+    if chosen is None or chosen.url is None:
+        raise HTTPException(status_code=409, detail={"error": "no_url"})
+    url = chosen.url
+    # Reuse only what the CLI would dedupe against (query-sensitive), else the claude.ai copy
+    # stays active beside ours and its tools appear twice.
+    want = connectors.cli_dedupe_signature(url)
+    if want is None:
+        raise HTTPException(status_code=409, detail={"error": "no_url"})
+    config = {"type": "http", "url": url}
+    error = mutate.validate_mcp_config(config)
+    if error:
+        raise HTTPException(status_code=400, detail={"error": "invalid_config", "message": error})
+    servers = (await asyncio.to_thread(scan.list_mcp_servers))["servers"]
+    server_name = None
+    for s in servers:
+        cfg_url = s["config"].get("url") if s["source"] == "user" else None
+        if isinstance(cfg_url, str) and cfg_url.strip() and connectors.cli_dedupe_signature(cfg_url) == want:
+            server_name = s["name"]
+            break
+    created = server_name is None
+    if server_name is None:
+        server_name = lifted.lift_server_name(chosen.display_name, {s["name"] for s in servers})
+        try:
+            await asyncio.to_thread(mutate.put_mcp_server, server_name, config)
+        except ConfigUnreadableError as err:
+            return JSONResponse(status_code=409, content={"error": "config_unreadable", "path": err.path.name})
+
+    def _record() -> None:
+        records = lifted.load()
+        records[key] = lifted.LiftRecord(key=key, server_name=server_name,
+                                         lifted_at=datetime.now(timezone.utc).isoformat())
+        lifted.save(records)
+
+    await asyncio.to_thread(_record)
+    # Names/keys only — the URL can carry a token.
+    await record_audit(db=db, type="claudeai_connector_lifted", identity=identity,
+                       detail={"key": key, "server_name": server_name})
+    return {"server_name": server_name, "created": created}
 
 
 class McpTestBody(BaseModel):

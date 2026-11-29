@@ -17,6 +17,7 @@ import {
 } from './automations'
 import { DEFAULT_AGENT_ENGINE } from './types'
 import type {
+  ParityMatrix, LiftConnectorResult,
   McpStatusRow, McpServerState, Account, Session, ReauthState, ArchivedSession, DeleteState, AdoptionCandidate, AdoptOutcome, ModelOption, BatchResult,
   DeployStatusResponse, PendingDeploy, DeployProgress, PipelinePr, StageModel, CheckInsights,
   DaemonHealth, DeviceCodeState, McpAuthState, AgentEngine, AgentCapabilities, EngineOffer,
@@ -141,6 +142,7 @@ export const QK = {
   librarySkills: ['library', 'skills'] as const,
   libraryCommands: ['library', 'commands'] as const,
   libraryMcp: ['library', 'mcp'] as const,
+  libraryParity: ['library', 'parity'] as const,
   mcpScope: ['library', 'mcp', 'scope'] as const,
   libraryContent: (kind: string, id: string, plugin?: string) =>
     ['library', 'content', kind, id, plugin ?? null] as const,
@@ -2107,6 +2109,42 @@ export function useLibraryMcp() {
     queryKey: QK.libraryMcp,
     queryFn: () => api.get('/library/mcp'),
     staleTime: 30_000,
+  })
+}
+
+const PARITY_KEY = [...QK.libraryParity] as const
+
+/** The account parity matrix, served from the server's cached claude.ai inventory. */
+export function useAccountParity() {
+  return useQuery<ParityMatrix>({
+    queryKey: PARITY_KEY,
+    queryFn: () => api.get('/library/parity?refresh=false'),
+    staleTime: 30_000,
+  })
+}
+
+/**
+ * One-shot Refresh: re-reads claude.ai (`refresh=true`) and writes the result
+ * into the normal cache entry, so every other refetch stays `refresh=false`.
+ */
+export function useRefreshAccountParity() {
+  const qc = useQueryClient()
+  return useMutation<ParityMatrix, ApiRequestError, void>({
+    mutationFn: () => api.get<ParityMatrix>('/library/parity?refresh=true'),
+    onSuccess: (data) => qc.setQueryData(PARITY_KEY, data),
+  })
+}
+
+/** Lift one claude.ai connector into a shared MCP server (needs `confirm`). */
+export function useLiftConnector() {
+  const qc = useQueryClient()
+  return useMutation<LiftConnectorResult, ApiRequestError, { key: string }>({
+    mutationFn: ({ key }) =>
+      api.post<LiftConnectorResult>(`/library/parity/connectors/${encodeURIComponent(key)}/lift`, { confirm: true }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: QK.libraryMcp })
+      void qc.invalidateQueries({ queryKey: QK.libraryParity })
+    },
   })
 }
 

@@ -93,6 +93,8 @@ const META = [
     description: 'Slash commands available to every session.' },
   { id: 'mcp',           group: 'claude',    label: 'MCP servers',
     description: 'Model Context Protocol servers sessions can call, with OAuth where needed.' },
+  { id: 'account-parity', group: 'claude',   label: 'Account parity',
+    description: 'Which connectors, skills and agents each account has, and sharing one connector sign-in across all sessions.', keywords: ['connectors', 'claude.ai', 'accounts', 'sync'] },
   { id: 'hooks',         group: 'claude',    label: 'Hooks',
     description: 'Shell commands Claude Code runs on lifecycle events. They run on this host.' },
   { id: 'snapshots',     group: 'claude',    label: 'Snapshots',

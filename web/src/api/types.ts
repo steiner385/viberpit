@@ -1240,6 +1240,30 @@ export interface LibraryMcpServer {
   status: McpStatusRow[]
 }
 
+export type ParityCellState =
+  | 'present' | 'missing' | 'not_eligible' | 'needs_relogin' | 'unknown' | 'private_copy'
+
+export interface ParityRow {
+  kind: 'connector' | 'skill' | 'agent'
+  /** `dir:<uuid>` or `url:<https url>` for connectors. */
+  key: string
+  label: string
+  identity: 'shared' | 'per_account' | 'lifted_pending'
+  cells: Record<string, ParityCellState>
+  /** Only for `lifted_pending`: the shared server still awaiting sign-in. */
+  server_name?: string | null
+}
+
+export interface ParityMatrix {
+  accounts: string[]
+  rows: ParityRow[]
+}
+
+export interface LiftConnectorResult {
+  server_name: string
+  created: boolean
+}
+
 export interface McpScope {
   servers: Record<string, {
     defaultEnabled: boolean
