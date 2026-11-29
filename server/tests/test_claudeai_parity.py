@@ -70,7 +70,7 @@ def test_private_skills_cell():
 
 
 @pytest.fixture()
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_db):
     base = tmp_path / "shared"
     (base / "skills" / "alpha").mkdir(parents=True)
     (base / "skills" / "alpha" / "SKILL.md").write_text("---\ndescription: d\n---\n")
