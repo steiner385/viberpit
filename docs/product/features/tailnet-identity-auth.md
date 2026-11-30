@@ -64,7 +64,7 @@ fronted by `tailscale serve` / an nginx tailnet vhost, PR #811).
   `tailnet` (default), `lan` or `public`, validated fail-closed when the edge starts. A broken rule is
   a `RuntimeError` naming the tier, the rule and the fix:
 
-  | Tier | Bind (`VIBERPIT_HOST`) | Requires |
+  | Tier | Bind (uvicorn `--host`; else `VIBERPIT_HOST`) | Requires |
   |---|---|---|
   | `loopback` | loopback | — |
   | `tailnet` | loopback or a tailnet IP | `VIBERPIT_TAILNET_ALLOWLIST`; `VIBERPIT_PUBLIC_ORIGIN` or `VIBERPIT_ALLOWED_ORIGINS` |

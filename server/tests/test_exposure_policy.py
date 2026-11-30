@@ -91,6 +91,40 @@ def test_exposure_matrix_refuses_with_tier_and_rule(tier, override, rule):
     assert f"exposure={tier}" in message and rule in message and "fix:" in message
 
 
+# --- the bind the rule checks is the socket uvicorn actually opens ------------------
+# The edge unit launches ``uvicorn server.app:app --host 127.0.0.1``; that flag, not
+# VIBERPIT_HOST, decides the listening socket. A stale VIBERPIT_HOST=0.0.0.0 in the env
+# file refused a loopback-bound edge and failed the deploy health gate (2026-11-30).
+
+_UVICORN_MAIN = "/venv/lib/python3.12/site-packages/uvicorn/__main__.py"
+
+
+@pytest.mark.parametrize("argv,expected", [
+    ([_UVICORN_MAIN, "server.app:app", "--host", "127.0.0.1", "--port", "8787"], "127.0.0.1"),
+    (["/venv/bin/uvicorn", "server.app:app", "--host=0.0.0.0"], "0.0.0.0"),
+    (["/venv/bin/uvicorn", "server.app:app", "--host"], None),       # malformed: fall back
+    ([_UVICORN_MAIN, "server.app:app", "--port", "8787"], "127.0.0.1"),  # uvicorn's default
+    (["/venv/bin/pytest", "--host", "0.0.0.0"], None),               # not uvicorn: settings
+])
+def test_bind_host_reads_the_uvicorn_command_line(argv, expected):
+    with _env("loopback", {"VIBERPIT_HOST": "10.9.9.9"}):
+        assert exposure.bind_host(argv) == (expected or "10.9.9.9")
+
+
+def test_stale_env_host_does_not_refuse_a_loopback_uvicorn_bind():
+    argv = [_UVICORN_MAIN, "server.app:app", "--host", "127.0.0.1", "--port", "8787"]
+    with _env("tailnet", {"VIBERPIT_HOST": "0.0.0.0"}), patch("sys.argv", argv):
+        assert exposure.exposure_violations() == []
+        exposure.validate_exposure()
+
+
+def test_wide_uvicorn_bind_refuses_despite_a_loopback_env_host():
+    argv = ["/venv/bin/uvicorn", "server.app:app", "--host", "0.0.0.0"]
+    with _env("tailnet", {"VIBERPIT_HOST": "127.0.0.1"}), patch("sys.argv", argv):
+        with pytest.raises(RuntimeError, match="bind '0.0.0.0' is neither loopback"):
+            exposure.validate_exposure()
+
+
 def test_unknown_tier_refuses_even_in_dev():
     with _env("wide-open", dev=True):
         with pytest.raises(RuntimeError, match="unknown tier 'wide-open'"):
