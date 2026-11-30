@@ -81,6 +81,11 @@ def _candidate_worktree_dirs(repo_root: str) -> Iterator[Path]:
         if not base.is_dir():
             continue
         for repo_dir in base.iterdir():
+            if (repo_dir / ".git").exists():
+                # A hand-made worktree at depth 1: its children are plain
+                # subdirectories of ONE worktree, not session worktrees.
+                log.info("worktree-janitor: keep_foreign_layout path=%s", repo_dir)
+                continue
             if repo_dir.is_dir():
                 for wt_dir in repo_dir.iterdir():
                     if wt_dir.is_dir():
@@ -114,6 +119,13 @@ def _porcelain_status(wt: str) -> tuple[bool, str]:
     and exits 128 with ``not a git repository`` for any stray dir under the
     managed root, which the old boolean read as "has modifications".
     """
+    # ``git -C subdir`` walks up to an enclosing worktree, so a plain
+    # subdirectory would read as a worktree and later be stashed/removed as
+    # one. Only the exact toplevel counts.
+    top = _run(["git", "-C", wt, "rev-parse", "--show-toplevel"])
+    top_path = top.stdout.strip() if top.returncode == 0 else ""
+    if top_path and os.path.realpath(top_path) != os.path.realpath(wt):
+        return False, ""
     r = _run(["git", "-C", wt, "status", "--porcelain"])
     if r.returncode != 0:
         return False, ""
