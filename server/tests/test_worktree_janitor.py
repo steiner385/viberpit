@@ -905,7 +905,7 @@ def _depth1_worktree(tmp_path: Path):
     (clone / "README").write_text("x")
     _git(clone, "add", ".")
     _git(clone, "commit", "-qm", "init")
-    base = tmp_path / ".ccswitch" / "worktrees"
+    base = tmp_path / ".viberpit" / "worktrees"
     base.mkdir(parents=True)
     wt = base / "play"
     _git(clone, "worktree", "add", "-q", "-b", "play", str(wt))
