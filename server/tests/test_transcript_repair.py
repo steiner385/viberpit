@@ -14,8 +14,8 @@ import json
 import os
 
 from server.sessions.transcript_repair import (
+    find_transcript,
     plan_repair,
-    repair_resumed_transcript,
     repair_transcript,
 )
 
@@ -154,20 +154,21 @@ def test_repair_transcript_missing_file_is_safe(tmp_path):
     assert repair_transcript(os.path.join(tmp_path, "nope.jsonl")) == 0
 
 
-def test_repair_resumed_transcript_finds_file_under_projects(tmp_path):
+def test_find_transcript_finds_file_under_projects(tmp_path):
     proj = os.path.join(tmp_path, "projects", "-repo")
     os.makedirs(proj)
     path = os.path.join(proj, "sess-1.jsonl")
     with open(path, "w") as f:
         f.write(json.dumps(_assistant_tool_use("a1", ["toolu_x"])) + "\n")
 
-    assert repair_resumed_transcript(str(tmp_path), "sess-1") == 1
+    assert find_transcript(str(tmp_path), "sess-1") == path
+    assert repair_transcript(path) == 1
     assert len([ln for ln in open(path) if ln.strip()]) == 2
 
 
-def test_repair_resumed_transcript_unknown_session_is_safe(tmp_path):
+def test_find_transcript_unknown_session_is_none(tmp_path):
     os.makedirs(os.path.join(tmp_path, "projects"))
-    assert repair_resumed_transcript(str(tmp_path), "ghost") == 0
+    assert find_transcript(str(tmp_path), "ghost") is None
 
 
 def test_truncate_corrupt_tail_removes_partial_last_line(tmp_path):
@@ -214,7 +215,7 @@ def test_plan_repair_defaults_to_the_cli_interrupt_text():
     assert plan[0]["message"]["content"][0]["content"] == INTERRUPT_TEXT
 
 
-def test_repair_resumed_transcript_after_a_restart_says_restart(tmp_path):
+def test_repair_transcript_after_a_restart_says_restart(tmp_path):
     from server.sessions.transcript_repair import RESTART_INTERRUPT_TEXT
     proj = os.path.join(tmp_path, "projects", "-repo")
     os.makedirs(proj)
@@ -222,8 +223,7 @@ def test_repair_resumed_transcript_after_a_restart_says_restart(tmp_path):
     with open(path, "w") as f:
         f.write(json.dumps(_assistant_tool_use("a1", ["toolu_x"])) + "\n")
 
-    assert repair_resumed_transcript(str(tmp_path), "sess-1",
-                                     text=RESTART_INTERRUPT_TEXT) == 1
+    assert repair_transcript(path, text=RESTART_INTERRUPT_TEXT) == 1
     last = json.loads([ln for ln in open(path) if ln.strip()][-1])
     assert last["message"]["content"][0]["content"] == RESTART_INTERRUPT_TEXT
 
@@ -246,11 +246,12 @@ def test_driver_start_repairs_with_the_restart_text_when_resumed_after_restart(m
 
     calls = []
 
-    def _fake_repair(config_dir, session_id, *, text=INTERRUPT_TEXT):
+    def _fake_repair(path, *, text=INTERRUPT_TEXT):
         calls.append(text)
         return 0
 
-    monkeypatch.setattr(cd, "repair_resumed_transcript", _fake_repair)
+    monkeypatch.setattr(cd, "find_transcript", lambda cfg, sid, cwd=None: "/tmp/cfg/t.jsonl")
+    monkeypatch.setattr(cd, "repair_transcript", _fake_repair)
 
     def _factory(cwd, config_dir, can_use_tool, mode, resume, *, on_pre_compact=None):
         return FakeSDKClient([], on_can_use_tool=can_use_tool)

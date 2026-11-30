@@ -74,7 +74,7 @@ from viberpit.account_names import (
 from viberpit.config import load_config
 from viberpit.configdir import compose
 from viberpit.fleet_role import daemon_role
-from viberpit.paths import account_cfg_dir, shared_base
+from viberpit.paths import account_cfg_dir
 from viberpit.quota import QuotaSnapshot
 from viberpit.selector import at_ceiling, exhausted, usage_known
 from server.aio import (
@@ -86,6 +86,7 @@ from server.assistant.suggest_prompt import (
     ASSISTANT_SUGGEST_LIMIT, ASSISTANT_SUGGEST_SYSTEM_PROMPT, build_assistant_suggest_prompt,
 )
 from server.sessions.prompt_origin import PromptOrigin
+from server.sessions.transcript_repair import find_transcript
 from server.audit import record_audit
 from server.permission_rules import store as _rule_store
 from server.permission_rules.gate import StandingRuleGate
@@ -29469,57 +29470,12 @@ class SessionOrchestrator:
                 return parse_agent_engine(engine, legacy_default=True)
         return AgentEngine.CLAUDE_CODE
 
-    @staticmethod
-    def project_dir_name(cwd: str) -> str:
-        """Claude Code's project-directory name for *cwd*: '/', '.' and '_' -> '-'.
-
-        Verified against 12/12 real transcripts on 2026-08-21 by reading the cwd
-        recorded inside each JSONL and comparing it to the containing directory.
-        """
-        import re as _re
-        return _re.sub(r"[/._]", "-", cwd)
-
     def _find_transcript(self, config_dir: str, csid: str,
                          cwd: str | None = None) -> str | None:
-        """Glob `<root>/projects/*/<csid>.jsonl` in the per-account config dir, then
-        the canonical shared base as a backstop against a broken per-account symlink.
-        Dedup by resolved path so a healthy symlink isn't globbed twice.
-
-        Resolution is a READ: roots come from pure path helpers, never compose().
-        compose() writes credentials and raises FileNotFoundError for an account
-        whose store slot is gone (renamed/deleted account still referenced by old
-        session rows) — which used to fail every caller fanning out over sessions,
-        e.g. one dangling archived row 409'd the entire /sessions/search.
-        """
-        import glob as _glob
-
-        # FAST PATH: derive the project dir from the cwd and stat ONE candidate.
-        # The glob below is O(project dirs) — 1741 on this deployment — and every
-        # entry is a network round-trip when the account store is a remote mount.
-        # On rocky that made a single lookup take >200s, and _goal_sweep calls it
-        # per session ON THE EVENT LOOP, so the daemon never finished starting
-        # (2026-08-21 outage). One stat replaces the whole scan in the normal case.
-        if cwd:
-            enc = self.project_dir_name(cwd)
-            for root in (Path(config_dir), Path(shared_base())):
-                cand = root / "projects" / enc / f"{csid}.jsonl"
-                try:
-                    if cand.exists():
-                        return str(cand)
-                except OSError:
-                    pass
-
-        seen: set[str] = set()
-        for root in (Path(config_dir), Path(shared_base())):
-            projects = root / "projects"
-            key = str(projects.resolve()) if projects.exists() else str(projects)
-            if key in seen:
-                continue
-            seen.add(key)
-            matches = _glob.glob(str(projects / "*" / f"{csid}.jsonl"))
-            if matches:
-                return matches[0]
-        return None
+        """The transcript for *csid* — see :func:`transcript_repair.find_transcript`
+        (cwd fast path, then a glob of the account and shared ``projects`` trees).
+        A method so callers and tests can swap the lookup per orchestrator."""
+        return find_transcript(config_dir, csid, cwd)
 
     # ------------------------------------------------------------------
     # Stall watchdog (background task)
