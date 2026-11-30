@@ -6,7 +6,7 @@ private deployment; app-level strong authentication is required before any non-p
 exposure; no deployment is ever reachable by an unidentified caller):
 
 =========  ==========================  =================================================
-Tier       Bind (``VIBERPIT_HOST``)    Requires
+Tier       Bind (:func:`bind_host`)    Requires
 =========  ==========================  =================================================
 loopback   a loopback address          —
 tailnet    loopback or a tailnet IP    a tailnet allowlist; a configured browser origin
@@ -67,6 +67,42 @@ def _bind_is_private(host: str) -> bool:
     return (addr.is_private or _bind_is_tailnet(host)) and not addr.is_unspecified
 
 
+#: uvicorn's own ``--host`` default (``uvicorn.config.Config``): the CLI binds here when
+#: the flag is omitted.
+_UVICORN_DEFAULT_HOST = "127.0.0.1"
+
+
+def _launched_by_uvicorn_cli(argv0: str) -> bool:
+    parts = argv0.replace("\\", "/").split("/")
+    return parts[-1] == "uvicorn" or parts[-2:] == ["uvicorn", "__main__.py"]
+
+
+def bind_host(argv: list[str] | None = None) -> str:
+    """The address the edge's listening socket is actually bound to.
+
+    Under the uvicorn CLI (how every edge unit launches) the ``--host`` flag opens the
+    socket and ``VIBERPIT_HOST`` is never consulted, so a stale env value must not decide
+    the rule in either direction: dobby's env file still said ``0.0.0.0`` behind a
+    ``--host 127.0.0.1`` unit, which refused a loopback edge (2026-11-30). Any other
+    launcher (tests, an embedding script) falls back to ``VIBERPIT_HOST``.
+    """
+    import sys  # noqa: PLC0415 — read at call time so a patched argv is honoured
+
+    args = sys.argv if argv is None else argv
+    fallback = get_settings().host or ""
+    if not args or not _launched_by_uvicorn_cli(args[0]):
+        return fallback
+    host = _UVICORN_DEFAULT_HOST
+    for i, arg in enumerate(args[1:], start=1):
+        if arg.startswith("--host="):
+            host = arg.split("=", 1)[1]
+        elif arg == "--host":
+            if i + 1 >= len(args):
+                return fallback
+            host = args[i + 1]
+    return host
+
+
 def tier() -> str:
     """The configured tier, lower-cased (validated by :func:`exposure_violations`)."""
     return (get_settings().exposure or "").strip().lower()
@@ -78,7 +114,7 @@ def exposure_violations() -> list[tuple[str, str]]:
     name = tier()
     if name not in TIERS:
         return [(f"unknown tier {name!r}", f"set VIBERPIT_EXPOSURE to one of {', '.join(TIERS)}")]
-    host = settings.host or ""
+    host = bind_host()
     out: list[tuple[str, str]] = []
     origins = configured_origins(include_dev=False)
 

@@ -94,9 +94,12 @@ First live use: the first tap per provider registers ViberPit as an OAuth client
 reachable, and the edge refuses to start when the tier's prerequisites are missing. The message
 names the tier, the rule and the fix, and the deploy controller's health gate rolls back.
 Before deploying this change, check that `viberpit.env` has `VIBERPIT_TAILNET_ALLOWLIST`, has
-`VIBERPIT_PUBLIC_ORIGIN` (or `VIBERPIT_ALLOWED_ORIGINS`), and sets `VIBERPIT_HOST` to `127.0.0.1` or a
-tailnet IP (or leaves it unset). The old guard let a non-empty allowlist start on `0.0.0.0`; the
-`tailnet` tier does not. `VIBERPIT_ALLOW_UNAUTHENTICATED` is gone: a stale line is ignored, and an
+`VIBERPIT_PUBLIC_ORIGIN` (or `VIBERPIT_ALLOWED_ORIGINS`), and that the edge binds `127.0.0.1` or a
+tailnet IP. The bind checked is the one the socket really opens: the unit's uvicorn `--host` flag
+(uvicorn's default `127.0.0.1` when omitted); `VIBERPIT_HOST` is consulted only when the edge is not
+launched by the uvicorn CLI, so a stale `VIBERPIT_HOST=0.0.0.0` in the env file no longer refuses a
+`--host 127.0.0.1` unit. The old guard let a non-empty allowlist start on `0.0.0.0`; the `tailnet`
+tier does not. `VIBERPIT_ALLOW_UNAUTHENTICATED` is gone: a stale line is ignored, and an
 unidentified caller gets 401 in every tier.
 
 - `loopback` / `tailnet`: no passkeys needed. `VIBERPIT_DEV=1` downgrades violations to one warning
