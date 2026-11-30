@@ -96,7 +96,7 @@ class TestSweepSkips:
 class TestSweepKeepsDirty:
     def test_keeps_dirty(self, tmp_path):
         wt = _make_wt(tmp_path, "dirty", OLD, NOW)
-        responses = {"git -C": _cp(0, " M file.py")}
+        responses = {"git -C": _cp(0, " M file.py"), "rev-parse": _cp(1)}
         with patch(_RUN, side_effect=_fake_run(responses)):
             counts = sweep_orphaned_worktrees(str(tmp_path), frozenset(), now=NOW, owned_branch_for=_UNOWNED)
         assert counts["kept_dirty"] == 1
@@ -199,7 +199,7 @@ class TestMaxAgeDirtyEviction:
     def test_dirty_within_grace_kept(self, tmp_path):
         """A dirty worktree younger than max_dirty_age stays as kept_dirty."""
         _make_wt(tmp_path, "young-dirty", OLD, NOW)  # 25 h — within 7-day grace
-        responses = {"git -C": _cp(0, " M file.py")}
+        responses = {"git -C": _cp(0, " M file.py"), "rev-parse": _cp(1)}
         with patch(_RUN, side_effect=_fake_run(responses)):
             counts = sweep_orphaned_worktrees(str(tmp_path), frozenset(), now=NOW, owned_branch_for=_UNOWNED)
         assert counts["kept_dirty"] == 1
@@ -468,7 +468,7 @@ class TestDirtyAlerts:
         # Create 31 dirty worktrees within grace period → kept_dirty=31 → WARN
         for i in range(31):
             _make_wt(tmp_path, f"d{i}", OLD, NOW)
-        dirty = {"git -C": _cp(0, " M f.py")}
+        dirty = {"git -C": _cp(0, " M f.py"), "rev-parse": _cp(1)}
         with patch(_RUN, side_effect=_fake_run(dirty)):
             with caplog.at_level(logging.INFO, logger=_MOD):
                 counts = sweep_orphaned_worktrees(str(tmp_path), frozenset(), now=NOW, owned_branch_for=_UNOWNED)
@@ -485,7 +485,7 @@ class TestDirtyAlerts:
         # Create 51 dirty worktrees within grace period → kept_dirty=51 → CRITICAL
         for i in range(51):
             _make_wt(tmp_path, f"dc{i}", OLD, NOW)
-        dirty = {"git -C": _cp(0, " M f.py")}
+        dirty = {"git -C": _cp(0, " M f.py"), "rev-parse": _cp(1)}
         with patch(_RUN, side_effect=_fake_run(dirty)):
             with caplog.at_level(logging.CRITICAL, logger=_MOD):
                 counts = sweep_orphaned_worktrees(str(tmp_path), frozenset(), now=NOW, owned_branch_for=_UNOWNED)
@@ -888,3 +888,51 @@ def test_a_failed_forced_snapshot_keeps_the_tree_as_evict_failed(tmp_path, monke
     counts = sweep_orphaned_worktrees(str(tmp_path), frozenset(), now=NOW, owned_branch_for=_UNOWNED)
     assert counts["evict_failed"] == 1 and counts["removed"] == 0, counts
     assert (wt / "precious.txt").read_text() == "unsaved\n"
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        cwd=cwd, check=True, capture_output=True,
+    )
+
+
+def _depth1_worktree(tmp_path: Path):
+    """A hand-made worktree at ``<base>/<name>/`` with a subdirectory (#3585)."""
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    _git(clone, "init", "-q", "-b", "main")
+    (clone / "README").write_text("x")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-qm", "init")
+    base = tmp_path / ".ccswitch" / "worktrees"
+    base.mkdir(parents=True)
+    wt = base / "play"
+    _git(clone, "worktree", "add", "-q", "-b", "play", str(wt))
+    (wt / "packer").mkdir()
+    (wt / "packer" / "f").write_text("y")
+    return wt
+
+
+def test_depth1_worktree_is_left_alone(tmp_path):
+    """#3585: subdirectories of a depth-1 worktree are not session worktrees —
+    no removal attempt, no stash, even dirty and ancient."""
+    wt = _depth1_worktree(tmp_path)
+    (wt / "README").write_text("dirty")
+    _age(wt / "packer", 30 * 86_400, NOW)
+    with patch(_REMOVE) as rm:
+        counts = sweep_orphaned_worktrees(
+            str(tmp_path), frozenset([str(wt.resolve())]),
+            now=NOW + 30 * 86_400, owned_branch_for=_UNOWNED)
+    rm.assert_not_called()
+    assert counts["scanned"] == 0
+    assert (wt / "README").read_text() == "dirty"
+
+
+def test_subdirectory_of_a_worktree_is_a_stray_not_a_worktree(tmp_path):
+    """Defence in depth: a nested dir whose git toplevel is an ancestor is never
+    stashed or removed as a worktree."""
+    from viberpit.worktrees_janitor import _porcelain_status
+    wt = _depth1_worktree(tmp_path)
+    assert _porcelain_status(str(wt / "packer")) == (False, "")
+    assert _porcelain_status(str(wt))[0] is True
