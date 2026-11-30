@@ -38,6 +38,7 @@ from server.sessions.engine import AgentEngine, capabilities_to_wire, fork_suppo
 from server.sessions.fleet_orchestrator import _PER_SESSION, FleetOrchestrator
 from server.sessions.orchestrator import ModelBlockedError, SessionOrchestrator
 from server.sessions.permissions import PermissionRegistry
+from server.sessions.transcript_repair import project_dir_name
 from server.sessions.remote import FORK_RPC_TIMEOUT, RemoteOrchestrator
 from server.sessions.translator import Translator
 from server.sessions.types import SessionRecord
@@ -844,7 +845,7 @@ def _write_cli_transcript(cwd: str, sid: str, turns: list[tuple[str, str, str, s
     rows = [row for u, q, a, r in turns for row in _rows(u, q, a, r)]
     rows.extend(tail or [])
     d = (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects"
-         / SessionOrchestrator.project_dir_name(cwd))
+         / project_dir_name(cwd))
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{sid}.jsonl"
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
@@ -1139,7 +1140,7 @@ async def test_driver_fork_start_passes_fork_options_and_never_repairs_the_sourc
         calls.append((resume, kw))
         return FakeSDKClient([])
 
-    with patch("server.sessions.claude_driver.repair_resumed_transcript") as repair:
+    with patch("server.sessions.claude_driver.find_transcript", return_value=None) as repair:
         d = ClaudeAgentDriver("s", "a", "/tmp", "/cfg", mode="interactive",
                               sdk_factory=factory, registry=PermissionRegistry(),
                               identity="u", resume="src-sdk", fork_resume_at="uuid-1")

@@ -133,7 +133,7 @@ def test_transcript_path_resolves_via_shared_base_when_account_symlink_broken(tm
 
     orch = _seed_and_rehydrate(db_url, session_id, cwd, claude_sid)
     with patch("server.sessions.orchestrator.account_cfg_dir", return_value=account_cfg), \
-         patch("server.sessions.orchestrator.shared_base", return_value=shared):
+         patch("server.sessions.transcript_repair.shared_base", return_value=shared):
         result = orch.transcript_path(session_id)
 
     assert result == str(transcript_file), (

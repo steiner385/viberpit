@@ -42,6 +42,7 @@ from server.sessions.claude_driver import ClaudeAgentDriver
 from server.sessions.engine import AgentEngine
 from server.sessions.fleet_orchestrator import _PER_SESSION, FleetOrchestrator
 from server.sessions.orchestrator import DRIVER_SWAP_TIMEOUT_S, SessionOrchestrator
+from server.sessions.transcript_repair import project_dir_name
 from server.sessions.remote import REWIND_RPC_TIMEOUT, SPAWN_RPC_TIMEOUT, RemoteOrchestrator
 from server.sessions.types import SessionRecord
 from server.tests.fakes.fake_sdk import FakeSDKClient
@@ -133,7 +134,7 @@ def _transcript_rows() -> list[dict]:
 
 def _write_transcript(cwd: str) -> Path:
     d = (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects"
-         / SessionOrchestrator.project_dir_name(cwd))
+         / project_dir_name(cwd))
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{SDK_SID}.jsonl"
     path.write_text("".join(json.dumps(r) + "\n" for r in _transcript_rows()))

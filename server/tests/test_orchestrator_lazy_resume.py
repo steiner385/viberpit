@@ -12,6 +12,7 @@ from viberpit.selector import Picked
 from server.db import init_db, db_session
 from server.db.models import Session as DbSession
 from server.sessions.orchestrator import SessionOrchestrator
+from server.sessions.transcript_repair import project_dir_name
 from server.tests.fakes.fake_factory import fake_sdk_factory
 
 
@@ -182,7 +183,7 @@ def test_ensure_driver_never_starts_fresh_when_the_transcript_still_exists(tmp_p
 
         cfg_dir = tmp_path / "cfg" / "acct1"
         # The transcript the pointer refers to is present and readable.
-        transcript_dir = cfg_dir / "projects" / orch.project_dir_name(cwd)
+        transcript_dir = cfg_dir / "projects" / project_dir_name(cwd)
         transcript_dir.mkdir(parents=True)
         (transcript_dir / f"{good_csid}.jsonl").write_text('{"type":"user"}\n')
 
@@ -242,7 +243,7 @@ def _run_resume_failure(tmp_path, caplog, exc: Exception, *, with_transcript: bo
         orch = SessionOrchestrator(sdk_factory=factory)
         await orch.rehydrate()
         cfg_dir = tmp_path / "cfg" / "acct1"
-        transcript_dir = cfg_dir / "projects" / orch.project_dir_name(cwd)
+        transcript_dir = cfg_dir / "projects" / project_dir_name(cwd)
         transcript_dir.mkdir(parents=True)
         if with_transcript:
             (transcript_dir / f"{csid}.jsonl").write_text('{"type":"user"}\n')

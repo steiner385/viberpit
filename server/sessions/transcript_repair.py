@@ -20,9 +20,11 @@ import glob
 import json
 import logging
 import os
+import re
 import uuid as _uuid
 
 from viberpit import brand
+from viberpit.paths import shared_base
 
 log = logging.getLogger(__name__)
 
@@ -198,21 +200,49 @@ def repair_transcript(path: str, *, now_iso: str | None = None,
     return len(plan)
 
 
-def find_transcript(config_dir: str, session_id: str) -> str | None:
-    """Locate ``<config_dir>/projects/*/<session_id>.jsonl`` (the file is named by
-    the claude session id, so the project dir need not be re-derived)."""
-    matches = glob.glob(os.path.join(config_dir, "projects", "*", f"{session_id}.jsonl"))
-    return matches[0] if matches else None
+def project_dir_name(cwd: str) -> str:
+    """Claude Code's project-directory name for *cwd*: '/', '.' and '_' -> '-'.
+
+    Verified against 12/12 real transcripts on 2026-08-21 by reading the cwd
+    recorded inside each JSONL and comparing it to the containing directory.
+    """
+    return re.sub(r"[/._]", "-", cwd)
 
 
-def repair_resumed_transcript(config_dir: str, session_id: str, *,
-                              text: str = INTERRUPT_TEXT) -> int:
-    """Heal the transcript for a session about to be resumed. Best-effort: a
-    missing file or unreadable transcript returns 0 rather than raising.
-    ``text`` — see :func:`plan_repair`."""
-    if not config_dir or not session_id:
-        return 0
-    path = find_transcript(config_dir, session_id)
-    if path is None:
-        return 0
-    return repair_transcript(path, text=text)
+def find_transcript(config_dir: str, session_id: str,
+                    cwd: str | None = None) -> str | None:
+    """Locate ``<root>/projects/*/<session_id>.jsonl`` — THE transcript lookup.
+
+    Roots are the per-account *config_dir*, then the canonical shared base as a
+    backstop against a rotted per-account ``projects`` symlink (every transcript
+    physically lives under the shared tree). Resolution is a READ: roots come from
+    pure path helpers, never ``compose()``.
+
+    FAST PATH: with a *cwd*, derive the project dir and stat ONE candidate per root.
+    The glob fallback is O(project dirs) — ~2,000 on this deployment — and every
+    entry is a network round-trip when the account store is an sshfs mount: one
+    glob took >200s on rocky (2026-08-21 outage) and 9-15s per call on an idle link
+    (2026-11-30), so a burst of resumes after a restart blew the 90s driver-start
+    budget (#3575). The glob stays as the fallback for a missing/stale cwd.
+    """
+    roots = (config_dir, str(shared_base()))
+    if cwd:
+        enc = project_dir_name(cwd)
+        for root in roots:
+            cand = os.path.join(root, "projects", enc, f"{session_id}.jsonl")
+            try:
+                if os.path.exists(cand):
+                    return cand
+            except OSError:
+                pass
+    seen: set[str] = set()
+    for root in roots:
+        projects = os.path.join(root, "projects")
+        key = os.path.realpath(projects) if os.path.exists(projects) else projects
+        if key in seen:
+            continue
+        seen.add(key)
+        matches = glob.glob(os.path.join(projects, "*", f"{session_id}.jsonl"))
+        if matches:
+            return matches[0]
+    return None

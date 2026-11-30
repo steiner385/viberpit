@@ -68,7 +68,7 @@ from .sdk_contract import is_turn_message
 from .status import SEEDABLE_STATUSES, StatusSignals, derive_status
 from .session_env_repair import repair_session_env
 from .transcript_repair import (INTERRUPT_TEXT, RESTART_INTERRUPT_TEXT, find_transcript,
-                                repair_resumed_transcript)
+                                repair_transcript)
 from .types import ASSISTANT_KIND, is_assistant_kind
 
 _IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
@@ -120,6 +120,9 @@ _CLOSE_AEXIT_TIMEOUT_S = 15.0
 # returns and the wait is one stat. Only a genuinely unflushed reply pays, which is
 # the case worth paying for.
 _TRANSCRIPT_FLUSH_GRACE_S = 5.0
+#: Ceiling on each pre-start repair step of a resume (transcript lookup, session-env
+#: scrub). The repair is best-effort; the 90s driver-start budget is not (#3575).
+_RESUME_REPAIR_BUDGET_S = 15.0
 _TRANSCRIPT_FLUSH_POLL_S = 0.1
 
 # What a clean-but-slow aclose() can legitimately take: the sum of its SEQUENTIAL
@@ -1390,6 +1393,24 @@ class ClaudeAgentDriver:
         return PermissionResultDeny(
             message=self._reg.take_deny_reason(perm_id) or "denied by user")
 
+    async def _locate_transcript(self, session: str, *, phase: str) -> str | None:
+        """The transcript for CLI *session*, or None — answered within
+        ``_RESUME_REPAIR_BUDGET_S`` no matter how slow the account store is.
+
+        The cwd fast path stats one file; the glob fallback walks every project dir,
+        which over an sshfs-mounted store took long enough under a restart's resume
+        burst to eat the whole 90s driver-start budget (#3575). An overrun answers
+        None (the thread finishes on its own; its answer is dropped)."""
+        lookup = asyncio.ensure_future(
+            asyncio.to_thread(find_transcript, self.config_dir, session, self.cwd))
+        if await bounded_wait(lookup, timeout=_RESUME_REPAIR_BUDGET_S, phase=phase) \
+                and not lookup.cancelled() and lookup.exception() is None:
+            return lookup.result()
+        if not lookup.done() or lookup.cancelled():
+            log.info("%s: transcript lookup for session=%s not done within %.0fs — "
+                     "skipping", phase, self.session_id, _RESUME_REPAIR_BUDGET_S)
+        return None
+
     async def start(self):
         if await self._automation_fence.enter():
             # A durable close proof for the previous driver establishes that no
@@ -1404,24 +1425,31 @@ class ClaudeAgentDriver:
         # A fork's `resume` is the SOURCE's transcript: never repair it from here.
         # The source may be mid-turn (its tail a live tool_use), and the cut point is
         # a settled, tool-free entry anyway.
-        if self.resume and not self._fork_resume_at:
+        # The LOOKUP is what can be slow (a glob over an sshfs-mounted projects tree,
+        # #3575), so only it is budgeted: a late answer is dropped and the repair is
+        # skipped, rather than appending to a transcript the CLI may already own.
+        if self.resume and not self._fork_resume_at and self.config_dir:
             text = RESTART_INTERRUPT_TEXT if self._resumed_after_restart else INTERRUPT_TEXT
-            try:
-                await asyncio.to_thread(
-                    functools.partial(repair_resumed_transcript, text=text),
-                    self.config_dir, self.resume)
-            except Exception:
-                log.warning("driver.start: transcript repair failed session=%s",
-                            self.session_id, exc_info=True)
+            path = await self._locate_transcript(self.resume, phase="driver.start.repair")
+            if path:
+                try:
+                    await asyncio.to_thread(
+                        functools.partial(repair_transcript, text=text), path)
+                except Exception:
+                    log.warning("driver.start: transcript repair failed session=%s",
+                                self.session_id, exc_info=True)
         # A resumed CLI reuses the session id's SessionStart env file, which can be
         # left holding NUL bytes; the CLI prepends it to every Bash call and each
         # one would then fail (#3501). A fork runs under a new id: nothing to scrub.
+        # Budgeted like the lookup above; the scrub is an atomic replace, so one
+        # that finishes after we stop waiting is harmless.
         if self.resume and not self._fork_resume_at:
-            try:
-                await asyncio.to_thread(repair_session_env, self.config_dir, self.resume)
-            except Exception:
-                log.warning("driver.start: session-env repair failed session=%s",
-                            self.session_id, exc_info=True)
+            env_scrub = asyncio.ensure_future(
+                asyncio.to_thread(repair_session_env, self.config_dir, self.resume))
+            if not await bounded_wait(env_scrub, timeout=_RESUME_REPAIR_BUDGET_S,
+                                      phase="driver.start.session_env"):
+                log.info("driver.start: session-env repair skipped session=%s: "
+                         "not done within %.0fs", self.session_id, _RESUME_REPAIR_BUDGET_S)
         fork_kw: dict = {}
         if self.resume and self._fork_resume_at:
             fork_kw = {"fork_session": True,
@@ -3632,7 +3660,7 @@ class ClaudeAgentDriver:
         grace = getattr(self, "_flush_grace", _TRANSCRIPT_FLUSH_GRACE_S)
         if grace <= 0:
             return
-        path = await asyncio.to_thread(find_transcript, self.config_dir, session)
+        path = await self._locate_transcript(session, phase="driver.flush_wait")
         if not path:
             # Unobservable (no transcript for this engine session): never block a
             # teardown on a question that cannot be answered.
