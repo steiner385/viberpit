@@ -14,6 +14,12 @@ the stream the edge's live view subscribes to.
   -> ``{ok, sent, account, kind}``
 * ``remote_session_archive`` ``{session_id}`` -> ``{ok, account}``
 * ``remote_session_delete`` ``{session_id}`` -> ``{ok, account}``
+* ``remote_sessions_sync`` ``{owned: [[vp_id, account, url]], failed: [key]}`` ->
+  ``{archive: [{vpId, how, key}]}`` — the edge's archive-sync round (plan
+  2026-12-01-remote-archive-sync, addendum): the fleet's live owned sessions in, the
+  confirmed inbound archives out, for the edge to run on each owning host.
+* ``remote_session_retire`` ``{account, url}`` -> ``{ok}`` — a worker-owned session was
+  permanently deleted: delete its claude.ai session (best effort, ``retire_deleted``).
 * ``remote_control_machine_ids`` ``{}`` -> ``{host, machineIds: {id: source}}`` — the
   Remote Control machine ids THIS host's config files carry (``machines.local_payload``).
   Answered by every daemon, kill switch or not: it reads only local files, and the edge
@@ -62,6 +68,15 @@ def register_remote_sessions(app: Any, orchestrator: Any) -> RemoteSessionsServi
     async def remote_session_delete(params: dict) -> dict:
         return await svc.delete_remote(str(params.get("session_id") or ""))
 
+    async def remote_sessions_sync(params: dict) -> dict:
+        return svc.sync_owned(params.get("owned"), params.get("failed"))
+
+    async def remote_session_retire(params: dict) -> dict:
+        account, url = params.get("account"), params.get("url")
+        await svc.retire_deleted(account if isinstance(account, str) else None,
+                                 url if isinstance(url, str) else None)
+        return {"ok": True}
+
     async def remote_control_machine_ids(params: dict) -> dict:
         return await asyncio.to_thread(machines.local_payload)
 
@@ -73,4 +88,6 @@ def register_remote_sessions(app: Any, orchestrator: Any) -> RemoteSessionsServi
     register_rpc(app, "remote_session_answer", remote_session_answer)
     register_rpc(app, "remote_session_archive", remote_session_archive)
     register_rpc(app, "remote_session_delete", remote_session_delete)
+    register_rpc(app, "remote_sessions_sync", remote_sessions_sync)
+    register_rpc(app, "remote_session_retire", remote_session_retire)
     return svc
