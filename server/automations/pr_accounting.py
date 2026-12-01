@@ -1,4 +1,5 @@
 """Exactly-once PR attempt accounting shared by callbacks and durable observers."""
+from server.automations.pr_doctor_engine import ACTED_HEADS, ACTED_SESSION
 from server.automations.ownership import OwnershipTransaction, stopped_work_attested
 from server.db.models import AutomationTargetState, Session
 
@@ -49,6 +50,11 @@ async def account(tx: OwnershipTransaction, target: str, *,
     state = dict(intent["result"] if accepted else intent["expected"])
     if kind == "native":
         state["session_id"] = tx.operation.session_id
+        # Who the (kind, head) dedupe protects (#3592): lets it lift once that
+        # session is gone. Written here, the one place an accepted attempt commits,
+        # and only beside ``acted_heads`` — no head dedupe, nothing to protect.
+        if state.get(ACTED_HEADS):
+            state[ACTED_SESSION] = tx.operation.session_id
     row.state = state
     tx.operation.provenance = {**tx.operation.provenance,
                                "pr_attempt": {**intent, "accounted": True}}
