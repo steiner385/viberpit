@@ -1542,8 +1542,9 @@ def _decision(vp_id: str = "vp-1", how: str = "archived", key: str = OWNED) -> d
 @pytest.mark.asyncio
 async def test_a_fresh_edge_snapshot_queues_the_archive_for_the_edge() -> None:
     """A worker's session has no local driver: the edge's snapshot is the live source,
-    and the confirmed decision goes back to the edge (handed out once), never archived
-    on the primary."""
+    and the confirmed decision goes back to the edge, never archived on the primary. It
+    is handed once per lease and stands until the snapshot stops showing the session
+    (the edge archived it)."""
     api = FakeApi()
     svc, calls = _sync_service(api, live=[])           # no local driver for vp-1
     assert (await _edge_tick(svc))["archive"] == []
@@ -1551,10 +1552,33 @@ async def test_a_fresh_edge_snapshot_queues_the_archive_for_the_edge() -> None:
     await _edge_tick(svc)                              # first sighting
     await _edge_tick(svc)                              # confirmed: queued
     assert calls == []
-    assert (await _edge_tick(svc))["archive"] == [_decision()]
-    assert (await _edge_tick(svc))["archive"] == []    # drained once
-    assert svc.sync_owned(EDGE_OWNED, [])["archive"] == []
+    clock = svc._test_clock  # type: ignore[attr-defined]
+    assert svc.sync_owned(EDGE_OWNED, [])["archive"] == [_decision()]
+    clock["t"] += rs.EDGE_HANDOFF_LEASE_S / 2
+    assert svc.sync_owned(EDGE_OWNED, [])["archive"] == []      # within the lease
+    clock["t"] += rs.EDGE_HANDOFF_LEASE_S
+    # The edge died mid-round (no archive, no failure report): handed again.
+    assert svc.sync_owned(EDGE_OWNED, [])["archive"] == [_decision()]
+    clock["t"] += rs.EDGE_HANDOFF_LEASE_S
+    assert svc.sync_owned([], [])["archive"] == []              # archived: gone
+    clock["t"] += rs.EDGE_HANDOFF_LEASE_S
+    assert svc.sync_owned(EDGE_OWNED, [])["archive"] == []      # resolved for good
     assert calls == []
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_queued_decision_is_dropped_when_the_session_moved_to_a_new_url() -> None:
+    """Resumed on a new CLI (new url) or un-archived before the edge ran it: a stale
+    decision must not archive the session late."""
+    api = FakeApi()
+    svc, calls = _sync_service(api, live=[])
+    _owned_raw(api).update(session_status="archived", connection_status="connected")
+    await _edge_tick(svc)
+    await _edge_tick(svc)                              # confirmed: queued
+    moved = [["vp-1", "acct", f"https://claude.ai/code/{SID}"]]
+    assert svc.sync_owned(moved, [])["archive"] == []
+    assert svc._pending == {} and calls == []
     await svc.aclose()
 
 
@@ -1578,12 +1602,14 @@ async def test_a_failed_edge_archive_is_re_decided() -> None:
     _owned_raw(api).update(session_status="archived", connection_status="connected")
     await _edge_tick(svc)
     await _edge_tick(svc)
-    assert (await _edge_tick(svc))["archive"] == [_decision()]
+    assert svc.sync_owned(EDGE_OWNED, [])["archive"] == [_decision()]
     # A key never handed out is not a failure report: it changes nothing.
-    assert (await _edge_tick(svc, failed=["session_9Bogus", 7, None]))["archive"] == []
-    assert (await _edge_tick(svc))["archive"] == []
-    # The edge could not archive it: re-decided (fresh confirmation) and handed again.
+    assert svc.sync_owned(EDGE_OWNED, ["session_9Bogus", 7, None])["archive"] == []
+    assert OWNED in svc._pending
+    # The edge could not archive it: released, re-decided by the next refresh (the
+    # evidence still stands) and handed again at once — no lease wait.
     assert (await _edge_tick(svc, failed=[OWNED]))["archive"] == []
+    assert svc.sync_owned(EDGE_OWNED, [])["archive"] == [_decision()]
     await _edge_tick(svc)
     assert (await _edge_tick(svc))["archive"] == [_decision()]
     assert calls == []

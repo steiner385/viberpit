@@ -379,6 +379,9 @@ class FleetOrchestrator:
         # Fire-and-forget reasserts kicked by an archive; held so they are not GC'd, and
         # reaped at edge shutdown (aclose_display_reasserts).
         self._display_reasserts: set[asyncio.Task] = set()
+        # Background claude.ai retires relayed after a worker's permanent delete; held
+        # so they are not GC'd, reaped at edge shutdown (aclose_remote_retires).
+        self._remote_retires: set[asyncio.Task] = set()
         self._host_cache: dict[str, str] = {}  # session_id -> host
         # Per-instance, not module-level: one fleet per process, and a fresh fleet
         # (a lifespan restart, a test) deserves a fresh window rather than the last
@@ -1015,9 +1018,13 @@ class FleetOrchestrator:
             self._rs_note("list", "fleet: remote archive sync skipped this round; the "
                           "fleet list failed (%s)", type(exc).__name__)
             return done
+        # Live = a CLI is running: not ended / archived AND not ``detached`` (no driver —
+        # an idle teardown, or a worker restart, keeps the url of a bridge that is gone).
+        # Deleting that leftover copy in the Claude app must never archive the session.
         owned = [[r.id, getattr(r, "account", None), url] for r in records
                  if isinstance(url := getattr(r, "remote_control_url", None), str) and url
-                 and getattr(r, "status", None) not in INACTIVE_SESSION_STATUSES]
+                 and getattr(r, "status", None) not in INACTIVE_SESSION_STATUSES
+                 and not getattr(r, "detached", False)]
         failed = self._rs_sync_failed
         try:
             result = await self._primary_orch().remote_sessions_sync(owned=owned,
@@ -1087,12 +1094,25 @@ class FleetOrchestrator:
             log.info("fleet: reading %s before its delete failed (%s); its claude.ai "
                      "session stays", session_id, type(exc).__name__)
             facts = None
-        owner = self._host_cache.get(session_id) or (facts[0] if facts else None)
         result = await self._make_per_session("permanent_delete")(session_id)
+        # The row's host stamp, read just before, is the owner: the routing cache can be
+        # stale (a moved session is rerouted, #1432).
+        owner = (facts[0] if facts else None) or self._host_cache.get(session_id)
         if result is True and facts is not None and facts[2] and owner \
                 and owner != self._primary:
-            await self._relay_remote_retire(session_id, facts[1], facts[2])
+            # Off the delete path: a slow primary must not stall the delete (or a batch).
+            task = asyncio.get_running_loop().create_task(
+                self._relay_remote_retire(session_id, facts[1], facts[2]),
+                name=f"remote-retire-{session_id}")
+            self._remote_retires.add(task)
+            task.add_done_callback(self._remote_retires.discard)
         return result
+
+    async def aclose_remote_retires(self) -> None:
+        """Cancel and reap every in-flight claude.ai retire relay (edge shutdown)."""
+        from server.aio import cancel_and_reap
+        for task in list(self._remote_retires):
+            await cancel_and_reap(task, phase="shutdown:remote-retire", timeout=5.0)
 
     async def _relay_remote_retire(self, session_id: str, account: str | None,
                                    url: str) -> None:

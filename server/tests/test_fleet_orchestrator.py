@@ -1670,6 +1670,17 @@ async def test_remote_archive_sync_pushes_the_fleet_list_and_archives_on_the_own
 
 
 @pytest.mark.asyncio
+async def test_remote_archive_sync_leaves_out_sessions_with_no_running_cli():
+    """``detached`` = no driver (idle teardown, worker restart): its url names a bridge
+    that is gone, and deleting that leftover copy must never archive the session."""
+    fo, dobby, thready = _sync_fleet(sync=[{"archive": []}])
+    thready.recs[0].detached = True
+    await fo.remote_archive_sync_once()
+    (owned, _), = dobby.sync_calls
+    assert owned == [["vp-d1", "acct", _RC + "session_D1"]]
+
+
+@pytest.mark.asyncio
 async def test_remote_archive_sync_reports_a_failed_archive_on_the_next_round(caplog):
     import logging
     fo, dobby, thready = _sync_fleet(sync=[
@@ -1749,12 +1760,47 @@ def _delete_fleet(monkeypatch, row, **orch_kw):
     return fo, dobby, thready
 
 
+async def _relays(fo) -> None:
+    """The retire relay runs off the delete path: wait for the in-flight ones."""
+    import asyncio
+    await asyncio.gather(*list(fo._remote_retires))
+
+
 @pytest.mark.asyncio
 async def test_permanent_delete_of_a_worker_session_retires_it_on_the_primary(monkeypatch):
     fo, dobby, thready = _delete_fleet(monkeypatch, ("thready", "acct-t", _RC + "session_T1"))
     assert await fo.permanent_delete("vp-1") is True
+    await _relays(fo)
     assert thready.deleted == ["vp-1"] and dobby.deleted == []
     assert dobby.retired == [("acct-t", _RC + "session_T1")] and thready.retired == []
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_owner_is_the_row_stamp_not_a_stale_cache(monkeypatch):
+    """The routing cache can still say primary for a session that moved to a worker
+    (rerouted, #1432): the row's host stamp decides whether to relay."""
+    fo, dobby, thready = _delete_fleet(monkeypatch, ("thready", "acct-t", _RC + "session_T1"))
+    fo.note_host("vp-1", "dobby")                      # stale
+    assert await fo.permanent_delete("vp-1") is True
+    await _relays(fo)
+    assert dobby.retired == [("acct-t", _RC + "session_T1")]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_primary_never_stalls_the_delete(monkeypatch):
+    import asyncio
+    fo, dobby, thready = _delete_fleet(monkeypatch, ("thready", "acct-t", _RC + "session_T1"))
+    gate = asyncio.Event()
+
+    async def slow(*, account, url):
+        await gate.wait()
+
+    monkeypatch.setattr(dobby, "remote_session_retire", slow)
+    assert await asyncio.wait_for(fo.permanent_delete("vp-1"), 1.0) is True
+    assert len(fo._remote_retires) == 1
+    await fo.aclose_remote_retires()                   # edge shutdown reaps it
+    await asyncio.sleep(0)
+    assert not fo._remote_retires
 
 
 @pytest.mark.asyncio
@@ -1768,6 +1814,7 @@ async def test_permanent_delete_relays_only_for_a_deleted_worker_session_with_a_
                         (None, False)):
         fo, dobby, thready = _delete_fleet(monkeypatch, row, delete_result=result)
         assert await fo.permanent_delete("vp-1") is result
+        await _relays(fo)
         assert dobby.retired == [] and thready.retired == []
 
 
@@ -1780,6 +1827,7 @@ async def test_a_failed_retire_relay_never_fails_the_delete(monkeypatch, caplog)
         retire_fail=DaemonError("UnknownMethod", "remote_session_retire"))
     with caplog.at_level(logging.INFO, logger="server.sessions.fleet_orchestrator"):
         assert await fo.permanent_delete("vp-1") is True
+        await _relays(fo)
     assert dobby.retired == [("acct-t", _RC + "session_T1")]
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 

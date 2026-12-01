@@ -90,6 +90,10 @@ ARCHIVE_CONFIRM_S = 30.0
 EDGE_OWNED_TTL_S = 90.0
 #: A decision queued for the edge and not collected within this is dropped and re-decided.
 EDGE_PENDING_TTL_S = 600.0
+#: A decision handed to the edge is handed again if the edge has neither archived it (the
+#: session leaves the snapshot) nor reported it failed after this long — an edge that
+#: died mid-round (a deploy) must not lose it.
+EDGE_HANDOFF_LEASE_S = 90.0
 #: Caps on what ``sync_owned`` accepts across the RPC (entries / failed keys).
 MAX_EDGE_OWNED = 5000
 WATCH_POLL_S = 2.0
@@ -284,7 +288,8 @@ class RemoteSessionsService:
         self._edge_owned: list[tuple[str, str | None, str | None]] | None = None
         self._edge_owned_at = float("-inf")
         self._pending: dict[str, tuple[str, str, float]] = {}
-        self._handed: set[str] = set()
+        #: key -> when it was last handed to the edge (still pending until it resolves).
+        self._handed: dict[str, float] = {}
         self._clock = clock
         self._wall = wall_clock
         self._poll_s = poll_s
@@ -517,13 +522,15 @@ class RemoteSessionsService:
         for key, (_, _, at) in list(self._pending.items()):
             if now - at > EDGE_PENDING_TTL_S:
                 del self._pending[key]
+                self._handed.pop(key, None)
                 self._synced.discard(key)
 
     def sync_owned(self, owned: Any, failed: Any = None) -> dict:
         """The edge's round (daemon RPC ``remote_sessions_sync``): *owned* is the
         FLEET-WIDE list of live ViberPit sessions with a Remote Control url
         (``[vp_id, account, url]``), *failed* the keys whose archive the edge could not
-        do last round. Returns (and forgets) the confirmed inbound archives,
+        do last round. Returns the confirmed inbound archives not yet handed out (or
+        handed out over ``EDGE_HANDOFF_LEASE_S`` ago and still unresolved),
         ``{"archive": [{"vpId", "how", "key"}]}``, for the edge to run on each owning
         host. While this snapshot is fresh (``EDGE_OWNED_TTL_S``) it is the inbound
         source and decisions are queued here instead of archived locally. Off (kill
@@ -532,7 +539,7 @@ class RemoteSessionsService:
             for key in self._pending:
                 self._synced.discard(key)
             self._edge_owned, self._pending = None, {}
-            self._handed.clear()
+            self._handed = {}
             return {"archive": []}
         entries: list[tuple[str, str | None, str | None]] = []
         for item in owned[:MAX_EDGE_OWNED] if isinstance(owned, list) else ():
@@ -542,16 +549,28 @@ class RemoteSessionsService:
             if (isinstance(vp_id, str) and vp_id
                     and all(v is None or isinstance(v, str) for v in (account, url))):
                 entries.append((vp_id, account, url))
-        self._edge_owned, self._edge_owned_at = entries, self._clock()
+        now = self._clock()
+        self._edge_owned, self._edge_owned_at = entries, now
         for key in failed[:MAX_EDGE_OWNED] if isinstance(failed, list) else ():
             if isinstance(key, str) and key in self._handed:
-                self._handed.discard(key)
+                self._handed.pop(key, None)
+                self._pending.pop(key, None)
                 self._synced.discard(key)     # re-decided on the next refreshes
+        # A decision stands only while this snapshot still shows that session on that
+        # url. Gone means the edge archived it (done), or it was resumed on a new CLI /
+        # un-archived meanwhile: either way it must not be archived late.
+        live = {(vp_id, listing.session_key(url)) for vp_id, _, url in entries if url}
+        for key, (vp_id, _, _) in list(self._pending.items()):
+            if (vp_id, key) not in live:
+                del self._pending[key]
+                self._handed.pop(key, None)
         self._expire_pending()
-        out = [{"vpId": vp_id, "how": how, "key": key}
-               for key, (vp_id, how, _) in self._pending.items()]
-        self._handed.update(self._pending)
-        self._pending = {}
+        out = []
+        for key, (vp_id, how, _) in self._pending.items():
+            handed = self._handed.get(key)
+            if handed is None or now - handed >= EDGE_HANDOFF_LEASE_S:
+                self._handed[key] = now
+                out.append({"vpId": vp_id, "how": how, "key": key})
         return {"archive": out}
 
     def _live_owned_of(self, account: str) -> list[tuple[str, str]]:
