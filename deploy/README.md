@@ -906,6 +906,17 @@ question). ViberPit does not own them: no rotation, respawn or archive.
   Control enable) and audited (`remote_session.prompt` / `remote_session.answer`).
 - **Excluded:** ViberPit's own Remote Control sessions (matched by their `remote_control_url`),
   archived ones, claude.ai cloud sessions, and disconnected ones after 15 minutes.
+- **Archive / delete sync with the Claude apps** (`VIBERPIT_REMOTE_ARCHIVE_SYNC_ENABLED`,
+  default `true`, effective only with the kill switch above, on the primary daemon):
+  - A live ViberPit session archived **or deleted** in the Claude app is **archived** here
+    (never deleted: its worktree may hold unpushed work), `archived_by=claude-app`. It must
+    show so on two list reads in a row (~15–30 s); a delete is confirmed by a 404.
+  - A retired (ended / archived) ViberPit session still unarchived on claude.ai — the ghost a
+    hard-killed CLI leaves — is archived there on the next full list walk (every 2 min),
+    once per process, so un-archiving it in the Claude app afterwards sticks.
+  - A permanent delete in ViberPit deletes its claude.ai session too (best effort).
+  - Only while the poller runs (started by the first remote sessions list or open).
+  Plan: `docs/superpowers/plans/2026-12-01-remote-archive-sync.md`.
 - Plan and API contract: `docs/superpowers/plans/2026-11-25-remote-sessions-reverse.md`.
 
 ## Deploy controller (`viberpit-deploy-controller.service`)

@@ -23,6 +23,15 @@
   holds it, then when the lease lapses) or claude.ai answers 404.
 * **Send / answer.** A prompt is a ``user`` event POSTed into the session; an answer is a
   ``control_response`` for the pending ask's ``request_id`` (both verified live).
+* **Archive / delete** (``archive_remote`` / ``delete_remote``): a person archives or
+  deletes a listed session on claude.ai — so in every Claude app — and it leaves the
+  listing at once, its watcher stopped.
+* **Archive / delete sync** (plan 2026-12-01-remote-archive-sync; ``archive_sync_enabled``,
+  default on). After each list read, a live ViberPit session the Claude app archived
+  (``archived`` + ``connected``) or deleted (listed before, gone now, ``GET`` 404) is
+  archived here once it shows so on two refreshes in a row. On each complete deep walk a
+  retired ViberPit row's session still unarchived on claude.ai is archived there (once per
+  key). ``retire_deleted`` deletes a permanently deleted session's claude.ai session.
 
 Every published event carries ``_remote: {epoch, seq}`` — the watcher generation and a
 per-session sequence that only grows — so a viewer can drop what its snapshot already had
@@ -50,7 +59,7 @@ from server.remote_sessions import listing
 from server.remote_sessions.client import (KIND_AUTH, KIND_NOT_FOUND, KIND_RATE_LIMITED,
                                            MAX_LIST_PAGES,
                                            Credentials, SessionsApiClient, UpstreamError,
-                                           credentials_for)
+                                           credentials_for, valid_session_id)
 from server.remote_sessions.translate import (PendingAsk, RemoteEventTranslator,
                                               split_question_id)
 from server.sessions import events as ev
@@ -67,6 +76,10 @@ SHALLOW_LIST_PAGES = 2
 #: How often a poll walks the account's whole session list instead, so a long-running
 #: session created long ago (deep in the list) is still seen.
 DEEP_LIST_S = 120.0
+#: How long an inbound archive-sync candidate must persist, across refreshes, before a
+#: ViberPit session is archived for it — well past the few seconds a stopping CLI's
+#: bridge shows ``archived`` + ``connected`` (plan 2026-12-01, fact 2).
+ARCHIVE_CONFIRM_S = 30.0
 WATCH_POLL_S = 2.0
 MAX_BACKOFF_S = 300.0
 #: A watcher no viewer touched for this long stops (viewers touch every ``view.TOUCH_S``).
@@ -138,6 +151,21 @@ def enabled_by_config() -> bool:
     return bool(get_settings().remote_sessions_enabled) and _accounts.is_refresh_authority()
 
 
+def archive_sync_by_config() -> bool:
+    """The ``VIBERPIT_REMOTE_ARCHIVE_SYNC_ENABLED`` switch (default on), under
+    ``enabled_by_config``: archive / delete sync with the Claude apps."""
+    from server.config import get_settings
+    return bool(get_settings().remote_archive_sync_enabled)
+
+
+async def _no_archive(vp_id: str, how: str, key: str) -> None:
+    return None
+
+
+async def _no_retired() -> list[str | None]:
+    return []
+
+
 def _default_accounts() -> list[str]:
     from viberpit import accounts as _accounts
     return [a["name"] for a in _accounts.list_accounts() if isinstance(a.get("name"), str)]
@@ -155,6 +183,12 @@ class _AccountState:
     deep_at: float = 0.0
     #: Background event reads for this account wait until then (a 429 on events).
     events_hold_until: float = 0.0
+    #: Archive sync: keys of live ViberPit sessions this account's listing has shown (a
+    #: key missing later may have been deleted in the Claude app).
+    owned_seen: set[str] = field(default_factory=set)
+    #: Archive sync: the last refresh's inbound candidates,
+    #: ``{key: (vp_id, how, first sighting on the service clock)}``.
+    candidates: dict[str, tuple[str, str, float]] = field(default_factory=dict)
 
 
 @dataclass(eq=False)   # identity semantics: kept in sets, compared with `is`
@@ -193,6 +227,12 @@ class _Watcher:
 
 
 Publisher = Callable[[str, dict], Awaitable[None]]
+#: ``(vp_session_id, account, remote_control_url)`` per ViberPit session with a live driver.
+OwnedLive = Callable[[], Iterable[tuple[str, str | None, str | None]]]
+#: ``archive_owned(vp_session_id, how, key)``: archive a ViberPit session here.
+ArchiveOwned = Callable[[str, str, str], Awaitable[None]]
+#: The ``remote_control_url`` of every retired (ended / archived) ViberPit row.
+RetiredUrls = Callable[[], Awaitable[Iterable[str | None]]]
 
 
 class RemoteSessionsService:
@@ -200,18 +240,32 @@ class RemoteSessionsService:
                  accounts: Callable[[], Iterable[str]] = _default_accounts,
                  credentials: Callable[[str], Credentials | None] = credentials_for,
                  owned_urls: Callable[[], Iterable[str | None]] = lambda: (),
+                 owned_live: OwnedLive = lambda: (),
+                 archive_owned: ArchiveOwned = _no_archive,
+                 retired_urls: RetiredUrls = _no_retired,
                  enabled: Callable[[], bool] = enabled_by_config,
+                 archive_sync_enabled: Callable[[], bool] = archive_sync_by_config,
                  clock: Callable[[], float] = time.monotonic,
                  wall_clock: Callable[[], float] = time.time,
                  poll_s: float = POLL_S, watch_poll_s: float = WATCH_POLL_S,
                  busy_poll_s: float = BUSY_POLL_S, max_warm: int = MAX_WARM,
                  catchup_concurrency: int = CATCHUP_CONCURRENCY,
-                 catchup_stagger_s: float = CATCHUP_STAGGER_S) -> None:
+                 catchup_stagger_s: float = CATCHUP_STAGGER_S,
+                 archive_confirm_s: float = ARCHIVE_CONFIRM_S) -> None:
         self._client = client
         self._accounts_fn = accounts
         self._credentials_fn = credentials
         self._owned_urls_fn = owned_urls
+        self._owned_live_fn = owned_live
+        self._archive_owned_fn = archive_owned
+        self._retired_urls_fn = retired_urls
         self._enabled_fn = enabled
+        self._archive_sync_fn = archive_sync_enabled
+        self._archive_confirm_s = archive_confirm_s
+        # Archive sync, once per key per process: inbound keys whose ViberPit session was
+        # archived here, and keys archived (reconcile) or deleted on claude.ai.
+        self._synced: set[str] = set()
+        self._reconciled: set[str] = set()
         self._clock = clock
         self._wall = wall_clock
         self._poll_s = poll_s
@@ -292,6 +346,12 @@ class RemoteSessionsService:
             return None
 
     # -- poller --------------------------------------------------------------------
+
+    def start(self) -> None:
+        """Start the background poller now (daemon boot) rather than on the first list
+        or open: the archive sync must run while no viewer is listing. Each tick checks
+        the kill switch, so this is inert while it is off."""
+        self._ensure_poller()
 
     def _ensure_poller(self) -> None:
         if self._closed or (self._poller is not None and not self._poller.done()):
@@ -388,9 +448,213 @@ class RemoteSessionsService:
                            "was not read to the end (%d read); older sessions may be stale",
                            account, len(page.data), level=logging.INFO)
                 state.deep_at = self._clock() + DEEP_LIST_S
+        await self._sync_archives(account, state, creds, complete=deep and not page.has_more,
+                                  fresh={r.get("id") for r in page.data})
         now = self._wall()
         state.sessions = [s for s in (listing.summarize(r, account, now=now)
                                       for r in state.raw) if s is not None]
+
+    # -- archive / delete sync (plan 2026-12-01-remote-archive-sync) ----------------
+
+    def archive_sync_enabled(self) -> bool:
+        try:
+            return bool(self._archive_sync_fn())
+        except Exception:  # noqa: BLE001 — a broken settings read is "off", never a crash
+            self._note(("archive_sync_flag",), "remote sessions: archive sync switch "
+                       "unreadable; treating as off")
+            return False
+
+    async def _sync_archives(self, account: str, state: _AccountState, creds: Credentials,
+                             *, complete: bool, fresh: set) -> None:
+        """After a successful list read of *account*: the inbound check (the Claude app
+        archived or deleted a live ViberPit session) and, on a *complete* deep walk, the
+        reconcile (a retired ViberPit session still unarchived on claude.ai)."""
+        if not self.archive_sync_enabled():
+            state.candidates = {}
+            return
+        try:
+            await self._sync_inbound(account, state, creds, fresh)
+            if complete:
+                await self._reconcile_retired(account, state, creds)
+        except Exception as exc:  # noqa: BLE001 — never fail the list read
+            self._note(("archive_sync", account), "remote sessions: archive sync for %s "
+                       "failed (%s)", account, type(exc).__name__)
+
+    def _live_owned_of(self, account: str) -> list[tuple[str, str]]:
+        """``(vp_id, key)`` for each live ViberPit session of *account* with a Remote
+        Control url."""
+        try:
+            entries = list(self._owned_live_fn())
+        except Exception as exc:  # noqa: BLE001
+            self._note(("owned_live",), "remote sessions: reading ViberPit's live sessions "
+                       "failed (%s)", type(exc).__name__)
+            return []
+        out: list[tuple[str, str]] = []
+        for vp_id, acct, url in entries:
+            if acct != account or not isinstance(url, str) or not url:
+                continue
+            key = listing.session_key(url)
+            if valid_session_id(key):
+                out.append((vp_id, key))
+        return out
+
+    async def _sync_inbound(self, account: str, state: _AccountState,
+                            creds: Credentials, fresh: set) -> None:
+        """A live ViberPit session's claude.ai session is a candidate when the listing
+        shows it ``archived`` + ``connected`` (archived by another client: a CLI's own
+        archive at exit is ``disconnected``), or when a key this account listed earlier
+        is gone from the list and ``GET`` answers 404 (deleted). It is archived here
+        only when the same ``(vp_id, how)`` stays a candidate on consecutive refreshes
+        spanning at least ``archive_confirm_s`` — longer than the seconds a ViberPit-stopped
+        CLI's bridge spends ``archived`` + ``connected`` on its way out, however often a
+        forced read polls — and each key at most once per process (a failed archive here
+        is retried).
+
+        Only rows re-read by THIS refresh (*fresh*) count: a shallow poll replays the last
+        deep walk's tail, which is no new sighting. And a key is "seen" (so its absence
+        can mean deleted) only once a fresh row shows it ``connected`` and not archived —
+        proof it is the live CLI's own bridge. A record's url can be stale (a new CLI
+        whose enable failed keeps the old one), and deleting that old ghost in the Claude
+        app must not archive the running session."""
+        live = self._live_owned_of(account)
+        state.owned_seen &= {key for _, key in live}
+        by_id = {r.get("id"): r for r in state.raw}
+        now = self._clock()
+        candidates: dict[str, tuple[str, str, float]] = {}
+        sighted: set[str] = set()       # candidates THIS refresh actually observed
+        previous = state.candidates
+        for vp_id, key in live:
+            if key in self._synced:
+                continue
+            raw = by_id.get(key)
+            how: str | None = None
+            if raw is not None:
+                if key not in fresh:
+                    # Replayed tail row: no new evidence either way; keep any candidate.
+                    if key in previous:
+                        candidates[key] = previous[key]
+                    continue
+                connected = raw.get("connection_status") == listing.CONNECTED
+                archived = raw.get("session_status") == listing.STATUS_ARCHIVED
+                if connected and not archived:
+                    state.owned_seen.add(key)
+                elif connected and archived:
+                    how = "archived"
+            elif key in state.owned_seen and await self._confirmed_gone(account, creds, key):
+                how = "deleted"
+            if how is None:
+                continue
+            prior = previous.get(key)
+            since = prior[2] if prior is not None and prior[:2] == (vp_id, how) else now
+            candidates[key] = (vp_id, how, since)
+            sighted.add(key)
+        state.candidates = candidates
+        for key, (vp_id, how, since) in candidates.items():
+            if (key in sighted and key in previous and previous[key][:2] == (vp_id, how)
+                    and now - since >= self._archive_confirm_s and key not in self._synced):
+                self._synced.add(key)
+                if not await self._archive_here(vp_id, how, key):
+                    self._synced.discard(key)   # retried on the next refresh
+
+    async def _confirmed_gone(self, account: str, creds: Credentials, key: str) -> bool:
+        """True only when claude.ai answers 404 for *key*; any other answer (including a
+        failure) means no action this round."""
+        cond = ("archive_sync_get", account)
+        try:
+            await self._http().get_session(creds, key)
+        except UpstreamError as exc:
+            if exc.kind == KIND_NOT_FOUND:
+                return True
+            self._note(cond, "remote sessions: checking %s's session %s failed (%s); "
+                       "no archive sync for it this round", account, key, exc,
+                       level=logging.INFO)
+            return False
+        self._clear(cond, "remote sessions: checking %s's sessions works again", account)
+        return False
+
+    async def _archive_here(self, vp_id: str, how: str, key: str) -> bool:
+        try:
+            await self._archive_owned_fn(vp_id, how, key)
+        except Exception as exc:  # noqa: BLE001 — one failed archive never stops the poll
+            self._note(("archive_here", vp_id), "remote sessions: archiving %s here failed "
+                       "(%s) after it was %s in the Claude app; retrying", vp_id,
+                       type(exc).__name__, how)
+            return False
+        self._clear(("archive_here", vp_id), "remote sessions: archiving %s here works "
+                    "again", vp_id)
+        log.info("remote sessions: %s was %s in the Claude app; archived it here", vp_id, how)
+        return True
+
+    async def _reconcile_retired(self, account: str, state: _AccountState,
+                                 creds: Credentials) -> None:
+        """Archive on claude.ai every listed, unarchived session whose key belongs to a
+        retired ViberPit row (ended / archived) — the ghosts a hard-killed CLI leaves (a
+        clean exit archives its own). Once per key per process, so an un-archive done
+        afterwards in the Claude app sticks; a failed archive is retried next walk. A
+        key a live ViberPit record still holds is never touched."""
+        try:
+            retired = listing.owned_keys(await self._retired_urls_fn())
+        except Exception as exc:  # noqa: BLE001
+            self._note(("retired",), "remote sessions: reading ViberPit's retired sessions "
+                       "failed (%s)", type(exc).__name__)
+            return
+        if not retired:
+            return
+        retired -= self._owned()
+        for raw in state.raw:
+            sid = raw.get("id")
+            if (sid not in retired or sid in self._reconciled or not valid_session_id(sid)
+                    or raw.get("session_status") == listing.STATUS_ARCHIVED):
+                continue
+            self._reconciled.add(sid)
+            try:
+                await self._http().archive_session(creds, sid)
+            except UpstreamError as exc:
+                if exc.kind == KIND_NOT_FOUND:
+                    continue
+                self._reconciled.discard(sid)
+                self._note(("reconcile", account, exc.kind), "remote sessions: archiving "
+                           "retired session %s on claude.ai failed (%s); retrying on the "
+                           "next full read", sid, exc,
+                           level=logging.INFO if exc.kind in (KIND_RATE_LIMITED, KIND_AUTH)
+                           else logging.WARNING)
+                continue
+            raw["session_status"] = listing.STATUS_ARCHIVED
+            log.info("remote sessions: archived %s's session %s on claude.ai (its ViberPit "
+                     "session is retired)", account, sid)
+
+    async def retire_deleted(self, account: str | None, url: str | None) -> None:
+        """A ViberPit session was permanently deleted: delete its claude.ai session too
+        (404 — already gone — is fine). Best effort and never raises; a no-op when this
+        process is not the enabled refresh authority or archive sync is off."""
+        try:
+            if not isinstance(account, str) or not account or not isinstance(url, str) \
+                    or not url or not self.enabled() or not self.archive_sync_enabled():
+                return
+            key = listing.session_key(url)
+            if not valid_session_id(key):
+                return
+            self._reconciled.add(key)
+            creds = await self._creds(account)
+            if creds is None:
+                log.info("remote sessions: %s has no usable claude.ai login here; its "
+                         "session %s stays on claude.ai", account, key)
+                return
+            try:
+                await self._http().delete_session(creds, key)
+            except UpstreamError as exc:
+                if exc.kind != KIND_NOT_FOUND:
+                    self._note(("retire", exc.kind), "remote sessions: deleting session %s "
+                               "on claude.ai failed (%s)", key, exc,
+                               level=logging.INFO if exc.kind in (KIND_RATE_LIMITED,
+                                                                  KIND_AUTH)
+                               else logging.WARNING)
+                return
+            log.info("remote sessions: deleted %s's session %s on claude.ai (its ViberPit "
+                     "session was deleted)", account, key)
+        except Exception as exc:  # noqa: BLE001 — best effort, never fails the delete
+            self._note(("retire", "internal"), "remote sessions: deleting a session on "
+                       "claude.ai raised %s", type(exc).__name__)
 
     def _owned(self) -> frozenset[str]:
         try:
@@ -762,18 +1026,25 @@ class RemoteSessionsService:
 
     # -- send / answer -------------------------------------------------------------
 
-    async def _post(self, session_id: str, account: str, event: dict) -> None:
+    async def _upstream(self, account: str,
+                        request: Callable[[Credentials], Awaitable[Any]]) -> None:
+        """Run *request* with *account*'s login, mapping a refusal onto the API codes:
+        404 -> NOT_FOUND, any other upstream failure -> UNAVAILABLE."""
         creds = await self._creds(account)
         if creds is None:
             raise RemoteSessionsError(UNAVAILABLE, f"{account} has no usable claude.ai login "
                                       "here.")
         try:
-            await self._http().post_events(creds, session_id, [event])
+            await request(creds)
         except UpstreamError as exc:
             if exc.kind == KIND_NOT_FOUND:
                 raise RemoteSessionsError(NOT_FOUND, "No remote session with that id.") from None
             raise RemoteSessionsError(UNAVAILABLE, f"claude.ai refused the request ({exc}).") \
                 from None
+
+    async def _post(self, session_id: str, account: str, event: dict) -> None:
+        await self._upstream(account, lambda creds: self._http().post_events(
+            creds, session_id, [event]))
 
     async def send_prompt(self, session_id: str, text: Any) -> dict:
         """Send *text* into the session as a user prompt. ``{ok: True, account}``."""
@@ -861,6 +1132,53 @@ class RemoteSessionsService:
                          "response": inner}})
         w.touched_at = self._clock()
 
+    # -- archive / delete (a person's act on a session started outside ViberPit) ------
+
+    async def archive_remote(self, session_id: str) -> dict:
+        """Archive the listed session on claude.ai — so in every Claude app too — and drop
+        it from the listing at once. ``{ok: True, account}``. A session ViberPit runs
+        itself is refused (NOT_FOUND, like every send): it is archived through ViberPit's
+        own session archive."""
+        return await self._end_remote(session_id, delete=False)
+
+    async def delete_remote(self, session_id: str) -> dict:
+        """Delete the listed session on claude.ai (every Claude app) for good, and drop it
+        from the listing at once. ``{ok: True, account}``; already gone (404) counts as
+        deleted. A session ViberPit runs itself is refused (NOT_FOUND)."""
+        return await self._end_remote(session_id, delete=True)
+
+    async def _end_remote(self, session_id: str, *, delete: bool) -> dict:
+        self._require_enabled()
+        account = await self._account_of(session_id)
+        http = self._http()
+        call = http.delete_session if delete else http.archive_session
+        # Under the refresh lock: a list read straddling the call would put the session
+        # back into the cached listing until the next poll.
+        async with self._refresh_lock:
+            try:
+                await self._upstream(account, lambda creds: call(creds, session_id))
+            except RemoteSessionsError as exc:
+                if exc.code != NOT_FOUND:
+                    raise
+                self._forget(account, session_id)    # gone upstream either way
+                if not delete:
+                    raise
+            else:
+                self._forget(account, session_id)
+        log.info("remote sessions: %s %s's session %s on claude.ai",
+                 "deleted" if delete else "archived", account, session_id)
+        return {"ok": True, "account": account}
+
+    def _forget(self, account: str, session_id: str) -> None:
+        """Drop *session_id* from *account*'s cached listing and stop its watcher."""
+        state = self._accounts.get(account)
+        if state is not None:
+            state.raw = [r for r in state.raw if r.get("id") != session_id]
+            state.sessions = [s for s in state.sessions if s.get("id") != session_id]
+        w = self._watchers.get(session_id)
+        if w is not None:
+            self._retire(w)
+
     # -- shutdown ------------------------------------------------------------------
 
     async def aclose(self) -> None:
@@ -874,15 +1192,53 @@ class RemoteSessionsService:
             await self._client.aclose()
 
 
+#: ``archived_by`` for a ViberPit session archived because the Claude app archived or
+#: deleted it (a person's act elsewhere: not an AUTO_ARCHIVE_PROVENANCE value).
+ARCHIVED_BY_CLAUDE_APP = "claude-app"
+
+
+async def _retired_urls_from_db() -> list[str | None]:
+    """The ``remote_control_url`` of every retired (``INACTIVE_SESSION_STATUSES``) row."""
+    from sqlalchemy import select
+
+    from server.db import db_session
+    from server.db.models import INACTIVE_SESSION_STATUSES, Session as DbSession
+    async with db_session() as db:
+        rows = (await db.execute(
+            select(DbSession.remote_control_url).where(
+                DbSession.status.in_(INACTIVE_SESSION_STATUSES),
+                DbSession.remote_control_url.is_not(None)))).scalars().all()
+    return list(rows)
+
+
 def service_for(orchestrator: Any) -> RemoteSessionsService:
     """The process's service, kept on the session orchestrator so the daemon RPCs and the
     in-process facade share one. ViberPit's own sessions (excluded from the listing)
-    are the orchestrator's records with a ``remote_control_url``."""
+    are the orchestrator's records with a ``remote_control_url``; the live ones (a
+    registered driver) are what the archive sync archives here when the Claude app
+    archives or deletes them."""
     svc = getattr(orchestrator, "_remote_sessions", None)
     if not isinstance(svc, RemoteSessionsService):
         def _owned_urls() -> list[str | None]:
             records = orchestrator.list_sessions(include_assistant=True)
             return [getattr(r, "remote_control_url", None) for r in records]
-        svc = RemoteSessionsService(owned_urls=_owned_urls)
+
+        def _owned_live() -> list[tuple[str, str | None, str | None]]:
+            drivers = getattr(orchestrator, "_drivers", None) or {}
+            out: list[tuple[str, str | None, str | None]] = []
+            for r in orchestrator.list_sessions(include_assistant=True):
+                url = getattr(r, "remote_control_url", None)
+                if url and drivers.get(r.id) is not None:
+                    out.append((r.id, getattr(r, "account", None), url))
+            return out
+
+        async def _archive_owned(vp_id: str, how: str, key: str) -> None:
+            await orchestrator.archive_session(
+                vp_id, archived_by=ARCHIVED_BY_CLAUDE_APP,
+                context={"reason": f"{how} in the Claude app", "remoteSessionId": key})
+
+        svc = RemoteSessionsService(owned_urls=_owned_urls, owned_live=_owned_live,
+                                    archive_owned=_archive_owned,
+                                    retired_urls=_retired_urls_from_db)
         orchestrator._remote_sessions = svc
     return svc

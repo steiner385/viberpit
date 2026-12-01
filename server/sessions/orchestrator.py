@@ -32914,7 +32914,24 @@ class SessionOrchestrator:
         log.info("session.permanent_delete id=%s db row removed", session_id)
         self._clear_delete_failure(session_id)
         self._settle_claims_on_terminal(session_id)
+        if row.remote_control_url:
+            # Its claude.ai (Remote Control) session goes too — best effort, off the
+            # delete path (plan 2026-12-01-remote-archive-sync §B). `row` was loaded
+            # before the delete; its account is the one whose CLI opened that session.
+            self._spawn(self._retire_remote_session(row.account_name, row.remote_control_url),
+                        name=f"remote-retire-on-delete-{session_id}")
         return True
+
+    async def _retire_remote_session(self, account: str | None, url: str) -> None:
+        """Delete a permanently deleted session's claude.ai session. Never raises: the
+        remote sessions service no-ops unless it is the enabled refresh authority with
+        archive sync on, and swallows its own failures."""
+        try:
+            from server.remote_sessions.service import service_for
+            await service_for(self).retire_deleted(account, url)
+        except Exception as exc:  # noqa: BLE001 — never fails (or re-fails) a delete
+            log.info("session.permanent_delete remote retire skipped (%s)",
+                     type(exc).__name__)
 
     async def _delete_worktree_at_cwd(self, session_id: str, cwd_path: Path,
                                       kind: str | None = None) -> str | None:

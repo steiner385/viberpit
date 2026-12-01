@@ -5,13 +5,19 @@ sessions started outside ViberPit, on the operator's accounts.
 * ``POST /api/remote-sessions/{session_id}/prompt`` — ``{text}`` -> ``{ok, account}``.
 * ``POST /api/remote-sessions/{session_id}/answer`` — a permission (``{askId, decision,
   message?}``) or a question (``{askId, selected, mode?}``) -> ``{ok, sent, account, kind}``.
+* ``POST /api/remote-sessions/{session_id}/archive`` -> ``{ok, account}``: archives it on
+  claude.ai, so in every Claude app too.
+* ``DELETE /api/remote-sessions/{session_id}`` -> ``{ok, account}``: deletes it on claude.ai
+  (every Claude app) for good.
 
 The live view is the ordinary ``/ws`` attach with session id ``remote:<session_id>``.
 
-Sending a prompt or an answer acts on another machine, so both are person-only (403
-``SESSION_CONTROL_HUMAN_ONLY``, honouring the operator's local-host opt-in exactly as the
-Remote Control enable does) and audited (``remote_session.prompt`` /
-``remote_session.answer``, outcome included; never the prompt text). Refusals carry
+Sending a prompt or an answer, archiving and deleting act on another machine, so all four
+are person-only (403 ``SESSION_CONTROL_HUMAN_ONLY``, honouring the operator's local-host
+opt-in exactly as the Remote Control enable does) and audited (``remote_session.prompt`` /
+``remote_session.answer`` / ``remote_session.archive`` / ``remote_session.delete``, outcome
+included; never the prompt text). A session ViberPit runs itself is refused (404): it is
+archived through ViberPit's own session archive. Refusals carry
 ``{detail: {code, message}}`` with the codes in ``remote_sessions.service``.
 """
 from __future__ import annotations
@@ -184,3 +190,43 @@ async def answer_remote_session(session_id: str, body: AnswerRequest, request: R
                                "kind": result.get("kind"),
                                "outcome": "sent" if result.get("sent") else "held"})
     return result
+
+
+async def _end_remote_session(session_id: str, request: Request, identity: str, db: Any, *,
+                              action: Literal["archive", "delete"]) -> Any:
+    refused = _human_gate(request, identity,
+                          f"{action} a session running outside ViberPit")
+    if refused is not None:
+        return refused
+    call = (request.app.state.sessions.remote_session_archive if action == "archive"
+            else request.app.state.sessions.remote_session_delete)
+    audit_type = f"remote_session.{action}"
+    try:
+        result = await call(session_id)
+    except (rs.RemoteSessionsError, DaemonUnavailable, DaemonError) as exc:
+        code, message = _refusal(exc)
+        await record_audit(db=db, type=audit_type, identity=identity,
+                           detail={"session_id": session_id, "outcome": code})
+        return _error(code, message)
+    await record_audit(db=db, type=audit_type, identity=identity,
+                       detail={"session_id": session_id, "account": result.get("account"),
+                               "outcome": "archived" if action == "archive" else "deleted"})
+    return result
+
+
+@router.post("/{session_id}/archive")
+async def archive_remote_session(session_id: str, request: Request,
+                                 identity: str = Depends(current_identity),
+                                 db=Depends(get_db)) -> Any:
+    """Archive the remote session on claude.ai (so in the Claude apps too). Person-only;
+    audited."""
+    return await _end_remote_session(session_id, request, identity, db, action="archive")
+
+
+@router.delete("/{session_id}")
+async def delete_remote_session(session_id: str, request: Request,
+                                identity: str = Depends(current_identity),
+                                db=Depends(get_db)) -> Any:
+    """Delete the remote session on claude.ai (so in the Claude apps too) for good.
+    Person-only; audited."""
+    return await _end_remote_session(session_id, request, identity, db, action="delete")

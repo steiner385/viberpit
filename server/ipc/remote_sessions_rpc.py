@@ -12,6 +12,8 @@ the stream the edge's live view subscribes to.
 * ``remote_session_prompt`` ``{session_id, text}`` -> ``{ok, account}``
 * ``remote_session_answer`` ``{session_id, ask_id, decision?, message?, selected?, mode?}``
   -> ``{ok, sent, account, kind}``
+* ``remote_session_archive`` ``{session_id}`` -> ``{ok, account}``
+* ``remote_session_delete`` ``{session_id}`` -> ``{ok, account}``
 * ``remote_control_machine_ids`` ``{}`` -> ``{host, machineIds: {id: source}}`` — the
   Remote Control machine ids THIS host's config files carry (``machines.local_payload``).
   Answered by every daemon, kill switch or not: it reads only local files, and the edge
@@ -54,6 +56,12 @@ def register_remote_sessions(app: Any, orchestrator: Any) -> RemoteSessionsServi
         return await svc.answer(str(params.get("session_id") or ""),
                                 str(params.get("ask_id") or ""), **answer)
 
+    async def remote_session_archive(params: dict) -> dict:
+        return await svc.archive_remote(str(params.get("session_id") or ""))
+
+    async def remote_session_delete(params: dict) -> dict:
+        return await svc.delete_remote(str(params.get("session_id") or ""))
+
     async def remote_control_machine_ids(params: dict) -> dict:
         return await asyncio.to_thread(machines.local_payload)
 
@@ -63,4 +71,6 @@ def register_remote_sessions(app: Any, orchestrator: Any) -> RemoteSessionsServi
     register_rpc(app, "remote_session_touch", remote_session_touch)
     register_rpc(app, "remote_session_prompt", remote_session_prompt)
     register_rpc(app, "remote_session_answer", remote_session_answer)
+    register_rpc(app, "remote_session_archive", remote_session_archive)
+    register_rpc(app, "remote_session_delete", remote_session_delete)
     return svc

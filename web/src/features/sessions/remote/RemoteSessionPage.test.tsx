@@ -1,7 +1,8 @@
 /**
  * The remote session page: attaches the shared runtime to `remote:<id>`, renders the
  * ordinary transcript and cards, routes the composer and the card actions to the REST
- * endpoints, hides ViberPit-only controls, and handles the contract's error codes.
+ * endpoints, archives / deletes it in the Claude apps behind a confirm, hides ViberPit-only
+ * controls, and handles the contract's error codes.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
@@ -27,6 +28,7 @@ const h = vi.hoisted(() => ({
   listeners: new Map<string, Set<(e: unknown) => void>>(),
   get: vi.fn(),
   post: vi.fn(),
+  del: vi.fn(),
 }))
 
 vi.mock('@/session/useSessionRuntime', () => ({
@@ -62,7 +64,7 @@ vi.mock('@/ws/client', async (orig) => ({
 
 vi.mock('@/api/client', async (orig) => ({
   ...(await orig<typeof import('@/api/client')>()),
-  api: { get: h.get, post: h.post, put: vi.fn(), patch: vi.fn(), del: vi.fn() },
+  api: { get: h.get, post: h.post, put: vi.fn(), patch: vi.fn(), del: h.del },
 }))
 
 const RECORD: RemoteSession = {
@@ -100,6 +102,7 @@ function renderPage() {
       <MemoryRouter initialEntries={['/sessions/remote/session_r1']}>
         <Routes>
           <Route path="/sessions/remote/:remoteId" element={<RemoteSessionPage remoteId="session_r1" />} />
+          <Route path="/sessions" element={<div data-testid="sessions-list-route" />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -117,6 +120,7 @@ beforeEach(() => {
       : path === '/sessions' ? [] : {},
   ))
   h.post.mockResolvedValue({ ok: true, sent: true, account: 'alice', kind: 'permission' })
+  h.del.mockResolvedValue({ ok: true, account: 'alice' })
 })
 
 describe('RemoteSessionPage — view', () => {
@@ -167,10 +171,12 @@ describe('RemoteSessionPage — view', () => {
     expect(screen.getByRole('button', { name: /queue message/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /stop current turn/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /send now/i })).toBeNull()
-    // No session-record controls: model / mode / effort, archive, rewind, account, rail.
-    for (const name of [/model/i, /mode/i, /effort/i, /archive/i, /rewind/i, /account/i, /remote control/i]) {
+    // No session-record controls: model / mode / effort, rewind, rename, account, rail.
+    // (Archive / Delete exist, but act on the session in the Claude apps — see below.)
+    for (const name of [/model/i, /mode/i, /effort/i, /rewind/i, /rename/i, /account/i, /remote control/i]) {
       expect(screen.queryByRole('button', { name })).toBeNull()
     }
+    expect(screen.queryByRole('button', { name: /more session actions/i })).toBeNull()
     expect(screen.queryByRole('complementary', { name: /session details/i })).toBeNull()
   })
 
@@ -235,6 +241,60 @@ describe('RemoteSessionPage — actions', () => {
       { askId: 'req-4:0', selected: ['Neither — hand-roll it'], mode: 'chat' },
     )
     await waitFor(() => expect(h.onChat).toHaveBeenCalledWith('req-4:0'))
+  })
+})
+
+describe('RemoteSessionPage — archive / delete', () => {
+  it('archives in the Claude apps after a confirm that says so, then goes back to the list', async () => {
+    const user = userEvent.setup()
+    h.post.mockResolvedValue({ ok: true, account: 'alice' })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Archive in the Claude apps' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Archive this session?' })
+    expect(within(dialog).getByText(/archives it in the Claude apps too/i)).toBeInTheDocument()
+    expect(h.post).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByRole('button', { name: 'Archive' }))
+    expect(h.post).toHaveBeenCalledWith('/remote-sessions/session_r1/archive')
+    expect(await screen.findByTestId('sessions-list-route')).toBeInTheDocument()
+  })
+
+  it('deletes in the Claude apps after a confirm that says it cannot be undone', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Delete in the Claude apps' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete this session?' })
+    expect(within(dialog).getByText(/deletes it in the Claude apps too/i)).toBeInTheDocument()
+    expect(within(dialog).getByText(/can’t be undone/i)).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    expect(h.del).toHaveBeenCalledWith('/remote-sessions/session_r1')
+    expect(await screen.findByTestId('sessions-list-route')).toBeInTheDocument()
+  })
+
+  it('cancelling the confirm calls nothing and stays on the page', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Delete in the Claude apps' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete this session?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(h.del).not.toHaveBeenCalled()
+    expect(screen.getByTestId('remote-session-page')).toBeInTheDocument()
+  })
+
+  it('shows a refusal inline and stays on the page', async () => {
+    const user = userEvent.setup()
+    h.del.mockRejectedValueOnce(refusal(403, 'SESSION_CONTROL_HUMAN_ONLY', 'Only a person can do that.'))
+    h.post.mockRejectedValueOnce(refusal(502, 'REMOTE_SESSIONS_UNAVAILABLE'))
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Delete in the Claude apps' }))
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText('Only a person can do that.')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByTestId('sessions-list-route')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Archive in the Claude apps' }))
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Archive' }))
+    expect(await screen.findByText('Could not reach the remote session. Try again.')).toBeInTheDocument()
+    expect(screen.getByTestId('remote-session-page')).toBeInTheDocument()
   })
 })
 

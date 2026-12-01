@@ -35,7 +35,7 @@ export const REATTACH_WAIT_MS = 5_000
 const GONE_CODES = new Set(['remote_session_gone', 'REMOTE_SESSION_NOT_FOUND'])
 
 /** Inline copy for a refused write; the server's own message wins where it sent one. */
-function refusalNotice(err: unknown): string {
+export function refusalNotice(err: unknown): string {
   const code = apiErrorCode(err)
   const message = apiErrorDetail(err).message
   if (code === 'SESSION_CONTROL_HUMAN_ONLY') {

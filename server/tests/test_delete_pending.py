@@ -460,3 +460,72 @@ def test_seeded_pending_delete_is_retried_and_cleared_by_the_loop_tick(tmp_path)
 
     healed, state, row = asyncio.run(run())
     assert healed == 1 and state is None and row is None
+
+
+# ---------------------------------------------------------------------------
+# Archive sync (plan 2026-12-01 §B): a permanent delete deletes the claude.ai session too
+# ---------------------------------------------------------------------------
+
+
+class _FakeRemoteSessions:
+    def __init__(self, *, boom: bool = False) -> None:
+        self.retired: list[tuple[str | None, str | None]] = []
+        self.boom = boom
+
+    async def retire_deleted(self, account, url) -> None:
+        self.retired.append((account, url))
+        if self.boom:
+            raise RuntimeError("unexpected")
+
+
+async def _drain_bg(orch: SessionOrchestrator) -> None:
+    for _ in range(20):
+        tasks = [t for t in getattr(orch, "_bg_tasks", ()) if not t.done()]
+        if not tasks:
+            return
+        await asyncio.wait(tasks, timeout=1.0)
+
+
+def test_permanent_delete_retires_the_rows_claude_ai_session(tmp_path):
+    url = "https://claude.ai/code/session_01Gone"
+
+    async def run():
+        await init_db(db_url=_db_url(tmp_path))
+        await _seed([_legacy_row("a1", tmp_path / "arch", remote_control_url=url),
+                     _legacy_row("a2", tmp_path / "arch"),
+                     _legacy_row("a3", tmp_path / "arch", remote_control_url=url + "Kept")])
+        orch = _orch()
+        fake = _FakeRemoteSessions()
+        with patch("server.remote_sessions.service.service_for", return_value=fake):
+            ok1 = await orch.permanent_delete("a1")
+            ok2 = await orch.permanent_delete("a2")          # no Remote Control url
+            with patch(_RMTREE, return_value=_STALE):
+                ok3 = await orch.permanent_delete("a3")      # row kept: nothing retired
+            await _drain_bg(orch)
+        return ok1, ok2, ok3, fake.retired
+
+    ok1, ok2, ok3, retired = asyncio.run(run())
+    assert (ok1, ok2, ok3) == (True, True, False)
+    assert retired == [("acc1", url)]
+
+
+def test_a_failing_remote_retire_never_fails_the_delete(tmp_path):
+    url = "https://claude.ai/code/session_01Gone"
+
+    async def run():
+        await init_db(db_url=_db_url(tmp_path))
+        await _seed([_legacy_row("a1", tmp_path / "arch", remote_control_url=url),
+                     _legacy_row("a2", tmp_path / "arch", remote_control_url=url)])
+        orch = _orch()
+        fake = _FakeRemoteSessions(boom=True)
+        with patch("server.remote_sessions.service.service_for", return_value=fake):
+            ok1 = await orch.permanent_delete("a1")
+            await _drain_bg(orch)
+        with patch("server.remote_sessions.service.service_for",
+                   side_effect=RuntimeError("no service")):
+            ok2 = await orch.permanent_delete("a2")
+            await _drain_bg(orch)
+        return ok1, ok2, await _row("a1"), await _row("a2")
+
+    ok1, ok2, row1, row2 = asyncio.run(run())
+    assert ok1 is True and ok2 is True and row1 is None and row2 is None

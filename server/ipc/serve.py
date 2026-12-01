@@ -126,7 +126,7 @@ def build_daemon(orchestrator=None):
     register_orchestrator_rpc(app, orchestrator)
     # Remote sessions (plan 2026-11-25): Remote Control sessions started outside ViberPit.
     # Registered on every daemon; inert unless VIBERPIT_REMOTE_SESSIONS_ENABLED and this is
-    # the primary (refresh authority). Its poller starts on first use.
+    # the primary (refresh authority). daemon_lifespan starts its poller.
     register_remote_sessions(app, orchestrator)
     # `/info` reads the live orchestrator for its capacity and engine advertisement.
     # Nothing set this before, so `activeSessions` was hard-wired to 0 on every
@@ -294,6 +294,12 @@ async def daemon_lifespan(app, orchestrator):
         # boot that silently restored nothing is observable, not just a log line.
         orchestrator.note_startup_failure("rehydrate", exc)
     await orchestrator.start()
+    # Remote sessions' poller runs from boot: its archive sync with the Claude apps
+    # (plan 2026-12-01-remote-archive-sync) must not wait for someone to open the list.
+    # Each tick checks the kill switch, so a disabled or non-primary daemon only idles.
+    remote_sessions = getattr(app.state, "remote_sessions", None)
+    if remote_sessions is not None:
+        remote_sessions.start()
     # Drain in-flight turns on SIGTERM before uvicorn begins shutting down, whoever
     # sent it (deploy, watchdog, a bare `systemctl restart`). Needs KillMode=mixed and
     # a TimeoutStopSec that covers the drain caps — see the unit file.

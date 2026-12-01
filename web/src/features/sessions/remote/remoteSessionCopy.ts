@@ -48,3 +48,24 @@ export function remoteStatus(s: Pick<RemoteSession, 'status' | 'connection' | 'n
   if (s.status === 'pending') return { tier: 'waiting', label: 'Starting' }
   return { tier: 'your-turn', label: 'Idle' }
 }
+
+/** The confirms for archiving / deleting a remote session from ViberPit: both act on
+ *  claude.ai, so on every Claude app, not just this list. */
+export const REMOTE_END_COPY = {
+  archive: {
+    button: 'Archive in the Claude apps',
+    title: 'Archive this session?',
+    description: 'This archives it in the Claude apps too, and it leaves this list.',
+    confirmLabel: 'Archive',
+    tone: 'warning',
+  },
+  delete: {
+    button: 'Delete in the Claude apps',
+    title: 'Delete this session?',
+    description: 'This deletes it in the Claude apps too — the whole conversation is gone for good. This can\u2019t be undone.',
+    confirmLabel: 'Delete',
+    tone: 'danger',
+  },
+} as const
+
+export type RemoteEndAction = keyof typeof REMOTE_END_COPY
