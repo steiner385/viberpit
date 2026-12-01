@@ -58,8 +58,10 @@ QUIET_ACCESS_PATHS = frozenset({"/info", "/healthz"} | {f"/rpc/{m}" for m in (
     "live_session_load", "live_session_counts", "active_session_count", "usage",
     "codex_account_status", "git_credential_alerts", "automation_statuses",
     "automation_overview", "pending_permissions", "pending_questions",
-    # Remote sessions: the list the web polls and each open view's lease touch.
+    # Remote sessions: the list the web polls and each open view's lease touch, and
+    # the edge's archive-sync round (every POLL_S; each archive it runs logs on the edge).
     "remote_sessions_list", "remote_session_touch", "remote_control_machine_ids",
+    "remote_sessions_sync",
 )})
 
 

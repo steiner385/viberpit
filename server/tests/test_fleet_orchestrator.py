@@ -655,6 +655,10 @@ def test_every_remote_method_is_classified():
                 # Remote sessions: defined on FleetOrchestrator — the primary's list
                 # minus every host's own Remote Control sessions.
                 "remote_sessions_list",
+                # Remote archive sync on worker hosts: FleetOrchestrator sends the round
+                # (remote_archive_sync_once) and a worker delete's retire relay
+                # (permanent_delete) to the primary by name.
+                "remote_sessions_sync", "remote_session_retire",
                 # Remote sessions' machine names: remote_machine_hosts is defined on
                 # FleetOrchestrator, asks EVERY host by name (remote_control_machine_ids)
                 # and names each machine id by the host that reported it.
@@ -1580,3 +1584,228 @@ async def test_remote_machine_hosts_names_ids_by_the_reporting_host_and_skips_fa
     # id names both hosts; unreachable and older daemons are skipped.
     assert await fo.remote_machine_hosts() == {"m-d": "dobby", "m-r": "rocky",
                                                "m-shared": "dobby / rocky"}
+
+
+# --- remote archive sync on worker hosts (plan 2026-12-01-remote-archive-sync, addendum) --
+#
+# The claude.ai logins live only on the primary, and the primary daemon cannot dial a
+# worker: the primary DETECTS (remote_sessions_sync), the edge ACTS on the owning host.
+
+class _ArcRec:
+    def __init__(self, id, url=None, account="acct", status="idle", host=None):
+        self.id, self.remote_control_url, self.account = id, url, account
+        self.status, self.host, self.detached = status, host, False
+
+
+class _SyncOrch(_FakeOrch):
+    def __init__(self, name, recs=(), *, sync=None, sync_fail=None, list_fail=None,
+                 archive_fail=None, delete_result=True, retire_fail=None):
+        super().__init__(name)
+        self.recs, self.sync = list(recs), list(sync or [])
+        self.sync_fail, self.list_fail, self.archive_fail = sync_fail, list_fail, archive_fail
+        self.delete_result, self.retire_fail = delete_result, retire_fail
+        self.sync_calls, self.archived, self.deleted, self.retired = [], [], [], []
+
+    async def list_sessions(self, **_kw):
+        if self.list_fail is not None:
+            raise self.list_fail
+        return list(self.recs)
+
+    async def remote_sessions_sync(self, *, owned, failed):
+        self.sync_calls.append((owned, failed))
+        if self.sync_fail is not None:
+            raise self.sync_fail
+        return self.sync.pop(0) if self.sync else {"archive": []}
+
+    async def archive_session(self, session_id, **kw):
+        self.archived.append((session_id, kw))
+        if self.archive_fail is not None:
+            raise self.archive_fail
+        return _ArcRec(session_id)
+
+    async def permanent_delete(self, session_id):
+        self.deleted.append(session_id)
+        return self.delete_result
+
+    async def remote_session_retire(self, *, account, url):
+        self.retired.append((account, url))
+        if self.retire_fail is not None:
+            raise self.retire_fail
+        return {"ok": True}
+
+
+def _sync_fleet(**primary_kw):
+    dobby = _SyncOrch("dobby", [
+        _ArcRec("vp-d1", _RC + "session_D1"),
+        _ArcRec("vp-d2", _RC + "session_D2", status="archived"),   # retired: not live
+        _ArcRec("vp-d3", _RC + "session_D3", status="ended"),
+        _ArcRec("vp-d4")], **primary_kw)                            # no Remote Control
+    thready = _SyncOrch("thready", [_ArcRec("vp-t1", _RC + "session_T1", account="acct-t")])
+    fo = FleetOrchestrator(_FakeRouter({"dobby": dobby, "thready": thready}), primary="dobby")
+    fo.note_host("vp-d1", "dobby")
+    return fo, dobby, thready
+
+
+@pytest.mark.asyncio
+async def test_remote_archive_sync_pushes_the_fleet_list_and_archives_on_the_owner(caplog):
+    import logging
+    from server.remote_sessions.service import ARCHIVED_BY_CLAUDE_APP
+    fo, dobby, thready = _sync_fleet(sync=[{"archive": [
+        {"vpId": "vp-t1", "how": "deleted", "key": "session_T1"},
+        {"vpId": "vp-d1", "how": "archived", "key": "session_D1"},
+        {"vpId": 7, "how": None}, "junk"]}])
+    with caplog.at_level(logging.INFO, logger="server.sessions.fleet_orchestrator"):
+        got = await fo.remote_archive_sync_once()
+    (owned, failed), = dobby.sync_calls
+    assert sorted(owned) == [["vp-d1", "acct", _RC + "session_D1"],
+                             ["vp-t1", "acct-t", _RC + "session_T1"]]
+    assert failed == []
+    assert thready.archived == [("vp-t1", {"archived_by": ARCHIVED_BY_CLAUDE_APP, "context": {
+        "reason": "deleted in the Claude app", "remoteSessionId": "session_T1"}})]
+    assert dobby.archived == [("vp-d1", {"archived_by": "claude-app", "context": {
+        "reason": "archived in the Claude app", "remoteSessionId": "session_D1"}})]
+    assert sorted(got["archived"]) == ["vp-d1", "vp-t1"] and got["failed"] == []
+    assert any("vp-t1" in r.getMessage() and r.levelno == logging.INFO
+               for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_remote_archive_sync_reports_a_failed_archive_on_the_next_round(caplog):
+    import logging
+    fo, dobby, thready = _sync_fleet(sync=[
+        {"archive": [{"vpId": "vp-t1", "how": "archived", "key": "session_T1"}]}])
+    thready.archive_fail = RuntimeError("worker said no")
+    with caplog.at_level(logging.INFO, logger="server.sessions.fleet_orchestrator"):
+        assert (await fo.remote_archive_sync_once())["failed"] == ["session_T1"]
+        await fo.remote_archive_sync_once()
+        await fo.remote_archive_sync_once()
+    assert [f for _, f in dobby.sync_calls] == [[], ["session_T1"], []]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+@pytest.mark.asyncio
+async def test_remote_archive_sync_skips_quietly_on_an_older_or_down_primary(caplog):
+    import logging
+    from server.ipc.client import DaemonError, DaemonUnavailable
+    fo, dobby, thready = _sync_fleet(sync_fail=DaemonError("UnknownMethod",
+                                                           "remote_sessions_sync"))
+    with caplog.at_level(logging.INFO, logger="server.sessions.fleet_orchestrator"):
+        for _ in range(3):
+            assert (await fo.remote_archive_sync_once())["archived"] == []
+        dobby.sync_fail = DaemonUnavailable("primary restarting")
+        await fo.remote_archive_sync_once()
+    assert len(dobby.sync_calls) == 4 and thready.archived == []
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    skips = [r for r in caplog.records if "remote archive sync" in r.getMessage()]
+    assert len(skips) == 2                              # once per condition
+
+
+@pytest.mark.asyncio
+async def test_remote_archive_sync_skips_the_round_when_the_fleet_list_fails():
+    fo, dobby, _ = _sync_fleet(list_fail=RuntimeError("primary list down"))
+    assert (await fo.remote_archive_sync_once())["archived"] == []
+    assert dobby.sync_calls == []
+
+
+@pytest.mark.asyncio
+async def test_remote_archive_sync_loop_survives_a_raising_round():
+    import asyncio
+    from server.aio import cancel_and_reap
+    fo, dobby, _ = _sync_fleet()
+    rounds = []
+
+    async def once():
+        rounds.append(1)
+        raise RuntimeError("bug")
+
+    fo.remote_archive_sync_once = once
+    task = asyncio.create_task(fo.remote_archive_sync_loop(interval_s=0.001))
+    for _ in range(200):
+        if len(rounds) >= 3:
+            break
+        await asyncio.sleep(0.005)
+    await cancel_and_reap(task, phase="test", timeout=2.0)
+    assert len(rounds) >= 3
+
+
+def test_the_edge_lifespan_starts_and_reaps_the_remote_archive_sync_loop():
+    import inspect
+    import server.app as app_mod
+    src = inspect.getsource(app_mod)
+    assert "remote_archive_sync_loop()" in src
+    assert '("fleet_remote_archive_sync_task", "fleet-remote-archive-sync")' in src
+
+
+def _delete_fleet(monkeypatch, row, **orch_kw):
+    dobby = _SyncOrch("dobby", **orch_kw)
+    thready = _SyncOrch("thready", **orch_kw)
+    fo = FleetOrchestrator(_FakeRouter({"dobby": dobby, "thready": thready}), primary="dobby")
+
+    async def facts(session_id):
+        return row
+
+    monkeypatch.setattr(fo, "_remote_control_of", facts)
+    fo.note_host("vp-1", row[0] if row is not None and row[0] else "dobby")
+    return fo, dobby, thready
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_of_a_worker_session_retires_it_on_the_primary(monkeypatch):
+    fo, dobby, thready = _delete_fleet(monkeypatch, ("thready", "acct-t", _RC + "session_T1"))
+    assert await fo.permanent_delete("vp-1") is True
+    assert thready.deleted == ["vp-1"] and dobby.deleted == []
+    assert dobby.retired == [("acct-t", _RC + "session_T1")] and thready.retired == []
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_relays_only_for_a_deleted_worker_session_with_a_url(monkeypatch):
+    # The primary's own delete hook retires its sessions; no url, nothing to retire;
+    # a delete that did not happen retires nothing.
+    for row, result in ((("dobby", "acct", _RC + "session_D1"), True),
+                        ((None, "acct", _RC + "session_D1"), True),
+                        (("thready", "acct-t", None), True),
+                        (("thready", "acct-t", _RC + "session_T1"), False),
+                        (None, False)):
+        fo, dobby, thready = _delete_fleet(monkeypatch, row, delete_result=result)
+        assert await fo.permanent_delete("vp-1") is result
+        assert dobby.retired == [] and thready.retired == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_retire_relay_never_fails_the_delete(monkeypatch, caplog):
+    import logging
+    from server.ipc.client import DaemonError
+    fo, dobby, thready = _delete_fleet(
+        monkeypatch, ("thready", "acct-t", _RC + "session_T1"),
+        retire_fail=DaemonError("UnknownMethod", "remote_session_retire"))
+    with caplog.at_level(logging.INFO, logger="server.sessions.fleet_orchestrator"):
+        assert await fo.permanent_delete("vp-1") is True
+    assert dobby.retired == [("acct-t", _RC + "session_T1")]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    async def boom(session_id):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(fo, "_remote_control_of", boom)
+    assert await fo.permanent_delete("vp-1") is True    # the row read failing too
+
+
+def test_permanent_delete_reads_the_row_before_the_owner_deletes_it(isolated_db):
+    import asyncio
+    from server.db import db_session
+    from server.db.models import Session as DbSession
+
+    async def run():
+        async with db_session() as db:
+            db.add(DbSession(id="vp-1", name="n", account_name="acct-t", cwd="/tmp",
+                             host="thready", remote_control_url=_RC + "session_T1"))
+            await db.commit()
+        dobby, thready = _SyncOrch("dobby"), _SyncOrch("thready")
+        fo = FleetOrchestrator(_FakeRouter({"dobby": dobby, "thready": thready}),
+                               primary="dobby")
+        assert await fo.permanent_delete("vp-1") is True
+        return dobby, thready
+
+    dobby, thready = asyncio.run(run())
+    assert thready.deleted == ["vp-1"]
+    assert dobby.retired == [("acct-t", _RC + "session_T1")]

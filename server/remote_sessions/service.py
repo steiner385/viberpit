@@ -32,6 +32,10 @@
   archived here once it shows so on two refreshes in a row. On each complete deep walk a
   retired ViberPit row's session still unarchived on claude.ai is archived there (once per
   key). ``retire_deleted`` deletes a permanently deleted session's claude.ai session.
+  Worker hosts (addendum): the edge pushes the fleet's live owned sessions every round
+  (``sync_owned``); while that snapshot is fresh it is the inbound source and confirmed
+  archives are queued for the edge, which runs them on the owning host. Without one, the
+  local drivers are the source and the archive runs here.
 
 Every published event carries ``_remote: {epoch, seq}`` — the watcher generation and a
 per-session sequence that only grows — so a viewer can drop what its snapshot already had
@@ -80,6 +84,14 @@ DEEP_LIST_S = 120.0
 #: ViberPit session is archived for it — well past the few seconds a stopping CLI's
 #: bridge shows ``archived`` + ``connected`` (plan 2026-12-01, fact 2).
 ARCHIVE_CONFIRM_S = 30.0
+#: Archive sync on worker hosts (plan addendum): the edge's snapshot of the fleet's live
+#: owned sessions (``sync_owned``, pushed every ``POLL_S``) is the inbound source while
+#: younger than this; older, the service falls back to its local drivers.
+EDGE_OWNED_TTL_S = 90.0
+#: A decision queued for the edge and not collected within this is dropped and re-decided.
+EDGE_PENDING_TTL_S = 600.0
+#: Caps on what ``sync_owned`` accepts across the RPC (entries / failed keys).
+MAX_EDGE_OWNED = 5000
 WATCH_POLL_S = 2.0
 MAX_BACKOFF_S = 300.0
 #: A watcher no viewer touched for this long stops (viewers touch every ``view.TOUCH_S``).
@@ -266,6 +278,13 @@ class RemoteSessionsService:
         # archived here, and keys archived (reconcile) or deleted on claude.ai.
         self._synced: set[str] = set()
         self._reconciled: set[str] = set()
+        # Edge-delegated sync (``sync_owned``): the last snapshot and when it came, the
+        # decisions waiting for the edge ``{key: (vp_id, how, queued at)}``, and the keys
+        # handed to it (only those may come back as ``failed``).
+        self._edge_owned: list[tuple[str, str | None, str | None]] | None = None
+        self._edge_owned_at = float("-inf")
+        self._pending: dict[str, tuple[str, str, float]] = {}
+        self._handed: set[str] = set()
         self._clock = clock
         self._wall = wall_clock
         self._poll_s = poll_s
@@ -480,11 +499,68 @@ class RemoteSessionsService:
             self._note(("archive_sync", account), "remote sessions: archive sync for %s "
                        "failed (%s)", account, type(exc).__name__)
 
+    # -- edge-delegated sync (plan addendum: worker hosts) ---------------------------
+
+    def _edge_fresh(self) -> bool:
+        return (self._edge_owned is not None
+                and self._clock() - self._edge_owned_at <= EDGE_OWNED_TTL_S)
+
+    def _edge_keys(self) -> frozenset[str]:
+        """The keys of a fresh edge snapshot (empty when stale or absent)."""
+        if not self._edge_fresh():
+            return frozenset()
+        return listing.owned_keys(url for _, _, url in self._edge_owned or ())
+
+    def _expire_pending(self) -> None:
+        """Drop decisions the edge did not collect in time; they are re-decided."""
+        now = self._clock()
+        for key, (_, _, at) in list(self._pending.items()):
+            if now - at > EDGE_PENDING_TTL_S:
+                del self._pending[key]
+                self._synced.discard(key)
+
+    def sync_owned(self, owned: Any, failed: Any = None) -> dict:
+        """The edge's round (daemon RPC ``remote_sessions_sync``): *owned* is the
+        FLEET-WIDE list of live ViberPit sessions with a Remote Control url
+        (``[vp_id, account, url]``), *failed* the keys whose archive the edge could not
+        do last round. Returns (and forgets) the confirmed inbound archives,
+        ``{"archive": [{"vpId", "how", "key"}]}``, for the edge to run on each owning
+        host. While this snapshot is fresh (``EDGE_OWNED_TTL_S``) it is the inbound
+        source and decisions are queued here instead of archived locally. Off (kill
+        switch or archive sync): nothing, and any snapshot is dropped."""
+        if not self.enabled() or not self.archive_sync_enabled():
+            for key in self._pending:
+                self._synced.discard(key)
+            self._edge_owned, self._pending = None, {}
+            self._handed.clear()
+            return {"archive": []}
+        entries: list[tuple[str, str | None, str | None]] = []
+        for item in owned[:MAX_EDGE_OWNED] if isinstance(owned, list) else ():
+            if not isinstance(item, (list, tuple)) or len(item) != 3:
+                continue
+            vp_id, account, url = item
+            if (isinstance(vp_id, str) and vp_id
+                    and all(v is None or isinstance(v, str) for v in (account, url))):
+                entries.append((vp_id, account, url))
+        self._edge_owned, self._edge_owned_at = entries, self._clock()
+        for key in failed[:MAX_EDGE_OWNED] if isinstance(failed, list) else ():
+            if isinstance(key, str) and key in self._handed:
+                self._handed.discard(key)
+                self._synced.discard(key)     # re-decided on the next refreshes
+        self._expire_pending()
+        out = [{"vpId": vp_id, "how": how, "key": key}
+               for key, (vp_id, how, _) in self._pending.items()]
+        self._handed.update(self._pending)
+        self._pending = {}
+        return {"archive": out}
+
     def _live_owned_of(self, account: str) -> list[tuple[str, str]]:
         """``(vp_id, key)`` for each live ViberPit session of *account* with a Remote
-        Control url."""
+        Control url: the edge's fleet-wide snapshot while fresh, else the local
+        drivers (``owned_live``)."""
         try:
-            entries = list(self._owned_live_fn())
+            entries = (list(self._edge_owned or ()) if self._edge_fresh()
+                       else list(self._owned_live_fn()))
         except Exception as exc:  # noqa: BLE001
             self._note(("owned_live",), "remote sessions: reading ViberPit's live sessions "
                        "failed (%s)", type(exc).__name__)
@@ -515,7 +591,11 @@ class RemoteSessionsService:
         can mean deleted) only once a fresh row shows it ``connected`` and not archived —
         proof it is the live CLI's own bridge. A record's url can be stale (a new CLI
         whose enable failed keeps the old one), and deleting that old ghost in the Claude
-        app must not archive the running session."""
+        app must not archive the running session.
+
+        While the edge's snapshot is fresh a confirmed decision is queued for the edge
+        (``sync_owned``), which archives the session on the host that runs it."""
+        self._expire_pending()
         live = self._live_owned_of(account)
         state.owned_seen &= {key for _, key in live}
         by_id = {r.get("id"): r for r in state.raw}
@@ -540,6 +620,12 @@ class RemoteSessionsService:
                     state.owned_seen.add(key)
                 elif connected and archived:
                     how = "archived"
+                else:
+                    # Its CLI is gone (a clean exit archives and disconnects): a later
+                    # delete of this copy in the Claude app is no longer a delete of a
+                    # running session. The url may be stale while ViberPit runs on (an
+                    # idle teardown, or a new CLI whose enable failed).
+                    state.owned_seen.discard(key)
             elif key in state.owned_seen and await self._confirmed_gone(account, creds, key):
                 how = "deleted"
             if how is None:
@@ -553,7 +639,11 @@ class RemoteSessionsService:
             if (key in sighted and key in previous and previous[key][:2] == (vp_id, how)
                     and now - since >= self._archive_confirm_s and key not in self._synced):
                 self._synced.add(key)
-                if not await self._archive_here(vp_id, how, key):
+                if self._edge_fresh():
+                    self._pending[key] = (vp_id, how, now)
+                    log.info("remote sessions: %s was %s in the Claude app; handing its "
+                             "archive to the edge", vp_id, how)
+                elif not await self._archive_here(vp_id, how, key):
                     self._synced.discard(key)   # retried on the next refresh
 
     async def _confirmed_gone(self, account: str, creds: Credentials, key: str) -> bool:
@@ -591,7 +681,8 @@ class RemoteSessionsService:
         retired ViberPit row (ended / archived) — the ghosts a hard-killed CLI leaves (a
         clean exit archives its own). Once per key per process, so an un-archive done
         afterwards in the Claude app sticks; a failed archive is retried next walk. A
-        key a live ViberPit record still holds is never touched."""
+        key a live ViberPit record still holds (here, or in the edge's fresh fleet-wide
+        snapshot) is never touched."""
         try:
             retired = listing.owned_keys(await self._retired_urls_fn())
         except Exception as exc:  # noqa: BLE001
@@ -600,7 +691,7 @@ class RemoteSessionsService:
             return
         if not retired:
             return
-        retired -= self._owned()
+        retired -= self._owned() | self._edge_keys()
         for raw in state.raw:
             sid = raw.get("id")
             if (sid not in retired or sid in self._reconciled or not valid_session_id(sid)
@@ -1197,6 +1288,12 @@ class RemoteSessionsService:
 ARCHIVED_BY_CLAUDE_APP = "claude-app"
 
 
+def claude_app_archive_context(how: str, key: str) -> dict:
+    """The ``context`` of such an archive — here (``service_for``) or on the edge, which
+    archives a worker's session on its owning host (``FleetOrchestrator``)."""
+    return {"reason": f"{how} in the Claude app", "remoteSessionId": key}
+
+
 async def _retired_urls_from_db() -> list[str | None]:
     """The ``remote_control_url`` of every retired (``INACTIVE_SESSION_STATUSES``) row."""
     from sqlalchemy import select
@@ -1235,7 +1332,7 @@ def service_for(orchestrator: Any) -> RemoteSessionsService:
         async def _archive_owned(vp_id: str, how: str, key: str) -> None:
             await orchestrator.archive_session(
                 vp_id, archived_by=ARCHIVED_BY_CLAUDE_APP,
-                context={"reason": f"{how} in the Claude app", "remoteSessionId": key})
+                context=claude_app_archive_context(how, key))
 
         svc = RemoteSessionsService(owned_urls=_owned_urls, owned_live=_owned_live,
                                     archive_owned=_archive_owned,

@@ -404,6 +404,10 @@ class FleetOrchestrator:
         # session_id -> monotonic time the reconcile first saw the target holding the
         # lease without the import marker (session_move.IMPORT_STALL_S).
         self._lease_wait: dict[str, float] = {}
+        # Remote archive sync (remote_archive_sync_once): keys whose archive failed last
+        # round (sent back to the primary), and the conditions already logged.
+        self._rs_sync_failed: list[str] = []
+        self._rs_sync_notes: set[str] = set()
 
     def _primary_orch(self):
         return self._router.get(self._primary)
@@ -982,6 +986,126 @@ class FleetOrchestrator:
             except Exception:
                 log.warning("fleet.archive_reopen_tick_failed", exc_info=True)
             await asyncio.sleep(interval_s)
+
+    # ── Remote archive sync on worker hosts (plan 2026-12-01-remote-archive-sync,
+    # addendum): the primary DETECTS (its claude.ai logins; ``remote_sessions_sync``),
+    # the edge ACTS on the owning host — the primary daemon cannot dial a worker. ──
+
+    def _rs_note(self, cond: str, msg: str, *args) -> None:
+        """INFO once per condition until a round succeeds (an older daemon without the
+        RPC, a restarting primary): expected states, never WARNING spam."""
+        if cond not in self._rs_sync_notes:
+            self._rs_sync_notes.add(cond)
+            log.info(msg, *args)
+
+    async def remote_archive_sync_once(self) -> dict:
+        """One round: push the fleet's live ViberPit sessions with a Remote Control url
+        to the primary, with the keys whose archive failed last round, and archive each
+        session it confirms the Claude app archived or deleted — routed to the host
+        that runs it. ``{"archived": [vp_id], "failed": [key]}``."""
+        from server.db.models import INACTIVE_SESSION_STATUSES
+        from server.ipc.client import DaemonError
+        from server.remote_sessions.service import (
+            ARCHIVED_BY_CLAUDE_APP, RemoteSessionsError, claude_app_archive_context)
+        done: dict = {"archived": [], "failed": []}
+        try:
+            records = await self.list_sessions(include_assistant=True)
+        except Exception as exc:
+            # Skip rather than push a partial snapshot.
+            self._rs_note("list", "fleet: remote archive sync skipped this round; the "
+                          "fleet list failed (%s)", type(exc).__name__)
+            return done
+        owned = [[r.id, getattr(r, "account", None), url] for r in records
+                 if isinstance(url := getattr(r, "remote_control_url", None), str) and url
+                 and getattr(r, "status", None) not in INACTIVE_SESSION_STATUSES]
+        failed = self._rs_sync_failed
+        try:
+            result = await self._primary_orch().remote_sessions_sync(owned=owned,
+                                                                     failed=failed)
+        except (DaemonError, DaemonUnavailable, RemoteSessionsError) as exc:
+            # An older primary (UnknownMethod) or one restarting: the failed keys wait.
+            self._rs_note(f"primary:{type(exc).__name__}", "fleet: remote archive sync "
+                          "skipped; the primary did not answer it (%s)", exc)
+            return done
+        self._rs_sync_notes.clear()
+        self._rs_sync_failed = []
+        decisions = result.get("archive") if isinstance(result, dict) else None
+        for d in decisions if isinstance(decisions, list) else ():
+            if not isinstance(d, dict):
+                continue
+            vp_id, how, key = d.get("vpId"), d.get("how"), d.get("key")
+            if not (isinstance(vp_id, str) and vp_id and isinstance(how, str) and how
+                    and isinstance(key, str) and key):
+                continue
+            try:
+                await self.archive_session(vp_id, archived_by=ARCHIVED_BY_CLAUDE_APP,
+                                           context=claude_app_archive_context(how, key))
+            except Exception as exc:
+                # Reported back next round; the primary re-decides it.
+                log.info("fleet: archiving %s after it was %s in the Claude app failed "
+                         "(%s); the primary re-decides it", vp_id, how, type(exc).__name__)
+                done["failed"].append(key)
+                continue
+            log.info("fleet: %s was %s in the Claude app; archived it", vp_id, how)
+            done["archived"].append(vp_id)
+        self._rs_sync_failed = list(done["failed"])
+        return done
+
+    async def remote_archive_sync_loop(self, interval_s: float | None = None) -> None:
+        """Run :meth:`remote_archive_sync_once` every ``POLL_S`` (the primary's list
+        cadence); a raising round is logged once per exception type, not fatal."""
+        from server.remote_sessions.service import POLL_S
+        while True:
+            try:
+                await self.remote_archive_sync_once()
+            except Exception as exc:
+                cond = f"tick:{type(exc).__name__}"
+                if cond not in self._rs_sync_notes:
+                    self._rs_sync_notes.add(cond)
+                    log.warning("fleet.remote_archive_sync_tick_failed", exc_info=True)
+            await asyncio.sleep(POLL_S if interval_s is None else interval_s)
+
+    @staticmethod
+    async def _remote_control_of(session_id: str) -> "tuple[str | None, str | None, str | None] | None":
+        """``(host, account_name, remote_control_url)`` of *session_id*'s row, or None."""
+        from sqlalchemy import select as _sel
+        from server.db import db_session
+        from server.db.models import Session as _S
+        async with db_session() as db:
+            row = (await db.execute(_sel(_S.host, _S.account_name, _S.remote_control_url)
+                                    .where(_S.id == session_id))).first()
+        return (row[0], row[1], row[2]) if row is not None else None
+
+    async def permanent_delete(self, session_id: str):
+        """The routed delete, then — for a worker's session with a Remote Control url —
+        the primary deletes its claude.ai session (``remote_session_retire``): the
+        worker has no claude.ai login, and the primary's own delete hook covers only
+        its own sessions. Best effort: the delete's result is returned unchanged."""
+        try:
+            facts = await self._remote_control_of(session_id)
+        except Exception as exc:
+            log.info("fleet: reading %s before its delete failed (%s); its claude.ai "
+                     "session stays", session_id, type(exc).__name__)
+            facts = None
+        owner = self._host_cache.get(session_id) or (facts[0] if facts else None)
+        result = await self._make_per_session("permanent_delete")(session_id)
+        if result is True and facts is not None and facts[2] and owner \
+                and owner != self._primary:
+            await self._relay_remote_retire(session_id, facts[1], facts[2])
+        return result
+
+    async def _relay_remote_retire(self, session_id: str, account: str | None,
+                                   url: str) -> None:
+        from server.ipc.client import DaemonError
+        from server.remote_sessions.service import RemoteSessionsError
+        try:
+            await self._primary_orch().remote_session_retire(account=account, url=url)
+        except (DaemonError, DaemonUnavailable, RemoteSessionsError) as exc:
+            log.info("fleet: %s was deleted; the primary did not retire its claude.ai "
+                     "session (%s)", session_id, exc)
+        except Exception:
+            log.warning("fleet: retiring deleted session %s's claude.ai session failed",
+                        session_id, exc_info=True)
 
     async def queue_drain_loop(self, interval_s: float = QUEUE_DRAIN_INTERVAL_S) -> None:
         """Nudge forever on the probe cadence; a raising tick is swallowed."""

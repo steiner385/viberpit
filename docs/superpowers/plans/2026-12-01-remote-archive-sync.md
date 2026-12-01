@@ -94,11 +94,37 @@ they are explicit person actions).
 
 ## Known limitations
 
-* Sessions running on a worker host (e.g. rocky) are not synced: inbound reads only the
-  primary daemon's drivers, and a permanent delete runs on the owning host, which is not the
-  refresh authority, so its claude.ai session stays archived (not deleted).
 * Only a record's newest bridge session is known; older ones from earlier spawns were archived
   by their own CLIs at exit, and a permanent delete does not delete those.
+* The archived-session cap purge runs inside each daemon; on a worker host it does not delete
+  the (already archived) claude.ai session.
+
+## Addendum (2026-12-01, owner: "build it now") — worker hosts (rocky, thready)
+
+The first cut synced only the primary's own sessions: the claude.ai logins live only on the
+primary (constitution II), the primary daemon has no client to other daemons (only the edge's
+`FleetOrchestrator` routes by host), and a permanent delete runs on the owning host.
+
+**Detect on the primary, act on the edge** — the `archive_reopen_loop` pattern (#3142):
+
+* Service `sync_owned(owned, failed) -> {"archive": [{"vpId", "how", "key"}]}` (daemon RPC
+  `remote_sessions_sync`). The edge pushes the FLEET-WIDE list of live ViberPit sessions with a
+  Remote Control url (`[vp_id, account, url]`, status not in `INACTIVE_SESSION_STATUSES`) and
+  the keys whose archive failed last round; it gets back (and the service clears) the confirmed
+  inbound archives.
+* While an edge snapshot is fresh (`EDGE_OWNED_TTL_S`), it is the inbound source of live owned
+  sessions and confirmed decisions are QUEUED for the edge instead of archived locally.
+  Liveness no longer needs a local driver: the evidence rules (fresh `connected` sighting,
+  30 s confirmation) already prove a CLI is attached. Without a fresh snapshot (single-process
+  dev, an edge without the loop) the service falls back to today's local-driver path.
+* Reconcile's "never touch a live key" guard also covers the snapshot's keys.
+* Edge `FleetOrchestrator.remote_archive_sync_loop()` (every `POLL_S`): fleet `list_sessions` →
+  `remote_sessions_sync` on the primary → `self.archive_session(vp_id, archived_by="claude-app",
+  context=…)` routed to the owning host; failures go back as `failed` next round.
+* Permanent delete: `FleetOrchestrator.permanent_delete` reads the row (`host`, `account_name`,
+  `remote_control_url`) first; after the owner deleted it and the owner is NOT the primary (the
+  primary's own hook already retires it), it calls the primary's new `remote_session_retire`
+  RPC (`retire_deleted`). Best effort; never fails the delete.
 
 ## Tasks (subagent-driven)
 

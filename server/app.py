@@ -424,6 +424,7 @@ async def _lifespan(app: FastAPI):
     app.state.fleet_creds_task = None
     app.state.fleet_queue_drain_task = None
     app.state.fleet_archive_reopen_task = None
+    app.state.fleet_remote_archive_sync_task = None
     app.state.fleet_move_reconcile_task = None
     _endpoint = getattr(app.state, "daemon_endpoint", None)
     if _endpoint is not None:
@@ -476,6 +477,12 @@ async def _lifespan(app: FastAPI):
             # them here (#3142).
             app.state.fleet_archive_reopen_task = asyncio.create_task(
                 app.state.sessions.archive_reopen_loop(), name="fleet-archive-reopen")
+            # Archive sync with the Claude apps for worker-run sessions: the primary
+            # (the only claude.ai login holder) detects, the edge archives on the owning
+            # host (plan 2026-12-01-remote-archive-sync, addendum).
+            app.state.fleet_remote_archive_sync_task = asyncio.create_task(
+                app.state.sessions.remote_archive_sync_loop(),
+                name="fleet-remote-archive-sync")
             # A move saga (D-17) that died with a previous edge left its claim behind;
             # settle stale ones now and every minute (session_move.reconcile_stale_moves).
             app.state.fleet_move_reconcile_task = asyncio.create_task(
@@ -684,6 +691,7 @@ async def _lifespan(app: FastAPI):
                           ("fleet_creds_task", "fleet-creds-push"),
                           ("fleet_queue_drain_task", "fleet-queue-drain"),
                           ("fleet_archive_reopen_task", "fleet-archive-reopen"),
+                          ("fleet_remote_archive_sync_task", "fleet-remote-archive-sync"),
                           ("fleet_move_reconcile_task", "fleet-move-reconcile")):
         _t = getattr(app.state, _attr, None)
         if _t is not None:

@@ -1611,6 +1611,19 @@ class RemoteOrchestrator:
         return await self._remote_sessions_call("remote_session_delete",
                                                 session_id=session_id)
 
+    async def remote_sessions_sync(self, *, owned: list, failed: list) -> dict:
+        """The edge's archive-sync round on the primary: ``{archive: [{vpId, how, key}]}``
+        (``RemoteSessionsService.sync_owned``). An older daemon raises its UnknownMethod
+        DaemonError."""
+        return await self._remote_sessions_call("remote_sessions_sync",
+                                                owned=owned, failed=failed)
+
+    async def remote_session_retire(self, *, account: str | None, url: str) -> dict:
+        """Delete a permanently deleted worker session's claude.ai session, on the
+        primary (``RemoteSessionsService.retire_deleted``; best effort there)."""
+        return await self._remote_sessions_call("remote_session_retire",
+                                                account=account, url=url)
+
     async def apply_remote_control_default(self, enabled: bool) -> dict:
         """Proxy apply_remote_control_default to this daemon: ``{sessions, failed}``.
         Each session's request is bounded on the daemon; they run concurrently."""

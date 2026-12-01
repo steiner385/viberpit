@@ -1362,6 +1362,23 @@ async def test_deleting_a_stale_ghost_never_archives_the_running_session() -> No
 
 
 @pytest.mark.asyncio
+async def test_deleting_a_copy_whose_cli_already_left_never_archives_the_session() -> None:
+    """Seen connected, then its CLI exits (archived + disconnected: idle teardown, or a
+    new CLI whose enable failed left the url stale). Deleting that copy in the Claude app
+    afterwards must not archive the ViberPit session."""
+    api = FakeApi()
+    svc, calls = _sync_service(api)
+    await _tick(svc)                                            # connected: seen
+    _owned_raw(api).update(session_status="archived", connection_status="disconnected")
+    await _tick(svc)                                            # its CLI left
+    api.sessions = [s for s in api.sessions if s["id"] != OWNED]   # then deleted
+    for _ in range(3):
+        await _tick(svc)
+    assert calls == [] and _gets(api, OWNED) == []
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
 async def test_two_quick_sightings_do_not_confirm_an_archive() -> None:
     """A stopping CLI's bridge is archived+connected for seconds; forced or shallow reads
     can come seconds apart. The candidate must persist for ARCHIVE_CONFIRM_S."""
@@ -1497,6 +1514,160 @@ async def test_retire_deleted_is_inert_when_off_without_login_or_on_a_bug() -> N
         await svc.aclose()
 
 
+# ---------------------------------------------------------------- edge-delegated sync
+# Worker hosts (plan addendum): the edge pushes the fleet's live owned sessions
+# (``sync_owned``) and archives the confirmed decisions on the owning host.
+
+EDGE_OWNED = [["vp-1", "acct", OWNED_URL]]
+
+
+async def _edge_tick(svc: rs.RemoteSessionsService, owned: Any = None,
+                     failed: Any = ()) -> dict:
+    """The edge's round: the clock moves on, the edge pushes its snapshot (collecting
+    what the last refreshes queued), then the poller refreshes."""
+    clock = svc._test_clock  # type: ignore[attr-defined]
+    clock["t"] += rs.DEEP_LIST_S
+    got = svc.sync_owned(EDGE_OWNED if owned is None else owned, list(failed))
+    state = svc._accounts.get("acct")
+    if state is not None:
+        state.next_at = 0.0
+    await svc.refresh()
+    return got
+
+
+def _decision(vp_id: str = "vp-1", how: str = "archived", key: str = OWNED) -> dict:
+    return {"vpId": vp_id, "how": how, "key": key}
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_edge_snapshot_queues_the_archive_for_the_edge() -> None:
+    """A worker's session has no local driver: the edge's snapshot is the live source,
+    and the confirmed decision goes back to the edge (handed out once), never archived
+    on the primary."""
+    api = FakeApi()
+    svc, calls = _sync_service(api, live=[])           # no local driver for vp-1
+    assert (await _edge_tick(svc))["archive"] == []
+    _owned_raw(api).update(session_status="archived", connection_status="connected")
+    await _edge_tick(svc)                              # first sighting
+    await _edge_tick(svc)                              # confirmed: queued
+    assert calls == []
+    assert (await _edge_tick(svc))["archive"] == [_decision()]
+    assert (await _edge_tick(svc))["archive"] == []    # drained once
+    assert svc.sync_owned(EDGE_OWNED, [])["archive"] == []
+    assert calls == []
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_session_on_a_worker_is_queued_as_deleted() -> None:
+    api = FakeApi()
+    svc, calls = _sync_service(api, live=[])
+    await _edge_tick(svc)                              # seen connected
+    api.sessions = [s for s in api.sessions if s["id"] != OWNED]
+    await _edge_tick(svc)
+    await _edge_tick(svc)
+    assert (await _edge_tick(svc))["archive"] == [_decision(how="deleted")]
+    assert calls == []
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_edge_archive_is_re_decided() -> None:
+    api = FakeApi()
+    svc, calls = _sync_service(api, live=[])
+    _owned_raw(api).update(session_status="archived", connection_status="connected")
+    await _edge_tick(svc)
+    await _edge_tick(svc)
+    assert (await _edge_tick(svc))["archive"] == [_decision()]
+    # A key never handed out is not a failure report: it changes nothing.
+    assert (await _edge_tick(svc, failed=["session_9Bogus", 7, None]))["archive"] == []
+    assert (await _edge_tick(svc))["archive"] == []
+    # The edge could not archive it: re-decided (fresh confirmation) and handed again.
+    assert (await _edge_tick(svc, failed=[OWNED]))["archive"] == []
+    await _edge_tick(svc)
+    assert (await _edge_tick(svc))["archive"] == [_decision()]
+    assert calls == []
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_stale_edge_snapshot_falls_back_to_the_local_drivers() -> None:
+    api = FakeApi()
+    svc, calls = _sync_service(api)                    # the local provider has vp-1
+    _owned_raw(api).update(session_status="archived", connection_status="connected")
+    for _ in range(3):
+        await _edge_tick(svc, owned=[])                # a fresh snapshot without vp-1
+    assert calls == [] and svc.sync_owned([], [])["archive"] == []
+    for _ in range(3):
+        await _tick(svc)                               # no push: stale after the TTL
+    assert rs.EDGE_OWNED_TTL_S < rs.DEEP_LIST_S
+    assert calls == [("vp-1", "archived", OWNED)]
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_an_uncollected_decision_expires_and_is_re_decided_locally() -> None:
+    api = FakeApi()
+    svc, calls = _sync_service(api)
+    await _edge_tick(svc)
+    _owned_raw(api).update(session_status="archived", connection_status="connected")
+    await _edge_tick(svc)
+    await _edge_tick(svc)                              # confirmed: queued for the edge
+    assert calls == [] and list(svc._pending) == [OWNED]
+    # The edge never comes back for it.
+    for _ in range(int(rs.EDGE_PENDING_TTL_S // rs.DEEP_LIST_S) + 3):
+        await _tick(svc)
+    assert calls == [("vp-1", "archived", OWNED)]
+    assert svc.sync_owned(EDGE_OWNED, [])["archive"] == []   # not handed out as well
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_never_archives_a_key_the_edge_snapshot_holds_live() -> None:
+    api = FakeApi()
+    sid_url = f"https://claude.ai/code/{SID}"
+    svc, _ = _sync_service(api, live=[], retired=[sid_url])
+    await _edge_tick(svc, owned=[["vp-9", "acct", sid_url]])
+    assert api.archived == []
+    await _tick(svc)                                   # snapshot stale: not live any more
+    assert api.archived == [SID]
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_owned_off_returns_nothing_and_drops_the_snapshot() -> None:
+    api = FakeApi()
+    svc, calls = _sync_service(api, live=[])
+    _owned_raw(api).update(session_status="archived", connection_status="connected")
+    await _edge_tick(svc)
+    await _edge_tick(svc)                              # queued
+    assert list(svc._pending) == [OWNED]
+    svc._test_sync["sync"] = False  # type: ignore[attr-defined]
+    assert svc.sync_owned(EDGE_OWNED, []) == {"archive": []}
+    assert svc._edge_owned is None and svc._pending == {}
+    svc._test_sync["sync"] = True  # type: ignore[attr-defined]
+    off = _service(api, enabled=False, archive_sync_enabled=lambda: True)
+    assert off.sync_owned(EDGE_OWNED, []) == {"archive": []}
+    assert off._edge_owned is None
+    assert calls == []
+    for s in (svc, off):
+        await s.aclose()
+
+
+def test_sync_owned_validates_what_crosses_the_rpc() -> None:
+    svc = _service(FakeApi(), archive_sync_enabled=lambda: True)
+    junk: list = ["junk", None, [1, 2, 3], ["a", "b"], ["vp-2", "acct", 5],
+                  ("vp-3", "acct", OWNED_URL), {"vpId": "x"}]
+    svc.sync_owned([["vp-1", "acct", OWNED_URL], ["vp-4", None, None]] + junk, "nope")
+    assert svc._edge_owned == [("vp-1", "acct", OWNED_URL), ("vp-4", None, None),
+                               ("vp-3", "acct", OWNED_URL)]
+    svc.sync_owned("not a list", None)
+    assert svc._edge_owned == []
+    many = [[f"vp-{i}", "acct", OWNED_URL] for i in range(rs.MAX_EDGE_OWNED + 10)]
+    svc.sync_owned(many, [OWNED] * (rs.MAX_EDGE_OWNED + 10))
+    assert svc._edge_owned is not None and len(svc._edge_owned) == rs.MAX_EDGE_OWNED
+
+
 def test_codes_and_statuses_agree() -> None:
     assert set(rs.HTTP_STATUS) == set(rs.CODES)
     with pytest.raises(ValueError):
@@ -1603,6 +1774,15 @@ async def test_daemon_rpc_round_trip_streams_over_the_event_bus() -> None:
             assert info.value.code == rs.NOT_FOUND
             assert await ro.remote_session_delete(SID) == {"ok": True, "account": "acct"}
             assert (await ro.remote_sessions_list())["sessions"] == []
+            # The edge's archive-sync round and its permanent-delete relay (worker hosts).
+            orch._remote_sessions._archive_sync_fn = lambda: True  # type: ignore[attr-defined]
+            assert await ro.remote_sessions_sync(owned=EDGE_OWNED, failed=[]) == {
+                "archive": []}
+            assert orch._remote_sessions._edge_owned == [  # type: ignore[attr-defined]
+                ("vp-1", "acct", OWNED_URL)]
+            assert await ro.remote_session_retire(account="acct", url=OWNED_URL) == {
+                "ok": True}
+            assert api.deleted[-1] == "cse_03ViberPit"
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         finally:
