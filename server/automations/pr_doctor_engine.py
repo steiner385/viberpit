@@ -332,6 +332,11 @@ def plan_recovery(failure_mode: str | None, mode: str, config: dict,
 # (#2912/#2920). Neither ``apply_rearm`` nor the recovery clear drops it — a new
 # head is what re-arms it, by no longer matching.
 ACTED_HEADS = "acted_heads"
+# The session PR Doctor last dispatched (#3592). ``acted_heads`` says a fix was
+# dispatched at a head; this says WHO, so the dedupe can be lifted once that
+# session is gone and CI has failed again behind it. Kept across the recovery
+# clear alongside ``acted_heads``.
+ACTED_SESSION = "last_action_session"
 
 def apply_rearm(state: dict, info: PullRequestInfo) -> dict:
     """Reset attempt counters when the PR changed in a way that deserves fresh
@@ -405,6 +410,24 @@ def acted_at_head(rearmed: dict, action: RecoveryAction, head_sha: str | None) -
     attempts = (rearmed.get("mechanical_attempts", 0) if isinstance(action, Mechanical)
                 else rearmed.get("attempts", 0))
     return attempts > 0
+
+
+def failed_after(info: PullRequestInfo, since: datetime | None) -> bool:
+    """True when a check that EARNED its red completed after *since* (#3592).
+
+    The "new evidence" half of lifting the per-head dedupe once the dispatched
+    session has ended: a failure the session already saw (completed before it
+    ended) is the #2920 stale-red shape and stays deduped. Rollup aggregators
+    (``ci``/``ci-gate``/``lint-and-test``) never count — they turn red because
+    their inputs did. Fails CLOSED: no *since* or a check without ``completed_at``
+    is never "after". Pure."""
+    if since is None:
+        return False
+    since = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
+    return any(
+        c.conclusion in _FAILED and normalize_job(c.name) not in ROLLUP_CHECKS
+        and (t := _parse_ts(c.completed_at)) is not None and t > since
+        for c in info.checks_detail)
 
 
 def stale_dispatch_reason(kind: str, snapshot: PullRequestInfo,

@@ -11683,7 +11683,7 @@ class SessionOrchestrator:
             except (TypeError, ValueError):
                 return 0  # a garbage value must never raise inside the poller
 
-        from server.automations.pr_doctor_engine import ACTED_HEADS
+        from server.automations.pr_doctor_engine import ACTED_HEADS, ACTED_SESSION
         carry: dict = {"lifetime_attempts": _n("lifetime_attempts") + _n("total_attempts"),
                        "lifetime_mechanical": _n("lifetime_mechanical") + _n("total_mechanical")}
         if not (carry["lifetime_attempts"] or carry["lifetime_mechanical"]):
@@ -11693,6 +11693,8 @@ class SessionOrchestrator:
         # that same head is a repeat, not a fresh break. A new head re-arms it.
         if isinstance(state.get(ACTED_HEADS), dict) and state[ACTED_HEADS]:
             carry[ACTED_HEADS] = dict(state[ACTED_HEADS])
+            if state.get(ACTED_SESSION):  # #3592: who the dedupe is protecting
+                carry[ACTED_SESSION] = state[ACTED_SESSION]
         return carry
 
     async def _backlog_pr_doctor_attempts_for(self, pr_ref: str) -> int | None:
@@ -20627,11 +20629,19 @@ class SessionOrchestrator:
                     f"skipped {action.kind} fix for {target}: auto-fix is paused on its session")
                 return False
         if engine.acted_at_head(rearmed, action, info.head_sha):
-            if isinstance(action, (engine.Mechanical, engine.SessionFix)):
-                await self._pr_doctor_report_skip(
-                    target, action.kind, info.head_sha, "already_dispatched",
-                    f"skipped {action.kind} fix for {target}: already dispatched at this head")
-            return False
+            ended = await self._pr_doctor_ended_session_redispatch(rearmed, action, info)
+            if ended is None or not isinstance(action, engine.SessionFix):
+                if isinstance(action, (engine.Mechanical, engine.SessionFix)):
+                    await self._pr_doctor_report_skip(
+                        target, action.kind, info.head_sha, "already_dispatched",
+                        f"skipped {action.kind} fix for {target}: already dispatched at this head")
+                return False
+            await self._pr_doctor_ctx.emit(
+                "info", f"re-dispatching {action.kind} fix for {target}: session {ended} "
+                        "ended and CI failed again at the same head",
+                kind="redispatch", target=target,
+                detail={"ended_session": ended, "failure": action.kind,
+                        "head_sha": info.head_sha})
         if isinstance(action, (engine.Mechanical, engine.SessionFix)):
             if not await self._backlog_pr_doctor_active(repo):
                 return False
@@ -20653,6 +20663,43 @@ class SessionOrchestrator:
             await self._pr_doctor_ctx.emit("warn", f"gave up auto-fixing {target}",
                                           kind="gave_up", target=target)
         return False
+
+    async def _pr_doctor_ended_session_redispatch(self, rearmed: dict, action,
+                                                  info: PullRequestInfo) -> str | None:
+        """The ended session id when the per-head dedupe should lift, else None (#3592).
+
+        ``acted_at_head`` protects a head while the session PR Doctor dispatched for
+        it is working. A completion archive can end that session while its CI run is
+        still in flight; when that run then fails, nothing is working on the PR and
+        the dedupe would strand it. Lift it only for a ``failing_ci`` session fix
+        when ALL hold: the recorded session's row is terminal (a live, even idle,
+        session still owns the fix), its end time is known, and a check that earned
+        its red completed after that end (``engine.failed_after``). The re-dispatch
+        spends the normal ``total_attempts`` budget, so ``plan_recovery`` still
+        gives up at the cap, and the new session replaces ``ACTED_SESSION``, so the
+        dedupe holds again until THAT session ends and CI fails once more.
+
+        A missing row (deleted session) has no end time, so it fails closed."""
+        from server.automations import pr_doctor_engine as engine
+        from server.automations.claim_liveness import is_dead_status
+        if not (isinstance(action, engine.SessionFix) and action.kind == "failing_ci"):
+            return None
+        sid = rearmed.get(engine.ACTED_SESSION)
+        if not sid:
+            return None
+        try:
+            from sqlalchemy import select as sa_select
+            async with db_session() as db:
+                row = (await db.execute(sa_select(
+                    DbSession.status, DbSession.archived_at, DbSession.updated_at,
+                ).where(DbSession.id == sid))).first()
+        except Exception:
+            log.debug("pr_doctor.ended_session_read_failed sid=%s", sid, exc_info=True)
+            return None
+        if row is None or not is_dead_status(row.status):
+            return None
+        ended_at = row.archived_at or row.updated_at
+        return sid if engine.failed_after(info, ended_at) else None
 
     async def _pr_doctor_alert_stuck_checks(self, repo: str, info: PullRequestInfo, rec) -> None:
         """Needs-human alert for a PR whose checks will never report (#3159).
@@ -23963,7 +24010,9 @@ class SessionOrchestrator:
                 # repair itself and keeps reserving, exactly as before.
                 if (not state.get("ownership_token")
                         and engine.acted_at_head(engine.apply_rearm(state, info), action,
-                                                 info.head_sha)):
+                                                 info.head_sha)
+                        and await self._pr_doctor_ended_session_redispatch(
+                            engine.apply_rearm(state, info), action, info) is None):
                     continue
                 if isinstance(action, engine.SessionFix) and not state.get("ownership_token"):
                     trust_checks.setdefault(repo, {})[info.number] = target

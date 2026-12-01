@@ -1339,3 +1339,118 @@ async def test_2912_dedupe_skip_is_reported_once_per_pr_kind_and_head(monkeypatc
     assert dup[0]["detail"]["failure"] == "failing_ci"
     assert dup[0]["detail"]["head_sha"] == "sha1"
     assert len(spawns) == 1
+
+
+# ---------------------------------------------------------------------------
+# #3592: the (kind, head) dedupe must not outlive the session it protects.
+# ---------------------------------------------------------------------------
+
+_ENDED_AT = "2026-12-01T17:39:00Z"
+
+
+def _pr_failing_at(completed_at: str | None, *, head_sha="sha1", name="pr-affected-tests"):
+    from dataclasses import replace
+    from server.github.pr_status import CheckDetail
+    return replace(_pr(checks="failing", head_sha=head_sha), checks_detail=(
+        CheckDetail(name=name, conclusion="failure", completed_at=completed_at),))
+
+
+async def _dispatch_then_end_session(monkeypatch, tmp_path, *, status="archived"):
+    """First dispatch at sha1, then the fix session's row goes terminal at
+    ``_ENDED_AT`` (completion archive). Returns (orch, spawns, sid)."""
+    from datetime import datetime
+    from server.db import db_session
+    from server.db.models import Session as DbSession
+    await _init_pr_doctor_db(tmp_path)
+    await _set_mode(monkeypatch, "auto")
+    pr = _pr(checks="failing", head_sha="sha1")
+    orch = _build_orch(pr, has_driver=False)
+    spawns: list[dict] = []
+    _install_spawn_recorder(orch, spawns)
+    _live(orch, None)
+    assert await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None) is True
+    await _stop_repair(orch)
+    sid = (await orch._pr_doctor_ctx.get_target_state("o/r#7"))["session_id"]
+    ended = datetime(2026, 12, 1, 17, 39)
+    async with db_session() as db:
+        db.add(DbSession(id=sid, name="fix", account_name="a", cwd="/tmp", status=status,
+                         archived_at=ended if status == "archived" else None,
+                         updated_at=ended))
+    return orch, spawns, sid
+
+
+@pytest.mark.asyncio
+async def test_3592_failing_ci_redispatched_when_ci_fails_after_the_fix_session_ended(
+        monkeypatch, tmp_path):
+    """The fix session was archived while its CI run was still going; that run
+    then failed at the SAME head. Nothing is working on the PR, so PR Doctor
+    must dispatch again instead of reporting ``already_dispatched``."""
+    orch, spawns, sid = await _dispatch_then_end_session(monkeypatch, tmp_path)
+    pr = _pr_failing_at("2026-12-01T17:51:00Z")
+    orch._pr_poller = _StubPoller(pr)
+    _live(orch, pr)
+
+    assert await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None) is True
+    assert len(spawns) == 2
+    # One re-dispatch, then the dedupe holds again (the new session is live).
+    assert await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None) is False
+    assert len(spawns) == 2
+    events = await orch._pr_doctor_ctx.list_events(target="o/r#7")
+    assert any(e["kind"] == "redispatch" and e["detail"]["ended_session"] == sid
+               for e in events)
+
+
+@pytest.mark.asyncio
+async def test_3592_failure_that_predates_the_session_end_stays_deduped(monkeypatch, tmp_path):
+    """A red the session already saw (completed before it ended) is not new
+    evidence — the #2920 stale-red guard still holds."""
+    orch, spawns, _ = await _dispatch_then_end_session(monkeypatch, tmp_path)
+    pr = _pr_failing_at("2026-12-01T17:30:00Z")
+    orch._pr_poller = _StubPoller(pr)
+    _live(orch, pr)
+
+    assert await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None) is False
+    assert len(spawns) == 1
+
+
+@pytest.mark.asyncio
+async def test_3592_live_fix_session_keeps_the_dedupe(monkeypatch, tmp_path):
+    """While the dispatched session is still live, a later failure is its to
+    handle — no second session."""
+    orch, spawns, _ = await _dispatch_then_end_session(monkeypatch, tmp_path, status="working")
+    pr = _pr_failing_at("2026-12-01T17:51:00Z")
+    orch._pr_poller = _StubPoller(pr)
+    _live(orch, pr)
+
+    assert await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None) is False
+    assert len(spawns) == 1
+
+
+@pytest.mark.asyncio
+async def test_3592_rollup_only_failure_does_not_redispatch(monkeypatch, tmp_path):
+    """``ci-gate`` going red is an aggregator echo, not a check that earned it."""
+    orch, spawns, _ = await _dispatch_then_end_session(monkeypatch, tmp_path)
+    pr = _pr_failing_at("2026-12-01T17:51:00Z", name="ci-gate")
+    orch._pr_poller = _StubPoller(pr)
+    _live(orch, pr)
+
+    assert await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None) is False
+    assert len(spawns) == 1
+
+
+@pytest.mark.asyncio
+async def test_3592_redispatch_stays_bounded_by_the_attempt_cap(monkeypatch, tmp_path):
+    """Re-dispatch consumes the same ``total_attempts`` budget: at the cap PR
+    Doctor gives up rather than looping."""
+    from server.db import db_session
+    from server.db.models import AutomationTargetState
+    orch, spawns, _ = await _dispatch_then_end_session(monkeypatch, tmp_path)
+    async with db_session() as db:
+        row = await db.get(AutomationTargetState, ("pr-doctor", "o/r#7"))
+        row.state = {**row.state, "total_attempts": 3}
+    pr = _pr_failing_at("2026-12-01T17:51:00Z")
+    orch._pr_poller = _StubPoller(pr)
+    _live(orch, pr)
+
+    assert await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None) is False
+    assert len(spawns) == 1
