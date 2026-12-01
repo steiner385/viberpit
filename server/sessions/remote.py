@@ -1603,6 +1603,14 @@ class RemoteOrchestrator:
         return await self._remote_sessions_call("remote_session_answer",
                                                 session_id=session_id, ask_id=ask_id, **answer)
 
+    async def remote_session_archive(self, session_id: str) -> dict:
+        return await self._remote_sessions_call("remote_session_archive",
+                                                session_id=session_id)
+
+    async def remote_session_delete(self, session_id: str) -> dict:
+        return await self._remote_sessions_call("remote_session_delete",
+                                                session_id=session_id)
+
     async def apply_remote_control_default(self, enabled: bool) -> dict:
         """Proxy apply_remote_control_default to this daemon: ``{sessions, failed}``.
         Each session's request is bounded on the daemon; they run concurrently."""

@@ -261,6 +261,14 @@ class InProcessOrchestratorAdapter:
     async def remote_session_answer(self, session_id: str, ask_id: str, **answer) -> dict:
         from server.remote_sessions.service import service_for
         return await service_for(self._orch).answer(session_id, ask_id, **answer)
+
+    async def remote_session_archive(self, session_id: str) -> dict:
+        from server.remote_sessions.service import service_for
+        return await service_for(self._orch).archive_remote(session_id)
+
+    async def remote_session_delete(self, session_id: str) -> dict:
+        from server.remote_sessions.service import service_for
+        return await service_for(self._orch).delete_remote(session_id)
     async def set_output_style(self, *a, **k): return await _maybe_await(self._orch.set_output_style(*a, **k))
     async def set_mcp_tool(self, *a, **k): return await _maybe_await(self._orch.set_mcp_tool(*a, **k))
     async def mcp_reconnect(self, *a, **k): return await _maybe_await(self._orch.mcp_reconnect(*a, **k))

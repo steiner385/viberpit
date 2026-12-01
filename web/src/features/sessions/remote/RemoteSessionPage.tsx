@@ -8,8 +8,12 @@
  * `PendingPermissionPanel` / `PendingQuestionPanel`, the input is `Composer`. Only the
  * handlers differ — prompts and answers go over REST (see the runtime hook).
  *
+ * Archive and Delete act on the session itself — on claude.ai, so in every Claude app —
+ * not on a ViberPit record: both confirm with copy that says so (`REMOTE_END_COPY`), and
+ * on success the page goes back to the sessions list (the server already dropped the row).
+ *
  * What is deliberately absent: everything that acts on a ViberPit session record —
- * account / rotation, model and effort pickers, mode, archive, rewind / fork, the rail
+ * account / rotation, model and effort pickers, mode, rewind / fork, the rail
  * (worktree, PR, sandbox, Remote Control switch), the Changes/PR/Files tabs, Stop (no
  * interrupt endpoint), attachments (the prompt endpoint takes text). The session lives
  * elsewhere; a banner says where, and links out to the Claude app.
@@ -18,16 +22,21 @@
  * Reader route for the shell (`readerRouteForPath`), so the dock hides and this page
  * carries its own composer.
  */
-import { useMemo } from 'react'
-import { ExternalLink } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { Archive, ExternalLink, Trash2 } from 'lucide-react'
 import { isSafeHttpUrl } from '@/lib/safeUrl'
 import { statusTier } from '@/session/statusTier'
 import { deriveHistory } from '@/session/history'
 import { selectRunningSubAgentCount } from '@/session/selectors'
 import { SESSIONS_PATH } from '@/session/sessionNavState'
-import { useRemoteSessions, remoteWsId } from '@/api/remoteSessionsHooks'
+import {
+  useArchiveRemoteSession, useDeleteRemoteSession, useRemoteSessions, remoteWsId,
+} from '@/api/remoteSessionsHooks'
 import { PageHeader } from '@/ui/PageHeader'
 import { Banner } from '@/ui/Banner'
+import { IconButton } from '@/ui/IconButton'
+import { ConfirmDialog } from '@/ui/ConfirmDialog'
 import { TranscriptView } from '@/features/sessions/transcript/TranscriptView'
 import { SessionPlaceholder } from '@/features/sessions/transcript/SessionPlaceholder'
 import { PendingPermissionPanel } from '@/features/sessions/panels/PendingPermissionPanel'
@@ -35,8 +44,11 @@ import { PendingQuestionPanel } from '@/features/sessions/panels/PendingQuestion
 import { SessionErrorBanner } from '@/features/sessions/panels/SessionErrorBanner'
 import { WorkingIndicator } from '@/features/sessions/WorkingIndicator'
 import { Composer } from '@/features/sessions/composer/Composer'
-import { useRemoteSessionRuntime } from './useRemoteSessionRuntime'
-import { remoteMachineLabel, remoteOriginLabel, remoteProjectLabel, remoteStatus } from './remoteSessionCopy'
+import { refusalNotice, useRemoteSessionRuntime } from './useRemoteSessionRuntime'
+import {
+  REMOTE_END_COPY, remoteMachineLabel, remoteOriginLabel, remoteProjectLabel, remoteStatus,
+  type RemoteEndAction,
+} from './remoteSessionCopy'
 
 export function RemoteSessionPage({ remoteId }: { remoteId: string }) {
   const remote = useRemoteSessionRuntime(remoteId)
@@ -47,6 +59,44 @@ export function RemoteSessionPage({ remoteId }: { remoteId: string }) {
   const history = useMemo(() => deriveHistory(rt.state.turns), [rt.state.turns])
   const runningSubAgents = selectRunningSubAgentCount(rt.state.turns, rt.state.subAgents)
   const url = isSafeHttpUrl(record?.url) ? record.url : null
+  const navigate = useNavigate()
+  const archive = useArchiveRemoteSession()
+  const del = useDeleteRemoteSession()
+  const [confirming, setConfirming] = useState<RemoteEndAction | null>(null)
+  const [endError, setEndError] = useState<string | null>(null)
+
+  async function end(action: RemoteEndAction) {
+    setEndError(null)
+    try {
+      await (action === 'archive' ? archive : del).mutateAsync(remoteId)
+    } catch (err) {
+      setConfirming(null)
+      setEndError(refusalNotice(err))
+      return
+    }
+    setConfirming(null)
+    navigate(SESSIONS_PATH)
+  }
+
+  const endActions = (
+    <div className="flex items-center gap-1">
+      {(['archive', 'delete'] as const).map((action) => {
+        const Icon = action === 'archive' ? Archive : Trash2
+        return (
+          <IconButton
+            key={action}
+            aria-label={REMOTE_END_COPY[action].button}
+            title={REMOTE_END_COPY[action].button}
+            onClick={() => setConfirming(action)}
+            disabled={archive.isPending || del.isPending}
+            className={action === 'delete' ? 'text-danger hover:text-danger' : undefined}
+          >
+            <Icon size={18} aria-hidden="true" />
+          </IconButton>
+        )
+      })}
+    </div>
+  )
   const meta = record
     ? [remoteStatus(record).label, remoteOriginLabel(record.origin), record.account,
         remoteProjectLabel(record) ?? record.cwd]
@@ -66,7 +116,12 @@ export function RemoteSessionPage({ remoteId }: { remoteId: string }) {
 
   return (
     <div className="flex flex-col h-full min-h-0" data-page-variant="workspace" data-testid="remote-session-page">
-      <PageHeader title={title} back={{ to: SESSIONS_PATH, label: 'Back to sessions' }} meta={meta} />
+      <PageHeader
+        title={title}
+        back={{ to: SESSIONS_PATH, label: 'Back to sessions' }}
+        meta={meta}
+        actions={endActions}
+      />
 
       <Banner
         tone="info"
@@ -79,6 +134,11 @@ export function RemoteSessionPage({ remoteId }: { remoteId: string }) {
       {remote.gone && (
         <Banner tone="warning" role="alert" className="mx-3 mb-2 flex-shrink-0" title="This session is gone">
           claude.ai no longer has this session, so it can't take prompts or answers any more.
+        </Banner>
+      )}
+      {endError && (
+        <Banner tone="danger" className="mx-3 mb-2 flex-shrink-0" onDismiss={() => setEndError(null)}>
+          {endError}
         </Banner>
       )}
       {remote.notice && (
@@ -141,6 +201,18 @@ export function RemoteSessionPage({ remoteId }: { remoteId: string }) {
           sessionId={remoteWsId(remoteId)}
           returnedDraft={remote.returnedDraft}
           allowAttachments={false}
+        />
+      )}
+
+      {confirming && (
+        <ConfirmDialog
+          open
+          onClose={() => setConfirming(null)}
+          onConfirm={() => end(confirming)}
+          title={REMOTE_END_COPY[confirming].title}
+          description={REMOTE_END_COPY[confirming].description}
+          confirmLabel={REMOTE_END_COPY[confirming].confirmLabel}
+          tone={REMOTE_END_COPY[confirming].tone}
         />
       )}
     </div>

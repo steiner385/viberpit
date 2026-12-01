@@ -525,6 +525,12 @@ try:
         # dark, per constitution I.
         remote_sessions_enabled: bool = Field(default=False,
                                               alias="VIBERPIT_REMOTE_SESSIONS_ENABLED")
+        # Archive / delete sync with the Claude apps (plan 2026-12-01), under the switch
+        # above: off = a ViberPit session archived or deleted in the Claude app is left
+        # running here, and ViberPit never archives (reconcile) or deletes (permanent
+        # delete) its own sessions on claude.ai.
+        remote_archive_sync_enabled: bool = Field(
+            default=True, alias="VIBERPIT_REMOTE_ARCHIVE_SYNC_ENABLED")
         # Parent of every sandboxed session's private temp root (#3367, plan §2.2):
         # ``<parent>/<sha256(session_id)[:12]>/{t,s}``. Outside home, so the proxy
         # sockets in ``s/`` survive the home read-deny; on disk, not the /tmp tmpfs; and
@@ -939,6 +945,9 @@ except ImportError:  # pragma: no cover — fallback if pydantic-settings unavai
         )
         remote_sessions_enabled: bool = dataclasses.field(  # default OFF (shipped dark)
             default_factory=lambda: os.environ.get("VIBERPIT_REMOTE_SESSIONS_ENABLED", "false").lower() in ("1", "true", "yes", "on")
+        )
+        remote_archive_sync_enabled: bool = dataclasses.field(  # plan 2026-12-01
+            default_factory=lambda: os.environ.get("VIBERPIT_REMOTE_ARCHIVE_SYNC_ENABLED", "true").lower() in ("1", "true", "yes", "on")
         )
         sandbox_tmp_parent: str = dataclasses.field(
             default_factory=lambda: os.environ.get("VIBERPIT_SANDBOX_TMP_PARENT") or "/var/tmp/vpsbx"

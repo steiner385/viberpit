@@ -119,7 +119,8 @@ ASK = {"questions": [
 
 class FakeApi:
     """The verified sessions API: list + events with ``after_id`` paging (by uuid),
-    POST events. ``status_for`` forces an HTTP status per (method, path)."""
+    POST events, get one session (404 once gone), archive and delete (``cse_`` id).
+    ``status_for`` forces an HTTP status per (method, path)."""
 
     def __init__(self) -> None:
         self.sessions: list[dict] = [_session(SID), _session(OTHER), _session(OWNED)]
@@ -132,6 +133,9 @@ class FakeApi:
         #: Sessions per list page (None: one page). The real API pages 200 at a time,
         #: newest-created first.
         self.list_page_size: int | None = None
+        #: Ids POSTed to ``/archive`` and ``cse_`` ids DELETEd (the archive-sync calls).
+        self.archived: list[str] = []
+        self.deleted: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -152,6 +156,26 @@ class FakeApi:
                 "last_id": page[-1]["id"] if page else None,
                 "has_more": start + self.list_page_size < len(self.sessions)})
         parts = path.split("/")
+        by_id = {s["id"]: s for s in self.sessions}
+        if len(parts) == 4 and parts[1:3] == ["v1", "sessions"] and request.method == "GET":
+            found = by_id.get(parts[3])
+            return httpx.Response(200 if found else 404, json=found or {"type": "error"})
+        if len(parts) == 5 and parts[1:3] == ["v1", "sessions"] and parts[4] == "archive" \
+                and request.method == "POST":
+            found = by_id.get(parts[3])
+            if found is None:
+                return httpx.Response(404, json={"type": "error"})
+            self.archived.append(parts[3])
+            found["session_status"] = "archived"
+            return httpx.Response(200, json=found)
+        if len(parts) == 5 and parts[1:4] == ["v1", "code", "sessions"] \
+                and request.method == "DELETE":
+            sid = "session_" + parts[4].removeprefix("cse_")
+            self.deleted.append(parts[4])
+            if not parts[4].startswith("cse_") or sid not in by_id:
+                return httpx.Response(404, json={"type": "error"})
+            self.sessions = [s for s in self.sessions if s["id"] != sid]
+            return httpx.Response(200, json={})
         if len(parts) == 5 and parts[1:3] == ["v1", "sessions"] and parts[4] == "events":
             sid = parts[3]
             if sid not in self.events and sid not in {s["id"] for s in self.sessions}:
@@ -276,6 +300,53 @@ async def test_client_refuses_a_session_id_that_could_leave_the_sessions_path() 
             await client.post_events(CREDS, bad, [{}])
         with pytest.raises(UpstreamError):
             await client.fetch_events(CREDS, bad)
+    assert api.requests == []
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_client_get_archive_and_delete_use_the_verified_endpoints() -> None:
+    api = FakeApi()
+    client = SessionsApiClient(transport=httpx.MockTransport(api.handler))
+    assert (await client.get_session(CREDS, SID))["id"] == SID
+    await client.archive_session(CREDS, SID)
+    assert api.archived == [SID]
+    archive = api.requests[-1]
+    assert (archive.method, archive.url.path) == ("POST", f"/v1/sessions/{SID}/archive")
+    assert json.loads(archive.content) == {}
+    await client.delete_session(CREDS, OWNED)
+    delete = api.requests[-1]
+    assert (delete.method, delete.url.path) == ("DELETE", "/v1/code/sessions/cse_03ViberPit")
+    assert delete.headers["authorization"] == "Bearer sk-secret-token"
+    with pytest.raises(UpstreamError) as info:
+        await client.get_session(CREDS, OWNED)              # deleted: 404
+    assert info.value.kind == KIND_NOT_FOUND
+    with pytest.raises(UpstreamError) as info:
+        await client.delete_session(CREDS, OWNED)
+    assert info.value.kind == KIND_NOT_FOUND
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_client_archive_treats_409_as_already_archived() -> None:
+    api = FakeApi()
+    api.status_for[("POST", f"/v1/sessions/{SID}/archive")] = 409
+    client = SessionsApiClient(transport=httpx.MockTransport(api.handler))
+    await client.archive_session(CREDS, SID)                 # no raise
+    api.status_for[("POST", f"/v1/sessions/{SID}/archive")] = 500
+    with pytest.raises(UpstreamError):
+        await client.archive_session(CREDS, SID)
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_client_archive_sync_calls_refuse_ids_that_could_leave_the_path() -> None:
+    api = FakeApi()
+    client = SessionsApiClient(transport=httpx.MockTransport(api.handler))
+    for bad in ("../v1/organizations", "session_x/../../y", "", "cse_abc"):
+        for call in (client.get_session, client.archive_session, client.delete_session):
+            with pytest.raises(UpstreamError):
+                await call(CREDS, bad)
     assert api.requests == []
     await client.aclose()
 
@@ -422,6 +493,17 @@ def test_translation_never_raises_on_garbage() -> None:
 
 
 # ================================================================= service
+
+@pytest.mark.asyncio
+async def test_start_polls_without_anyone_listing() -> None:
+    """The daemon starts the poller at boot: archive sync must not wait for a viewer."""
+    api = FakeApi()
+    svc = _service(api)
+    svc.start()
+    await _until(lambda: any(r.url.path == "/v1/sessions" for r in api.requests))
+    assert svc._accounts["acct"].status == "ok"
+    await svc.aclose()
+
 
 @pytest.mark.asyncio
 async def test_kill_switch_off_lists_nothing_and_calls_nothing() -> None:
@@ -620,6 +702,94 @@ async def test_send_failures_degrade_to_unavailable_or_not_found() -> None:
     with pytest.raises(rs.RemoteSessionsError) as info:
         await svc.send_prompt(SID, "x")
     assert info.value.code == rs.NOT_FOUND
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_archive_remote_archives_upstream_and_leaves_the_list_at_once() -> None:
+    api = FakeApi()
+    svc = _service(api)
+    await svc.list_sessions()
+    await _until(lambda: SID in svc._watchers)
+    watcher = svc._watchers[SID]
+    assert await svc.archive_remote(SID) == {"ok": True, "account": "acct"}
+    assert api.archived == [SID]
+    assert SID not in {s["id"] for s in (await svc.list_sessions())["sessions"]}
+    assert SID not in svc._watchers and watcher.retired
+    # The next read sees it archived upstream: still not listed.
+    await svc.refresh()
+    assert SID not in {s["id"] for s in (await svc.list_sessions())["sessions"]}
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_delete_remote_deletes_the_cse_id_and_leaves_the_list_at_once() -> None:
+    api = FakeApi()
+    svc = _service(api)
+    await svc.list_sessions()
+    assert await svc.delete_remote(OTHER) == {"ok": True, "account": "acct"}
+    assert api.deleted == ["cse_" + OTHER.removeprefix("session_")]
+    assert OTHER not in {s["id"] for s in (await svc.list_sessions())["sessions"]}
+    assert OTHER not in svc._watchers
+    await svc.refresh()
+    assert OTHER not in {s["id"] for s in (await svc.list_sessions())["sessions"]}
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_archive_and_delete_refuse_owned_unknown_bad_ids_and_a_disabled_switch() -> None:
+    api = FakeApi()
+    svc = _service(api)
+    await svc.list_sessions()
+    for call in (svc.archive_remote, svc.delete_remote):
+        for sid in (OWNED, "session_99Nope", "../../x"):
+            with pytest.raises(rs.RemoteSessionsError) as info:
+                await call(sid)
+            assert info.value.code == rs.NOT_FOUND
+    assert api.archived == [] and api.deleted == []
+    svc._test_flag["on"] = False  # type: ignore[attr-defined]
+    for call in (svc.archive_remote, svc.delete_remote):
+        with pytest.raises(rs.RemoteSessionsError) as info:
+            await call(SID)
+        assert info.value.code == rs.DISABLED
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_archive_and_delete_failures_map_like_a_send() -> None:
+    api = FakeApi()
+    svc = _service(api)
+    await svc.list_sessions()
+    api.status_for[("POST", f"/v1/sessions/{SID}/archive")] = 503
+    with pytest.raises(rs.RemoteSessionsError) as info:
+        await svc.archive_remote(SID)
+    assert info.value.code == rs.UNAVAILABLE and "sk-secret" not in str(info.value)
+    assert SID in {s["id"] for s in (await svc.list_sessions())["sessions"]}   # kept
+    cse = "/v1/code/sessions/cse_" + OTHER.removeprefix("session_")
+    api.status_for[("DELETE", cse)] = 401
+    with pytest.raises(rs.RemoteSessionsError) as info:
+        await svc.delete_remote(OTHER)
+    assert info.value.code == rs.UNAVAILABLE
+    # Already gone upstream: a delete succeeds, an archive says NOT_FOUND; both drop it.
+    api.status_for[("DELETE", cse)] = 404
+    assert await svc.delete_remote(OTHER) == {"ok": True, "account": "acct"}
+    api.status_for[("POST", f"/v1/sessions/{SID}/archive")] = 404
+    with pytest.raises(rs.RemoteSessionsError) as info:
+        await svc.archive_remote(SID)
+    assert info.value.code == rs.NOT_FOUND
+    assert not {SID, OTHER} & {s["id"] for s in svc._summaries()}
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_archive_without_a_login_is_unavailable() -> None:
+    api = FakeApi()
+    svc = _service(api)
+    await svc.list_sessions()
+    svc._credentials_fn = lambda account: None
+    with pytest.raises(rs.RemoteSessionsError) as info:
+        await svc.archive_remote(SID)
+    assert info.value.code == rs.UNAVAILABLE and api.archived == []
     await svc.aclose()
 
 
@@ -990,6 +1160,279 @@ async def test_a_rate_limit_on_events_holds_the_accounts_background_reads() -> N
     await svc.aclose()
 
 
+# ================================================================= archive / delete sync
+
+OWNED_URL = f"https://claude.ai/code/{OWNED}"
+
+
+def _sync_service(api: FakeApi, *, live: list | None = None, retired: list | None = None,
+                  sync: bool = True, **kw: Any) -> tuple[rs.RemoteSessionsService, list]:
+    """A service whose every refresh is a complete deep walk (the clock jumps past
+    ``DEEP_LIST_S``); ``calls`` records ``archive_owned(vp_id, how, key)``."""
+    calls: list[tuple[str, str, str]] = []
+    clock = {"t": 1000.0}
+    flag = {"sync": sync}
+
+    async def archive_owned(vp_id: str, how: str, key: str) -> None:
+        calls.append((vp_id, how, key))
+
+    async def retired_urls() -> list:
+        return list(retired or [])
+
+    svc = _service(api, clock=lambda: clock["t"],
+                   owned_live=lambda: list(live if live is not None
+                                           else [("vp-1", "acct", OWNED_URL)]),
+                   archive_owned=archive_owned, retired_urls=retired_urls,
+                   archive_sync_enabled=lambda: flag["sync"], **kw)
+    svc._test_clock = clock  # type: ignore[attr-defined]
+    svc._test_sync = flag  # type: ignore[attr-defined]
+    return svc, calls
+
+
+async def _tick(svc: rs.RemoteSessionsService, *, deep: bool = True) -> None:
+    clock = svc._test_clock  # type: ignore[attr-defined]
+    clock["t"] += rs.DEEP_LIST_S if deep else 1.0
+    state = svc._accounts.get("acct")
+    if state is not None:
+        state.next_at = 0.0
+    await svc.refresh()
+
+
+def _owned_raw(api: FakeApi) -> dict:
+    return next(s for s in api.sessions if s["id"] == OWNED)
+
+
+def _gets(api: FakeApi, sid: str) -> list[httpx.Request]:
+    return [r for r in api.requests if r.method == "GET" and r.url.path == f"/v1/sessions/{sid}"]
+
+
+@pytest.mark.asyncio
+async def test_sync_archives_here_what_the_claude_app_archived_after_two_refreshes(caplog) -> None:
+    api = FakeApi()
+    svc, calls = _sync_service(api)
+    await _tick(svc)
+    assert calls == []
+    _owned_raw(api).update(session_status="archived", connection_status="connected")
+    with caplog.at_level(logging.INFO, logger="server.remote_sessions.service"):
+        await _tick(svc)
+        assert calls == []                    # one sighting is not enough
+        await _tick(svc)
+        assert calls == [("vp-1", "archived", OWNED)]
+        await _tick(svc)
+        await _tick(svc)
+    assert calls == [("vp-1", "archived", OWNED)]     # once per key
+    assert any("vp-1 was archived in the Claude app" in r.getMessage()
+               and r.levelno == logging.INFO for r in caplog.records)
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_ignores_a_self_archive_at_cli_exit_and_a_single_sighting() -> None:
+    api = FakeApi()
+    svc, calls = _sync_service(api)
+    # A CLI that exits cleanly archives its own bridge session: disconnected.
+    _owned_raw(api).update(session_status="archived", connection_status="disconnected")
+    for _ in range(4):
+        await _tick(svc)
+    assert calls == []
+    # archived+connected once, then the CLI exits (disconnected): never two in a row.
+    _owned_raw(api).update(connection_status="connected")
+    await _tick(svc)
+    _owned_raw(api).update(connection_status="disconnected")
+    await _tick(svc)
+    await _tick(svc)
+    assert calls == []
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_archives_here_what_the_claude_app_deleted() -> None:
+    api = FakeApi()
+    svc, calls = _sync_service(api)
+    await _tick(svc)                                   # seen in a listing
+    assert _gets(api, OWNED) == []
+    api.sessions = [s for s in api.sessions if s["id"] != OWNED]
+    await _tick(svc)
+    assert calls == [] and len(_gets(api, OWNED)) == 1     # confirmed 404, not yet acted
+    await _tick(svc)
+    assert calls == [("vp-1", "deleted", OWNED)]
+    n = len(_gets(api, OWNED))
+    await _tick(svc)
+    assert calls == [("vp-1", "deleted", OWNED)]
+    assert len(_gets(api, OWNED)) == n                 # an acted-on key is not re-checked
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_never_acts_on_a_session_it_never_saw_or_cannot_confirm_gone() -> None:
+    api = FakeApi()
+    api.sessions = [s for s in api.sessions if s["id"] != OWNED]
+    svc, calls = _sync_service(api)
+    for _ in range(3):
+        await _tick(svc)
+    assert calls == [] and _gets(api, OWNED) == []       # never listed: not "missing"
+    api.sessions.append(_session(OWNED))
+    await _tick(svc)
+    api.sessions = [s for s in api.sessions if s["id"] != OWNED]
+    api.status_for[("GET", f"/v1/sessions/{OWNED}")] = 500
+    for _ in range(3):
+        await _tick(svc)
+    assert calls == [] and len(_gets(api, OWNED)) == 3    # checked each round, no action
+    api.status_for[("GET", f"/v1/sessions/{OWNED}")] = 200   # the list just lagged
+    for _ in range(3):
+        await _tick(svc)
+    assert calls == []
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_only_watches_live_owned_sessions_of_the_listed_account() -> None:
+    api = FakeApi()
+    _owned_raw(api).update(session_status="archived", connection_status="connected")
+    for live in ([], [("vp-1", "other-acct", OWNED_URL)], [("vp-1", "acct", None)]):
+        svc, calls = _sync_service(api, live=live)
+        for _ in range(3):
+            await _tick(svc)
+        assert calls == []
+        await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_off_acts_on_nothing_and_calls_nothing_extra() -> None:
+    api = FakeApi()
+    svc, calls = _sync_service(api, sync=False, retired=[f"https://claude.ai/code/{SID}"])
+    _owned_raw(api).update(session_status="archived", connection_status="connected")
+    for _ in range(3):
+        await _tick(svc)
+    api.sessions = [s for s in api.sessions if s["id"] != OWNED]
+    for _ in range(3):
+        await _tick(svc)
+    await svc.retire_deleted("acct", f"https://claude.ai/code/{OTHER}")
+    assert calls == [] and api.archived == [] and api.deleted == []
+    assert _gets(api, OWNED) == []
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_an_archive_callback_failure_is_logged_and_contained(caplog) -> None:
+    api = FakeApi()
+    _owned_raw(api).update(session_status="archived", connection_status="connected")
+
+    tried: list[str] = []
+
+    async def boom(vp_id: str, how: str, key: str) -> None:
+        tried.append(vp_id)
+        raise RuntimeError("db down")
+
+    svc, _ = _sync_service(api)
+    svc._archive_owned_fn = boom
+    with caplog.at_level(logging.INFO, logger="server.remote_sessions.service"):
+        for _ in range(4):
+            await _tick(svc)
+    assert tried == ["vp-1"] and svc._accounts["acct"].status == "ok"
+    assert any("archiving vp-1 here failed (RuntimeError)" in r.getMessage()
+               for r in caplog.records)
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_archives_a_retired_rows_session_on_a_complete_walk_once() -> None:
+    api = FakeApi()
+    # OWNED's url is also on a live ViberPit record (owned_urls): never touched.
+    retired = [f"https://claude.ai/code/{SID}", None, f"https://claude.ai/code/{OTHER}",
+               OWNED_URL]
+    next(s for s in api.sessions if s["id"] == OTHER)["session_status"] = "archived"
+    svc, _ = _sync_service(api, retired=retired)
+    await _tick(svc)
+    assert api.archived == [SID]                     # OTHER was already archived
+    assert SID not in {s["id"] for s in (await svc.list_sessions())["sessions"]}
+    # Un-archived in the Claude app afterwards: that sticks.
+    next(s for s in api.sessions if s["id"] == SID)["session_status"] = "idle"
+    await _tick(svc)
+    await _tick(svc)
+    assert api.archived == [SID]
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_waits_for_a_complete_deep_walk(monkeypatch) -> None:
+    api = FakeApi()
+    retired = [f"https://claude.ai/code/{SID}"]
+    svc, _ = _sync_service(api, retired=retired)
+    # A deep walk cut short by the page budget is not the whole list.
+    api.list_page_size = 1
+    monkeypatch.setattr("server.remote_sessions.client.MAX_LIST_PAGES", 1)
+    await _tick(svc)
+    assert api.archived == []
+    # Shallow polls in between deep walks never reconcile either.
+    monkeypatch.undo()
+    api.list_page_size = None
+    svc._accounts["acct"].deep_at = svc._test_clock["t"] + 10_000  # type: ignore[attr-defined]
+    await _tick(svc, deep=False)
+    assert api.archived == []
+    svc._accounts["acct"].deep_at = 0.0
+    await _tick(svc, deep=False)
+    assert api.archived == [SID]
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_retries_a_failed_archive_on_the_next_walk() -> None:
+    api = FakeApi()
+    api.status_for[("POST", f"/v1/sessions/{SID}/archive")] = 500
+    svc, _ = _sync_service(api, retired=[f"https://claude.ai/code/{SID}"])
+    await _tick(svc)
+    assert api.archived == []
+    del api.status_for[("POST", f"/v1/sessions/{SID}/archive")]
+    await _tick(svc)
+    assert api.archived == [SID]
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_retire_deleted_deletes_the_cse_id_and_never_raises(caplog) -> None:
+    api = FakeApi()
+    svc, _ = _sync_service(api)
+    await svc.retire_deleted("acct", OWNED_URL)
+    assert api.deleted == ["cse_03ViberPit"]
+    assert OWNED not in {s["id"] for s in api.sessions}
+    with caplog.at_level(logging.INFO, logger="server.remote_sessions.service"):
+        await svc.retire_deleted("acct", OWNED_URL)          # already gone: 404 is fine
+    assert api.deleted == ["cse_03ViberPit"] * 2
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    api.status_for[("DELETE", "/v1/code/sessions/cse_01AbcDEF")] = 500
+    await svc.retire_deleted("acct", f"https://claude.ai/code/{SID}")
+    n = len(api.requests)
+    for account, url in ((None, OWNED_URL), ("acct", None), ("acct", "https://x/../y"),
+                         ("acct", "")):
+        await svc.retire_deleted(account, url)  # type: ignore[arg-type]
+    assert len(api.requests) == n
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_retire_deleted_is_inert_when_off_without_login_or_on_a_bug() -> None:
+    api = FakeApi()
+    off = _service(api, enabled=False, archive_sync_enabled=lambda: True)
+    await off.retire_deleted("acct", OWNED_URL)
+    nologin = _service(api, creds=None, archive_sync_enabled=lambda: True)
+    await nologin.retire_deleted("acct", OWNED_URL)
+
+    def broken() -> bool:
+        raise RuntimeError("settings")
+    bug = _service(api, archive_sync_enabled=broken)
+    await bug.retire_deleted("acct", OWNED_URL)
+    raising = _service(api, archive_sync_enabled=lambda: True)
+
+    def creds_boom(account: str) -> Credentials:
+        raise RuntimeError("keyring")
+    raising._credentials_fn = creds_boom
+    await raising.retire_deleted("acct", OWNED_URL)
+    assert api.requests == []
+    for svc in (off, nologin, bug, raising):
+        await svc.aclose()
+
+
 def test_codes_and_statuses_agree() -> None:
     assert set(rs.HTTP_STATUS) == set(rs.CODES)
     with pytest.raises(ValueError):
@@ -1083,12 +1526,19 @@ async def test_daemon_rpc_round_trip_streams_over_the_event_bus() -> None:
                          timeout=5.0)
             assert all("_remote" not in w for w in got)
             assert await ro.remote_session_prompt(SID, "hi") == {"ok": True, "account": "acct"}
+            assert await ro.remote_session_archive(OTHER) == {"ok": True, "account": "acct"}
+            assert api.archived == [OTHER]
+            with pytest.raises(rs.RemoteSessionsError) as info:
+                await ro.remote_session_delete(OWNED)
+            assert info.value.code == rs.NOT_FOUND
             with pytest.raises(rs.RemoteSessionsError) as info:
                 await ro.remote_session_answer(SID, "nope", decision="allow")
             assert info.value.code == rs.ASK_NOT_PENDING
             with pytest.raises(rs.RemoteSessionsError) as info:
                 await ro.remote_session_open("session_99Nope")
             assert info.value.code == rs.NOT_FOUND
+            assert await ro.remote_session_delete(SID) == {"ok": True, "account": "acct"}
+            assert (await ro.remote_sessions_list())["sessions"] == []
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         finally:
@@ -1156,6 +1606,32 @@ def test_http_routes_list_prompt_answer_and_audit() -> None:
         assert r.status_code == 422
 
 
+def test_http_archive_and_delete_audit_and_drop_the_session_from_the_list() -> None:
+    api = FakeApi()
+    with patch.dict(os.environ, _ENV), TestClient(_app(api)) as c, \
+            patch("server.api.remote_sessions.record_audit") as audit, _person():
+        assert {s["id"] for s in c.get("/api/remote-sessions", headers=_H).json()[
+            "sessions"]} == {SID, OTHER}
+        r = c.post(f"/api/remote-sessions/{SID}/archive", headers=_H)
+        assert r.status_code == 200 and r.json() == {"ok": True, "account": "acct"}
+        assert audit.call_args.kwargs["type"] == "remote_session.archive"
+        assert audit.call_args.kwargs["detail"] == {"session_id": SID, "account": "acct",
+                                                    "outcome": "archived"}
+        r = c.delete(f"/api/remote-sessions/{OTHER}", headers=_H)
+        assert r.status_code == 200 and r.json() == {"ok": True, "account": "acct"}
+        assert audit.call_args.kwargs["type"] == "remote_session.delete"
+        assert audit.call_args.kwargs["detail"] == {"session_id": OTHER, "account": "acct",
+                                                    "outcome": "deleted"}
+        assert c.get("/api/remote-sessions", headers=_H).json()["sessions"] == []
+        # A ViberPit-run session is archived through ViberPit, never here.
+        r = c.delete(f"/api/remote-sessions/{OWNED}", headers=_H)
+        assert r.status_code == 404 and r.json()["detail"]["code"] == rs.NOT_FOUND
+        assert audit.call_args.kwargs["type"] == "remote_session.delete"
+        assert audit.call_args.kwargs["detail"] == {"session_id": OWNED,
+                                                    "outcome": rs.NOT_FOUND}
+    assert api.archived == [SID] and api.deleted == ["cse_" + OTHER.removeprefix("session_")]
+
+
 def test_http_list_names_machines_by_host_then_operator_label() -> None:
     """``machineName``: the ViberPit host whose config carries the id, else the operator's
     Settings label (round-tripped through ``PUT /api/settings``), else null."""
@@ -1202,7 +1678,11 @@ def test_http_send_routes_are_person_only() -> None:
         r = c.post(f"/api/remote-sessions/{SID}/answer",
                    json={"askId": "r1", "decision": "allow"}, headers=_H)
         assert r.status_code == 403
-    assert api.posted == []
+        r = c.post(f"/api/remote-sessions/{SID}/archive", headers=_H)
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "SESSION_CONTROL_HUMAN_ONLY"
+        r = c.delete(f"/api/remote-sessions/{SID}", headers=_H)
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "SESSION_CONTROL_HUMAN_ONLY"
+    assert api.posted == [] and api.archived == [] and api.deleted == []
 
 
 def test_http_requires_identity_and_maps_disabled() -> None:
@@ -1214,6 +1694,10 @@ def test_http_requires_identity_and_maps_disabled() -> None:
         r = c.get("/api/remote-sessions", headers=_H)
         assert r.status_code == 200 and r.json()["enabled"] is False
         r = c.post(f"/api/remote-sessions/{SID}/prompt", json={"text": "go"}, headers=_H)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == rs.DISABLED
+        r = c.post(f"/api/remote-sessions/{SID}/archive", headers=_H)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == rs.DISABLED
+        r = c.delete(f"/api/remote-sessions/{SID}", headers=_H)
         assert r.status_code == 409 and r.json()["detail"]["code"] == rs.DISABLED
         with c.websocket_connect("/ws", headers=_H) as ws:
             ws.send_text(json.dumps({"type": "attach", "sessionId": f"remote:{SID}"}))

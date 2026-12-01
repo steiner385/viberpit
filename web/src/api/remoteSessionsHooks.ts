@@ -1,6 +1,7 @@
 // Remote sessions: Claude Code Remote Control sessions ViberPit does not run (an
 // interactive `claude` with /remote-control, another SDK host, another machine),
-// listed by `GET /api/remote-sessions` and driven through its prompt/answer endpoints.
+// listed by `GET /api/remote-sessions` and driven through its prompt/answer endpoints
+// (and archived / deleted through its archive / delete endpoints).
 // Its own module, like `remoteControlHooks`, so it ships only in the lazy remote chunks
 // (the list section and the remote page) rather than the entry bundle, and so the
 // suites that hand-mock `@/api/hooks` never have to learn it.
@@ -79,6 +80,32 @@ export function useNameRemoteMachine() {
       qc.invalidateQueries({ queryKey: REMOTE_SESSIONS_KEY })
       qc.invalidateQueries({ queryKey: QK.settings })
     },
+  })
+}
+
+/** What archiving or deleting a remote session answers: the account it was on. */
+export interface RemoteEndResult {
+  ok: true
+  account: string
+}
+
+/** `POST /api/remote-sessions/{id}/archive`: archive it on claude.ai, so in the Claude apps
+ *  too. Person-only. The list re-reads (the server already dropped the row). */
+export function useArchiveRemoteSession() {
+  const qc = useQueryClient()
+  return useMutation<RemoteEndResult, ApiRequestError, string>({
+    mutationFn: (id) => api.post<RemoteEndResult>(`/remote-sessions/${encodeURIComponent(id)}/archive`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: REMOTE_SESSIONS_KEY }),
+  })
+}
+
+/** `DELETE /api/remote-sessions/{id}`: delete it on claude.ai — in the Claude apps too — for
+ *  good. Person-only. The list re-reads (the server already dropped the row). */
+export function useDeleteRemoteSession() {
+  const qc = useQueryClient()
+  return useMutation<RemoteEndResult, ApiRequestError, string>({
+    mutationFn: (id) => api.del<RemoteEndResult>(`/remote-sessions/${encodeURIComponent(id)}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: REMOTE_SESSIONS_KEY }),
   })
 }
 

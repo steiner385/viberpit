@@ -14,6 +14,11 @@ Verified against the live API with claude 2.1.331/2.1.332 (plan
   ``user`` event reaches the CLI as a prompt; a ``control_response`` answers its
   ``can_use_tool`` ``control_request`` (the CLI then cancels its own pending ask).
 
+Archive / delete sync (plan 2026-12-01-remote-archive-sync, "Verified facts", CLI
+2.1.333): ``GET /v1/sessions/{id}`` (404 once deleted), ``POST
+/v1/sessions/{id}/archive`` with ``{}`` (200 even when already archived), and ``DELETE
+/v1/code/sessions/cse_{id without "session_"}`` with ``{}``.
+
 Every request carries the account's FULL-scope claude.ai access token and its org UUID.
 The token is a secret: it lives only in :class:`Credentials` (excluded from ``repr``) and
 in the outgoing header, and is never logged or put in an exception message.
@@ -231,3 +236,32 @@ class SessionsApiClient:
             raise UpstreamError(KIND_NOT_FOUND)
         await self._request("POST", f"/v1/sessions/{session_id}/events", creds,
                             json={"events": events})
+
+    async def get_session(self, creds: Credentials, session_id: str) -> dict:
+        """The session object. ``not_found`` once it was deleted (any client)."""
+        if not valid_session_id(session_id):
+            raise UpstreamError(KIND_NOT_FOUND)
+        body = await self._request("GET", f"/v1/sessions/{session_id}", creds)
+        if not isinstance(body, dict):
+            raise UpstreamError(KIND_BAD_SHAPE)
+        return body
+
+    async def archive_session(self, creds: Credentials, session_id: str) -> None:
+        """Archive the session (what the Claude apps' Archive does). Already archived is
+        success: the API answers 200, and 409 the way the CLI treats it."""
+        if not valid_session_id(session_id):
+            raise UpstreamError(KIND_NOT_FOUND)
+        try:
+            await self._request("POST", f"/v1/sessions/{session_id}/archive", creds, json={})
+        except UpstreamError as exc:
+            if exc.status != 409:
+                raise
+
+    async def delete_session(self, creds: Credentials, session_id: str) -> None:
+        """Delete the session (the Claude apps' Delete): ``DELETE /v1/code/sessions/cse_…``
+        — the code-sessions id is the ``session_…`` id with the prefix swapped, as the
+        CLI maps it. ``not_found`` when it is already gone."""
+        if not valid_session_id(session_id):
+            raise UpstreamError(KIND_NOT_FOUND)
+        code_id = "cse_" + session_id.removeprefix("session_")
+        await self._request("DELETE", f"/v1/code/sessions/{code_id}", creds, json={})
