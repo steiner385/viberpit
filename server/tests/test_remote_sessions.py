@@ -129,6 +129,9 @@ class FakeApi:
         self.requests: list[httpx.Request] = []
         self.status_for: dict[tuple[str, str], int] = {}
         self.page_size = 2
+        #: Sessions per list page (None: one page). The real API pages 200 at a time,
+        #: newest-created first.
+        self.list_page_size: int | None = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -137,8 +140,17 @@ class FakeApi:
         if forced is not None:
             return httpx.Response(forced, json={"type": "error"})
         if path == "/v1/sessions" and request.method == "GET":
-            return httpx.Response(200, json={"data": self.sessions, "first_id": None,
-                                             "last_id": None, "has_more": False})
+            if self.list_page_size is None:
+                return httpx.Response(200, json={"data": self.sessions, "first_id": None,
+                                                 "last_id": None, "has_more": False})
+            after = request.url.params.get("after_id")
+            ids = [s["id"] for s in self.sessions]
+            start = ids.index(after) + 1 if after in ids else 0
+            page = self.sessions[start:start + self.list_page_size]
+            return httpx.Response(200, json={
+                "data": page, "first_id": page[0]["id"] if page else None,
+                "last_id": page[-1]["id"] if page else None,
+                "has_more": start + self.list_page_size < len(self.sessions)})
         parts = path.split("/")
         if len(parts) == 5 and parts[1:3] == ["v1", "sessions"] and parts[4] == "events":
             sid = parts[3]
@@ -194,7 +206,7 @@ def _types(wires: list[dict]) -> list[str]:
 async def test_client_sends_the_verified_headers_and_never_leaks_the_token() -> None:
     api = FakeApi()
     client = SessionsApiClient(transport=httpx.MockTransport(api.handler))
-    out = await client.list_sessions(CREDS)
+    out = (await client.list_session_pages(CREDS)).data
     assert [s["id"] for s in out] == [SID, OTHER, OWNED]
     h = api.requests[0].headers
     assert h["authorization"] == "Bearer sk-secret-token"
@@ -229,7 +241,7 @@ async def test_client_maps_statuses_to_kinds(status: int, kind: str) -> None:
     api.status_for[("GET", "/v1/sessions")] = status
     client = SessionsApiClient(transport=httpx.MockTransport(api.handler))
     with pytest.raises(UpstreamError) as info:
-        await client.list_sessions(CREDS)
+        await client.list_session_pages(CREDS)
     assert info.value.kind == kind and info.value.status == status
     assert "sk-secret-token" not in str(info.value)
     await client.aclose()
@@ -241,7 +253,7 @@ async def test_client_bad_shape_and_transport_failures() -> None:
         client = SessionsApiClient(transport=httpx.MockTransport(handler))
         try:
             with pytest.raises(UpstreamError) as info:
-                await client.list_sessions(CREDS)
+                await client.list_session_pages(CREDS)
             return info.value
         finally:
             await client.aclose()
@@ -437,6 +449,56 @@ async def test_list_filters_excludes_owned_and_reports_accounts() -> None:
     assert ids[0] == "session_05Ask"          # needs-you first
     assert set(ids) == {SID, OTHER, "session_05Ask"}
     assert out["enabled"] is True and out["accounts"] == [{"account": "acct", "status": "ok"}]
+    await svc.aclose()
+
+
+def _old_archived(n: int) -> list[dict]:
+    return [_session(f"session_9Arch{i}", session_status="archived",
+                     connection_status="disconnected") for i in range(n)]
+
+
+def _list_reads(api: FakeApi) -> list[httpx.Request]:
+    return [r for r in api.requests if r.url.path == "/v1/sessions"]
+
+
+@pytest.mark.asyncio
+async def test_a_live_session_behind_many_archived_ones_is_still_listed() -> None:
+    """The list is newest-CREATED first and archived sessions never leave it, so a
+    long-running session drifts deeper as the account is used. It must not fall off the
+    end (2026-11-30: 572 sessions on one account hid two running ones at #408 and #466)."""
+    api = FakeApi()
+    api.list_page_size = 2
+    api.sessions = _old_archived(rs.SHALLOW_LIST_PAGES * 2 + 3) + [_session(SID)]
+    svc = _service(api)
+    out = await svc.list_sessions()
+    assert [s["id"] for s in out["sessions"]] == [SID]
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_between_deep_walks_a_poll_reads_only_the_first_pages_and_keeps_the_tail() -> None:
+    api = FakeApi()
+    api.list_page_size = 2
+    deep_tail = _session(OTHER)
+    api.sessions = _old_archived(rs.SHALLOW_LIST_PAGES * 2) + [deep_tail]
+    clock = {"t": 1000.0}
+    svc = _service(api, clock=lambda: clock["t"])
+    await svc.refresh()                          # first pass: walks to the end
+    deep_reads = len(_list_reads(api))
+    assert deep_reads == rs.SHALLOW_LIST_PAGES + 1
+    # A new session is created (it lands on page 1) before the next shallow poll.
+    api.sessions.insert(0, _session(SID))
+    clock["t"] += 1.0
+    svc._accounts["acct"].next_at = 0.0
+    await svc.refresh()
+    assert len(_list_reads(api)) - deep_reads == rs.SHALLOW_LIST_PAGES   # shallow
+    assert {s["id"] for s in (await svc.list_sessions())["sessions"]} == {SID, OTHER}
+    # The tail session is archived; the next deep walk drops it.
+    deep_tail["session_status"] = "archived"
+    clock["t"] += rs.DEEP_LIST_S
+    svc._accounts["acct"].next_at = 0.0
+    await svc.refresh()
+    assert {s["id"] for s in (await svc.list_sessions())["sessions"]} == {SID}
     await svc.aclose()
 
 

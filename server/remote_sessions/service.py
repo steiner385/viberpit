@@ -48,6 +48,7 @@ from typing import Any
 from server.aio import cancel_and_reap
 from server.remote_sessions import listing
 from server.remote_sessions.client import (KIND_AUTH, KIND_NOT_FOUND, KIND_RATE_LIMITED,
+                                           MAX_LIST_PAGES,
                                            Credentials, SessionsApiClient, UpstreamError,
                                            credentials_for)
 from server.remote_sessions.translate import (PendingAsk, RemoteEventTranslator,
@@ -60,6 +61,12 @@ log = logging.getLogger(__name__)
 STREAM_PREFIX = "remote:"
 
 POLL_S = 15.0
+#: Pages of the session list a routine poll reads (newest-created first: where new
+#: sessions and most activity are). The rest of the list comes from the last deep walk.
+SHALLOW_LIST_PAGES = 2
+#: How often a poll walks the account's whole session list instead, so a long-running
+#: session created long ago (deep in the list) is still seen.
+DEEP_LIST_S = 120.0
 WATCH_POLL_S = 2.0
 MAX_BACKOFF_S = 300.0
 #: A watcher no viewer touched for this long stops (viewers touch every ``view.TOUCH_S``).
@@ -142,6 +149,10 @@ class _AccountState:
     failures: int = 0
     next_at: float = 0.0
     sessions: list[dict] = field(default_factory=list)
+    #: The raw list as last read: a shallow poll's pages over the last deep walk's tail.
+    raw: list[dict] = field(default_factory=list)
+    #: When the next poll walks the whole list (``DEEP_LIST_S``); 0 = the first poll does.
+    deep_at: float = 0.0
     #: Background event reads for this account wait until then (a 429 on events).
     events_hold_until: float = 0.0
 
@@ -328,15 +339,17 @@ class RemoteSessionsService:
     async def _refresh_account(self, account: str, state: _AccountState) -> None:
         creds = await self._creds(account)
         if creds is None:
-            state.status, state.sessions = "no_login", []
+            state.status, state.sessions, state.raw = "no_login", [], []
             state.next_at = self._clock() + self._poll_s
             self._note(("login", account), "remote sessions: %s has no usable claude.ai "
                        "login here; skipping it", account, level=logging.INFO)
             return
         self._clear(("login", account), "remote sessions: %s's claude.ai login is usable again",
                     account)
+        deep = self._clock() >= state.deep_at
         try:
-            raw = await self._http().list_sessions(creds)
+            page = await self._http().list_session_pages(
+                creds, max_pages=MAX_LIST_PAGES if deep else SHALLOW_LIST_PAGES)
         except UpstreamError as exc:
             state.failures += 1
             state.status = f"error:{exc.kind}"
@@ -360,9 +373,24 @@ class RemoteSessionsService:
             self._clear(key, "remote sessions: listing %s works again", account)
         state.failures, state.status = 0, "ok"
         state.next_at = self._clock() + self._poll_s
+        if deep and not page.has_more:
+            # Read to the end: this IS the list (a session deleted upstream drops out).
+            state.raw = page.data
+            state.deep_at = self._clock() + DEEP_LIST_S
+            self._clear(("list-partial", account),
+                        "remote sessions: %s's session list read to the end again", account)
+        else:
+            # A partial read: what it returned, then the rest as last seen.
+            fresh = {r.get("id") for r in page.data}
+            state.raw = page.data + [r for r in state.raw if r.get("id") not in fresh]
+            if deep:
+                self._note(("list-partial", account), "remote sessions: %s's session list "
+                           "was not read to the end (%d read); older sessions may be stale",
+                           account, len(page.data), level=logging.INFO)
+                state.deep_at = self._clock() + DEEP_LIST_S
         now = self._wall()
-        state.sessions = [s for s in (listing.summarize(r, account, now=now) for r in raw)
-                          if s is not None]
+        state.sessions = [s for s in (listing.summarize(r, account, now=now)
+                                      for r in state.raw) if s is not None]
 
     def _owned(self) -> frozenset[str]:
         try:
