@@ -36,10 +36,13 @@ API_VERSION = "2023-06-01"
 #: The beta the CLI sends for the sessions API (Remote Control / "bring your own compute").
 SESSIONS_BETA = "ccr-byoc-2025-07-29"
 REQUEST_TIMEOUT_S = 20.0
-#: Pages of the account's session list read per poll. The list is not ordered by
-#: activity, so a live session can sit behind archived ones; two default pages (400) is
-#: well past the probe's count.
-MAX_LIST_PAGES = 2
+#: Most pages of the account's session list one read walks (the API's page is 200 and it
+#: accepts no larger ``limit``). The list is newest-CREATED first and archived sessions
+#: never leave it, so a long-running session drifts deeper as the account is used — on
+#: 2026-11-30 one account had 572 and its running sessions sat at #408 and #466. The
+#: service walks to the end periodically (``service.DEEP_LIST_S``); this only bounds a
+#: runaway walk.
+MAX_LIST_PAGES = 50
 #: Pages of one session's events read per fetch (a long session's first fetch). Each page
 #: is the API's default size; the rest arrives on the next poll.
 MAX_EVENT_PAGES = 50
@@ -173,12 +176,15 @@ class SessionsApiClient:
         except ValueError:
             raise UpstreamError(KIND_BAD_SHAPE, status) from None
 
-    async def list_sessions(self, creds: Credentials) -> list[dict]:
-        """Every session on the account's first ``MAX_LIST_PAGES`` pages (raw API
-        objects). A later page that fails keeps what the earlier ones returned."""
+    async def list_session_pages(self, creds: Credentials, *,
+                                 max_pages: int = MAX_LIST_PAGES) -> Page:
+        """The account's sessions across its first *max_pages* pages (capped at
+        ``MAX_LIST_PAGES``). ``has_more`` is True when the read stopped before the end of
+        the list — the page budget ran out, or a later page failed (what the earlier ones
+        returned is kept; a failed first page raises)."""
         out: list[dict] = []
         after: str | None = None
-        for i in range(MAX_LIST_PAGES):
+        for i in range(max(1, min(max_pages, MAX_LIST_PAGES))):
             params = {"after_id": after} if after else None
             try:
                 page = _page(await self._request("GET", "/v1/sessions", creds, params=params))
@@ -187,12 +193,12 @@ class SessionsApiClient:
                     raise
                 log.info("remote sessions: list page %d failed; keeping the first %d",
                          i + 1, len(out))
-                break
+                return Page(data=out, last_id=after, has_more=True)
             out.extend(page.data)
             if not page.has_more or page.last_id is None:
-                break
+                return Page(data=out, last_id=page.last_id, has_more=False)
             after = page.last_id
-        return out
+        return Page(data=out, last_id=after, has_more=True)
 
     async def fetch_events(self, creds: Credentials, session_id: str, *,
                            after_id: str | None = None) -> Page:
