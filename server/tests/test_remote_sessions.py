@@ -1314,24 +1314,88 @@ async def test_sync_off_acts_on_nothing_and_calls_nothing_extra() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_archive_callback_failure_is_logged_and_contained(caplog) -> None:
+async def test_an_archive_callback_failure_is_logged_once_contained_and_retried(caplog) -> None:
     api = FakeApi()
     _owned_raw(api).update(session_status="archived", connection_status="connected")
 
     tried: list[str] = []
+    down = {"on": True}
 
-    async def boom(vp_id: str, how: str, key: str) -> None:
+    async def flaky(vp_id: str, how: str, key: str) -> None:
         tried.append(vp_id)
-        raise RuntimeError("db down")
+        if down["on"]:
+            raise RuntimeError("db down")
 
     svc, _ = _sync_service(api)
-    svc._archive_owned_fn = boom
+    svc._archive_owned_fn = flaky
     with caplog.at_level(logging.INFO, logger="server.remote_sessions.service"):
         for _ in range(4):
             await _tick(svc)
-    assert tried == ["vp-1"] and svc._accounts["acct"].status == "ok"
-    assert any("archiving vp-1 here failed (RuntimeError)" in r.getMessage()
-               for r in caplog.records)
+        assert tried == ["vp-1"] * 3 and svc._accounts["acct"].status == "ok"
+        down["on"] = False
+        await _tick(svc)
+        await _tick(svc)
+    assert tried == ["vp-1"] * 4                     # retried until it lands, then done
+    failures = [r for r in caplog.records
+                if "archiving vp-1 here failed (RuntimeError)" in r.getMessage()]
+    assert len(failures) == 1
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_stale_ghost_never_archives_the_running_session() -> None:
+    """The record's url can name an OLD bridge (a new CLI whose enable failed keeps it).
+    Deleting that ghost in the Claude app must not archive the live ViberPit session:
+    only a fresh connected, unarchived sighting makes a key 'seen'."""
+    api = FakeApi()
+    svc, calls = _sync_service(api)
+    for state in (("archived", "disconnected"), ("idle", "disconnected")):
+        api.sessions = [s for s in api.sessions if s["id"] != OWNED] + [_session(OWNED)]
+        _owned_raw(api).update(session_status=state[0], connection_status=state[1])
+        svc._accounts.pop("acct", None)
+        await _tick(svc)
+        api.sessions = [s for s in api.sessions if s["id"] != OWNED]   # deleted (ghost)
+        for _ in range(3):
+            await _tick(svc)
+        assert calls == [] and _gets(api, OWNED) == []
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_two_quick_sightings_do_not_confirm_an_archive() -> None:
+    """A stopping CLI's bridge is archived+connected for seconds; forced or shallow reads
+    can come seconds apart. The candidate must persist for ARCHIVE_CONFIRM_S."""
+    api = FakeApi()
+    assert rs.ARCHIVE_CONFIRM_S >= 20.0               # well past a stopping CLI's ~4 s
+    svc, calls = _sync_service(api, archive_confirm_s=30.0)
+    await _tick(svc)
+    _owned_raw(api).update(session_status="archived", connection_status="connected")
+    for _ in range(28):
+        await _tick(svc, deep=False)                  # 1 s apart, fresh first-page rows
+    assert calls == []
+    for _ in range(3):
+        await _tick(svc, deep=False)
+    assert calls == [("vp-1", "archived", OWNED)]
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_tail_row_is_not_a_new_sighting() -> None:
+    """Between deep walks the rows past the first pages are the last walk's copy: an
+    archived+connected row seen once there must not confirm on later shallow polls."""
+    api = FakeApi()
+    api.list_page_size = 1
+    api.sessions = ([_session(f"session_9Fill{i}") for i in range(rs.SHALLOW_LIST_PAGES)]
+                    + [_session(OWNED, session_status="archived")])
+    svc, calls = _sync_service(api)
+    await _tick(svc)                                   # deep: one sighting
+    for _ in range(int(rs.ARCHIVE_CONFIRM_S) + 5):
+        await _tick(svc, deep=False)                   # shallow: tail replayed
+        svc._accounts["acct"].deep_at = svc._test_clock["t"] + 10_000  # type: ignore[attr-defined]
+    assert calls == []
+    svc._accounts["acct"].deep_at = 0.0
+    await _tick(svc, deep=False)                       # a real second sighting, later
+    assert calls == [("vp-1", "archived", OWNED)]
     await svc.aclose()
 
 

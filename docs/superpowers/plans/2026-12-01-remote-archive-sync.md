@@ -46,9 +46,15 @@ they are explicit person actions).
   * key was seen in an earlier listing of this account and is now absent from `state.raw` →
     confirm with `client.get_session`; `UpstreamError(KIND_NOT_FOUND)` → candidate `"deleted"`
     (any other error: no action this round).
-* Debounce: act only when the same `(vp_id, key, how)` is a candidate on **two consecutive
-  refreshes** (rules out the ms window where a ViberPit-stopped CLI archives before its driver
-  is unregistered).
+* A key counts as "seen" (so its later absence can mean deleted) only after a row re-read in
+  that refresh shows it `connected` and not archived — proof it is the live CLI's own bridge.
+  A record's url can be stale (a new CLI whose enable failed keeps the old one), and deleting
+  that old ghost in the Claude app must not archive the running session (review finding).
+* Debounce: act only when the same `(vp_id, key, how)` is sighted on consecutive refreshes
+  spanning at least `ARCHIVE_CONFIRM_S` (30 s), each sighting from a row re-read by that
+  refresh (a shallow poll's replayed tail is no sighting). Forced reads can come seconds apart
+  and a stopping CLI's bridge is `archived`+`connected` for a few seconds. A failed archive
+  here is retried on the next refresh.
 * Action: injected async callback `archive_owned(vp_id, how, key)`; `service_for` wires it to
   `orchestrator.archive_session(vp_id, archived_by="claude-app", context={"reason": "archived
   in the Claude app" | "deleted in the Claude app", "remoteSessionId": key})`. Log INFO
@@ -85,6 +91,14 @@ they are explicit person actions).
   (Delete behind a confirm dialog that says it deletes it in the Claude apps too); after either,
   navigate back to the list. Update `RemoteSessionPage.test.tsx` (it currently asserts no
   archive control) and add tests.
+
+## Known limitations
+
+* Sessions running on a worker host (e.g. rocky) are not synced: inbound reads only the
+  primary daemon's drivers, and a permanent delete runs on the owning host, which is not the
+  refresh authority, so its claude.ai session stays archived (not deleted).
+* Only a record's newest bridge session is known; older ones from earlier spawns were archived
+  by their own CLIs at exit, and a permanent delete does not delete those.
 
 ## Tasks (subagent-driven)
 
