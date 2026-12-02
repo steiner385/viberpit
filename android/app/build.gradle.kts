@@ -41,6 +41,36 @@ kotlin {
     jvmToolchain(17)
 }
 
+/** Copies the one bridge contract (`android/bridge-contract.json`) onto the unit-test classpath. */
+abstract class CopyBridgeContract : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val contract: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val out = outputDir.get().asFile
+        out.mkdirs()
+        contract.get().asFile.copyTo(File(out, "bridge-contract.json"), overwrite = true)
+    }
+}
+
+val copyBridgeContract = tasks.register<CopyBridgeContract>("copyBridgeContract") {
+    contract.set(rootProject.layout.projectDirectory.file("bridge-contract.json"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.unitTest?.sources?.resources?.addGeneratedSourceDirectory(
+            copyBridgeContract,
+            CopyBridgeContract::outputDir,
+        )
+    }
+}
+
 dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

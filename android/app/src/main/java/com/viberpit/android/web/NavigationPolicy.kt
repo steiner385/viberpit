@@ -51,6 +51,14 @@ object NavigationPolicy {
         else -> PageStart.Bounce
     }
 
+    /**
+     * shouldInterceptRequest: answer a main-frame request off the server origin with an empty
+     * page. onPageStarted fires too late to stop a foreign document's first script (which would
+     * already see `window.ViberPitAndroid`), so foreign main-frame content never reaches the WebView.
+     */
+    fun blanksRequest(serverOrigin: String?, url: String, mainFrame: Boolean): Boolean =
+        mainFrame && (serverOrigin == null || !isSameOrigin(serverOrigin, url))
+
     /** True when every restored history entry is on the server origin. */
     fun historyStaysOnOrigin(serverOrigin: String, urls: List<String>): Boolean =
         urls.all { isSameOrigin(serverOrigin, it) }

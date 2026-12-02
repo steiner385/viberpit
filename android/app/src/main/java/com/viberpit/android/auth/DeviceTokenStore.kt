@@ -1,0 +1,150 @@
+package com.viberpit.android.auth
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.File
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** A server-minted `ccas2:` device token. [toString] redacts the secret so it never reaches a log. */
+data class DeviceToken(val id: String, val token: String) {
+    override fun toString(): String = "DeviceToken(id=$id, token=<redacted>)"
+}
+
+/** Authenticated encryption for the stored token; `aad` binds a ciphertext to its origin. */
+interface TokenCipher {
+    fun encrypt(plain: ByteArray, aad: ByteArray): ByteArray
+
+    /** Throws [GeneralSecurityException] when the blob was not sealed by this key for this `aad`. */
+    fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray
+}
+
+/** AES-256-GCM, blob = 12-byte IV || ciphertext+tag. The key source is injected (Keystore in the app). */
+class AesGcmTokenCipher(private val key: () -> SecretKey) : TokenCipher {
+    override fun encrypt(plain: ByteArray, aad: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        // No caller IV: the provider draws a fresh random one (Keystore keys require that).
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.updateAAD(aad)
+        val iv = cipher.iv
+        check(iv.size == IV_BYTES) { "unexpected GCM IV length" }
+        return iv + cipher.doFinal(plain)
+    }
+
+    override fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray {
+        if (blob.size <= IV_BYTES) throw GeneralSecurityException("short blob")
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, blob, 0, IV_BYTES))
+        cipher.updateAAD(aad)
+        return cipher.doFinal(blob, IV_BYTES, blob.size - IV_BYTES)
+    }
+
+    private companion object {
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val IV_BYTES = 12
+        const val TAG_BITS = 128
+    }
+}
+
+/** The non-exportable AndroidKeyStore key that seals device tokens. */
+object KeystoreTokenKey {
+    private const val PROVIDER = "AndroidKeyStore"
+    private const val ALIAS = "viberpit.device_token.v1"
+
+    @Synchronized
+    fun getOrCreate(): SecretKey {
+        val ks = KeyStore.getInstance(PROVIDER).apply { load(null) }
+        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
+        generator.init(
+            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                // No user-auth / unlocked-device requirement: background work runs on a locked phone.
+                .build(),
+        )
+        return generator.generateKey()
+    }
+}
+
+/**
+ * Device tokens, one per server origin, sealed with [TokenCipher] and persisted in DataStore.
+ * Never handed to the WebView: the bridge can only store and ask "is there one?".
+ */
+class DeviceTokenStore private constructor(
+    internal val dataStore: DataStore<Preferences>,
+    private val cipher: TokenCipher,
+) {
+    /** The origin's token, or null. An entry that no longer decrypts (key lost) is dropped. */
+    suspend fun get(origin: String): DeviceToken? {
+        val key = stringPreferencesKey(keyFor(origin))
+        val sealed = dataStore.data.first()[key] ?: return null
+        val token = open(origin, sealed)
+        if (token == null) dataStore.edit { if (it[key] == sealed) it.remove(key) }
+        return token
+    }
+
+    suspend fun put(origin: String, token: DeviceToken) {
+        val plain = JSONObject().put("id", token.id).put("token", token.token).toString()
+        val sealed = Base64.getEncoder().encodeToString(cipher.encrypt(plain.toByteArray(), origin.toByteArray()))
+        dataStore.edit { it[stringPreferencesKey(keyFor(origin))] = sealed }
+    }
+
+    suspend fun clear(origin: String) {
+        dataStore.edit { it.remove(stringPreferencesKey(keyFor(origin))) }
+    }
+
+    private fun open(origin: String, sealed: String): DeviceToken? = try {
+        val plain = cipher.decrypt(Base64.getDecoder().decode(sealed), origin.toByteArray())
+        val o = JSONObject(String(plain))
+        DeviceToken(o.getString("id"), o.getString("token"))
+    } catch (_: GeneralSecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: JSONException) {
+        null
+    }
+
+    companion object {
+        internal fun keyFor(origin: String) = "token:$origin"
+
+        @Volatile private var instance: DeviceTokenStore? = null
+
+        /** Process-wide store; DataStore forbids two instances on one file. */
+        fun get(context: Context): DeviceTokenStore = instance ?: synchronized(this) {
+            instance ?: create(
+                File(context.applicationContext.filesDir, "datastore/device_tokens.preferences_pb"),
+                AesGcmTokenCipher(KeystoreTokenKey::getOrCreate),
+            ).also { instance = it }
+        }
+
+        /** One store per file; callers own uniqueness (tests use a fresh file and a software key). */
+        internal fun create(file: File, cipher: TokenCipher): DeviceTokenStore = DeviceTokenStore(
+            PreferenceDataStoreFactory.create(
+                scope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+                produceFile = { file },
+            ),
+            cipher,
+        )
+    }
+}

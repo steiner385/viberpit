@@ -78,6 +78,16 @@ class NavigationPolicyTest {
         assertEquals(PageStart.Accept, start(NavigationPolicy.HALTED_URL, halted = true))
     }
 
+    @Test fun offOriginMainFrameRequestsAreBlankedBeforeTheyLoad() {
+        // A foreign main-frame document must never get to run script in the host (bridge exposure).
+        assertEquals(true, NavigationPolicy.blanksRequest(https, "http://10.0.2.2:18953/submit", mainFrame = true))
+        assertEquals(true, NavigationPolicy.blanksRequest(https, "https://edge.tail1234.ts.net:8443/", mainFrame = true))
+        assertEquals(true, NavigationPolicy.blanksRequest(null, "$https/", mainFrame = true))
+        assertEquals(false, NavigationPolicy.blanksRequest(https, "$https/sessions", mainFrame = true))
+        // Subresources (images, fonts, fetches) are the page's business, not the origin lock's.
+        assertEquals(false, NavigationPolicy.blanksRequest(https, "https://cdn.example/x.png", mainFrame = false))
+    }
+
     @Test fun mainFrameStartFailsClosedWithoutAnOrigin() {
         assertEquals(PageStart.Stop, start("https://evil.com/", halted = false, origin = null))
         assertEquals(PageStart.Stop, start("$https/", halted = false, origin = null))

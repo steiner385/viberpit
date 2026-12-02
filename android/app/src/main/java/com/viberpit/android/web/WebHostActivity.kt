@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.view.View
@@ -31,18 +33,33 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.viberpit.android.BuildConfig
 import com.viberpit.android.MainActivity
+import com.viberpit.android.auth.DeviceAuth
+import com.viberpit.android.auth.DeviceTokenStore
+import com.viberpit.android.bridge.BridgeContract
+import com.viberpit.android.bridge.NativeBridge
 import com.viberpit.android.server.ServerStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /** Hosts the chosen server's own SPA, locked to that origin (see [NavigationPolicy]). */
 class WebHostActivity : ComponentActivity() {
     private lateinit var webView: WebView
-    private var origin: String? = null
+    // Volatile: the bridge's origin check reads these from the JavaBridge thread.
+    @Volatile private var origin: String? = null
+    @Volatile private var halted = false
+    @Volatile private var destroyed = false
+
+    /** The last main-frame URL onPageStarted saw; set before any policy decision. */
+    @Volatile private var startedUrl: String? = null
     private var pendingMic: PermissionRequest? = null
     private var lastGoodUrl: String? = null
     private val governor = RedirectGovernor()
-    private var halted = false
+    private var bridge: NativeBridge? = null
+    private var bridgeAttached = false
+    private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var errorView: TextView
     private val fileChooser = FileChooser(this)
 
@@ -89,6 +106,14 @@ class WebHostActivity : ComponentActivity() {
             val blessed = startup.origin
             origin = blessed
             title = active.label
+            val tokens = DeviceTokenStore.get(applicationContext)
+            // Before the first load: a token revoked server-side is dropped here, so this load's
+            // web handshake sees hasDeviceToken() == "false" and mints a fresh one.
+            DeviceAuth(tokens).revalidate(blessed)
+            bridge = NativeBridge(blessed, tokens, ::pageUrlForBridge)
+            // Attached before the first load (it only reaches documents created after this call);
+            // onPageStarted detaches it as soon as a main frame leaves the origin.
+            setBridgeAttached(true)
             if (savedInstanceState == null) {
                 webView.loadUrl(blessed)
             } else {
@@ -105,6 +130,8 @@ class WebHostActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+        setBridgeAttached(false)
         webView.destroy()
         super.onDestroy()
     }
@@ -151,29 +178,48 @@ class WebHostActivity : ComponentActivity() {
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean =
                 !route(request.url.toString(), request.isForMainFrame)
 
+            // Background thread. Off-origin main frames get an empty body, so the document that
+            // onPageStarted then bounces has no script that could call the bridge first.
+            override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? =
+                if (NavigationPolicy.blanksRequest(origin, request.url.toString(), request.isForMainFrame)) {
+                    WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                } else {
+                    null
+                }
+
             // Backstop: shouldOverrideUrlLoading is skipped for POST redirects, loadUrl and restoreState.
             override fun onPageStarted(v: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                startedUrl = url // first: the bridge refuses calls from here on unless this is on-origin
                 pendingMic?.deny() // a mic prompt belongs to the page that asked
                 pendingMic = null
                 when (NavigationPolicy.onMainFrameStart(origin, url, halted)) {
                     NavigationPolicy.PageStart.Accept -> {
                         if (!halted) lastGoodUrl = url
+                        setBridgeAttached(!halted)
                         return
                     }
                     NavigationPolicy.PageStart.Stop -> {
+                        setBridgeAttached(false)
                         v.stopLoading()
                         return
                     }
-                    NavigationPolicy.PageStart.Bounce -> v.stopLoading()
+                    NavigationPolicy.PageStart.Bounce -> {
+                        setBridgeAttached(false)
+                        v.stopLoading()
+                    }
                 }
                 val server = origin ?: return
                 val step = governor.onBounce(SystemClock.elapsedRealtime())
                 if (step.openTab) route(url, true)
                 when (step.action) {
-                    RedirectGovernor.Action.RecoverLastGood ->
+                    // Both recoveries load the server origin, so the next document may carry the bridge.
+                    RedirectGovernor.Action.RecoverLastGood -> {
+                        setBridgeAttached(true)
                         v.loadUrl(NavigationPolicy.recoveryUrl(server, lastGoodUrl))
+                    }
                     RedirectGovernor.Action.Root -> {
                         lastGoodUrl = null
+                        setBridgeAttached(true)
                         v.loadUrl(server)
                     }
                     RedirectGovernor.Action.Halt -> halt(v)
@@ -244,11 +290,48 @@ class WebHostActivity : ComponentActivity() {
     private fun halt(v: WebView) {
         halted = true
         lastGoodUrl = null
+        setBridgeAttached(false)
         v.stopLoading()
         v.loadUrl(NavigationPolicy.HALTED_URL)
         v.clearHistory()
         v.visibility = View.GONE
         errorView.visibility = View.VISIBLE
+    }
+
+    /**
+     * Adds/removes `window.ViberPitAndroid`. Either change reaches only documents created after it,
+     * so this is the coarse gate; [pageUrlForBridge] is the per-call one. UI thread only.
+     */
+    private fun setBridgeAttached(on: Boolean) {
+        val b = bridge ?: return
+        if (on == bridgeAttached) return
+        if (on) webView.addJavascriptInterface(b, BridgeContract.NATIVE_OBJECT)
+        else webView.removeJavascriptInterface(BridgeContract.NATIVE_OBJECT)
+        bridgeAttached = on
+    }
+
+    /**
+     * The URL the bridge checks, called on the JavaBridge thread. Null (bridge no-ops) unless the
+     * host is live, not halted, the last main-frame start was on-origin, and the WebView's own
+     * committed URL — read on the UI thread, which WebView requires — is returned for the check.
+     */
+    private fun pageUrlForBridge(): String? {
+        if (halted || destroyed) return null
+        val server = origin ?: return null
+        val started = startedUrl ?: return null
+        if (!NavigationPolicy.isSameOrigin(server, started)) return null
+        if (Looper.myLooper() == Looper.getMainLooper()) return webView.url
+        val url = AtomicReference<String?>()
+        val done = CountDownLatch(1)
+        val posted = mainHandler.post {
+            try {
+                if (!destroyed) url.set(webView.url)
+            } finally {
+                done.countDown()
+            }
+        }
+        if (!posted || !done.await(BRIDGE_URL_TIMEOUT_MS, TimeUnit.MILLISECONDS)) return null
+        return url.get()
     }
 
     private fun grantMic(request: PermissionRequest) =
@@ -270,5 +353,6 @@ class WebHostActivity : ComponentActivity() {
 
     private companion object {
         const val MENU_SWITCH = 1
+        const val BRIDGE_URL_TIMEOUT_MS = 1_000L
     }
 }
