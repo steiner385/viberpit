@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "nativeMethods": {
+    "bridgeVersion": [],
+    "capabilities": [],
+    "storeDeviceToken": ["tokenId", "token"],
+    "hasDeviceToken": []
+  },
+  "webMethods": {
+    "navigate": ["path"]
+  }
+}

@@ -8,7 +8,7 @@ import { api } from './client'
  */
 export interface AssistantTokenRow {
   id: string
-  scope: 'read' | 'act' | 'display'
+  scope: 'read' | 'act' | 'display' | 'device'
   label: string | null
   createdAt: string
   expiresAt: string

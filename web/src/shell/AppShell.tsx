@@ -13,6 +13,8 @@ import {
 } from '@/api/hooks'
 import { useAssistantNoticeToasts } from '@/api/assistant'
 import { useAuthMe } from '@/api/auth'
+import { registerWebMethods } from '@/native/bridge'
+import { useDeviceTokenHandshake } from '@/native/useDeviceTokenHandshake'
 import { setSessionSocketsAllowed } from '@/ws/client'
 import { RenameDialog } from '@/features/sessions/RenameDialog'
 import { PermanentDeleteDialog } from '@/features/sessions/list/PermanentDeleteDialog'
@@ -287,6 +289,9 @@ function AppShellInner() {
   const openItem = useOpenItem()
   const drawer = useDrawerName()
   useAssistantNoticeToasts(drawer === 'assistant')
+  useDeviceTokenHandshake()
+  const navigateTo = useNavigate()
+  React.useEffect(() => registerWebMethods((p) => { void navigateTo(p) }), [navigateTo])
   const openDrawer = useOpenDrawer()
 
   const def = navDefForPath(pathname)
