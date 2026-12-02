@@ -1,12 +1,11 @@
 package com.viberpit.android
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
@@ -14,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.systemBarsPadding
 import com.viberpit.android.server.ServerStore
 import com.viberpit.android.ui.ServerPickerScreen
+import com.viberpit.android.web.WebHostActivity
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -41,9 +41,10 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.systemBarsPadding(),
                     )
                 } else {
-                    // Task 7 replaces this placeholder with the WebView host.
-                    Box(Modifier.fillMaxSize().systemBarsPadding()) {
-                        Text("Connected to ${current.origin}")
+                    // A server is chosen: hand over to the origin-locked WebView host.
+                    LaunchedEffect(current.origin) {
+                        startActivity(Intent(this@MainActivity, WebHostActivity::class.java))
+                        finish()
                     }
                 }
             }

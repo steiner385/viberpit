@@ -11,8 +11,12 @@ junit = "4.13.2"
 robolectric = "4.16"
 androidx-test-core = "1.7.0"
 org-json = "20250517"
+webkit = "1.14.0"
+browser = "1.9.0"
 
 [libraries]
+webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
+browser = { module = "androidx.browser:browser", version.ref = "browser" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
 compose-ui = { module = "androidx.compose.ui:ui" }
 compose-material3 = { module = "androidx.compose.material3:material3" }

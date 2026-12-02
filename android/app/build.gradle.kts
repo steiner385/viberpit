@@ -49,6 +49,8 @@ dependencies {
     implementation(libs.core.ktx)
     implementation(libs.datastore.preferences)
     implementation(libs.okhttp)
+    implementation(libs.webkit)
+    implementation(libs.browser)
     implementation(libs.coroutines.android)
 
     testImplementation(libs.junit)

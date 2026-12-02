@@ -53,6 +53,10 @@ class ServerStore private constructor(internal val dataStore: DataStore<Preferen
         }
     }
 
+    suspend fun clearActive() {
+        dataStore.edit { it.remove(ACTIVE) }
+    }
+
     companion object {
         private val SERVERS = stringPreferencesKey("servers")
         private val ACTIVE = stringPreferencesKey("active_origin")

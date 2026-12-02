@@ -73,4 +73,13 @@ class ServerStoreTest {
         assertEquals(emptyList<SavedServer>(), store.servers.first())
         assertNull(store.active.first())
     }
+
+    @Test fun clearActiveKeepsSavedServers() = runBlocking {
+        val store = newStore()
+        store.add("https://a.example", "A")
+        store.setActive("https://a.example")
+        store.clearActive()
+        assertNull(store.active.first())
+        assertEquals(listOf(SavedServer("https://a.example", "A")), store.servers.first())
+    }
 }
