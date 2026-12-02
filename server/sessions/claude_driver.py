@@ -590,6 +590,9 @@ class ClaudeAgentDriver:
         self._qreg = QuestionRegistry()
         self._tr = Translator()
         self._client = None
+        # The title last given to this CLI's Remote Control bridge (push_bridge_title);
+        # None until one lands. Cleared whenever the bridge may be a new one.
+        self._bridge_title_sent: str | None = None
         # The last `<ccswitch-context …/>` header actually SENT to the SDK (assistant
         # sessions only) — the header is re-sent only when it changes, not on every
         # prompt. Deduped on the rendered STRING rather than the context dict so "did
@@ -2894,7 +2897,45 @@ class ClaudeAgentDriver:
         # The CLI answered: its bridge is open (or closed). Only an open bridge can
         # carry a prompt typed in the Claude apps (translator._prompt_echo).
         self._tr.remote_bridge_open = bool(enabled)
+        # A bridge opened now is a new claude.ai session with its own title.
+        self._bridge_title_sent = None
         return resp if isinstance(resp, dict) else {}
+
+    async def push_bridge_title(self, title: str) -> bool:
+        """Give this CLI's open Remote Control bridge ``title`` as its name, so the Claude
+        apps list the session under the name it has here. Returns True when sent.
+
+        The CLI never relays its own ai-title to the bridge, so claude.ai titles the
+        session itself. ``rename_session`` with ``source: "host"`` (a rename made in the
+        hosting app) is the request the CLI turns into the bridge's title; it also
+        writes the name into the transcript as the session's own title. So this is a
+        no-op unless a bridge is open (a session nobody sees in the apps keeps its
+        transcript untouched), and a title already given to this bridge is not resent.
+        Best effort: a failure is logged at INFO, never raised, and the next call
+        retries."""
+        title = (title or "").strip()
+        if not title or not self._tr.remote_bridge_open:
+            return False
+        if self._client is None or self._stream_ended or title == self._bridge_title_sent:
+            return False
+        send = getattr(getattr(self._client, "_query", None), "_send_control_request", None)
+        if send is None:
+            return False
+        from server.sessions import remote_control as rc
+        request: dict[str, object] = {"subtype": "rename_session", "title": title,
+                                   "source": "host"}
+        if self._tr.session_id:
+            # The CLI refuses rather than name a session it has since moved on from.
+            request["session_id"] = self._tr.session_id
+        try:
+            await send(request, timeout=rc.BRIDGE_TITLE_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 — best effort, retried next push
+            log.info("driver.bridge_title failed session=%s error=%s: %s",
+                     self.session_id, type(exc).__name__, exc)
+            return False
+        self._bridge_title_sent = title
+        log.info("driver.bridge_title session=%s title=%r", self.session_id, title)
+        return True
 
     async def push_oauth_token(self, token: str) -> None:
         """Hand the running CLI a fresh ``CLAUDE_CODE_OAUTH_TOKEN`` (Remote Control's live
@@ -3587,6 +3628,7 @@ class ClaudeAgentDriver:
         self._stream_ended = False
         self._crash_signalled = False
         self._tr = Translator()
+        self._bridge_title_sent = None
         # A fresh CLI session has no history: a header deduped against the OLD
         # session's last-sent value would leave the new one never told where the
         # user is.

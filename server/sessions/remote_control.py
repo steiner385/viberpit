@@ -31,6 +31,8 @@ log = logging.getLogger(__name__)
 REMOTE_CONTROL_TIMEOUT_S = 45.0
 #: A live token rotation (``update_environment_variables``) is answered at once.
 TOKEN_PUSH_TIMEOUT_S = 10.0
+#: ``rename_session`` (the bridge's title) is answered once the CLI has written it.
+BRIDGE_TITLE_TIMEOUT_S = 10.0
 
 #: The session cannot use Remote Control: kill switch off, wrong engine, a Copilot
 #: account or the Assistant drawer.

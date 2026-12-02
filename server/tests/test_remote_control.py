@@ -1730,3 +1730,110 @@ def test_payload_reports_standby_for_a_detached_session() -> None:
     rec.detached = False
     with patch.dict(os.environ, _ENV):
         assert _payload(rec)["remoteControlState"] == "on"
+
+
+# ---------------------------------------------------------------- session title on the bridge
+# Claude Desktop lists a Remote Control session under claude.ai's own title for its
+# bridge, not under the session's name here: the CLI never relays its local ai-title.
+# The CLI's ``rename_session`` control request (``source: "host"``, a rename made in the
+# hosting app) is what sets the bridge's title, so the session's name is pushed with it
+# whenever a bridge is open.
+
+
+def _titles_sent(control: FakeControl) -> list[str]:
+    return [r["title"] for r in control.sent if r.get("subtype") == "rename_session"]
+
+
+@pytest.mark.asyncio
+async def test_driver_pushes_a_title_only_while_its_bridge_is_open(rc_on) -> None:
+    control = FakeControl(ON_REPLY)
+    d = _driver(control)
+    await d.start()
+    try:
+        assert await d.push_bridge_title("Before") is False     # no bridge: no request
+        await d.set_remote_control(True)
+        assert await d.push_bridge_title("Finance redesign") is True
+        assert await d.push_bridge_title("Finance redesign") is False   # already sent
+        assert await d.push_bridge_title("  ") is False
+    finally:
+        await d.aclose()
+    sent = [r for r in control.sent if r.get("subtype") == "rename_session"]
+    assert sent == [{"subtype": "rename_session", "title": "Finance redesign",
+                     "source": "host"}]
+
+
+@pytest.mark.asyncio
+async def test_driver_pushes_the_title_again_after_the_bridge_reopens(rc_on) -> None:
+    control = FakeControl(ON_REPLY, {}, {}, ON_REPLY)
+    d = _driver(control)
+    await d.start()
+    try:
+        await d.set_remote_control(True)
+        assert await d.push_bridge_title("T") is True
+        await d.set_remote_control(False)
+        assert await d.push_bridge_title("T") is False          # closed again
+        await d.set_remote_control(True)
+        assert await d.push_bridge_title("T") is True           # a new bridge
+    finally:
+        await d.aclose()
+    assert _titles_sent(control) == ["T", "T"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raised", [_control_error("rename_session is not supported"),
+                                    _timeout_error(), CLIConnectionError("closed")])
+async def test_a_failed_title_push_is_info_and_retried_next_time(rc_on, raised,
+                                                                  caplog) -> None:
+    caplog.set_level(logging.INFO)
+    control = FakeControl(ON_REPLY, raised)
+    d = _driver(control)
+    await d.start()
+    try:
+        await d.set_remote_control(True)
+        assert await d.push_bridge_title("T") is False
+        assert await d.push_bridge_title("T") is True           # not marked as sent
+    finally:
+        await d.aclose()
+    assert _titles_sent(control) == ["T", "T"]
+    assert any("bridge_title failed" in r.getMessage() for r in caplog.records)
+    assert _no_warnings(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_a_spawn_enable_names_the_bridge_after_the_session(env) -> None:
+    env.control.replies = [ON_REPLY]
+    rec = await env.make("Finance and rewards screens redesign")
+    assert _titles_sent(env.control) == ["Finance and rewards screens redesign"]
+    assert rec.remote_control_url == URL
+
+
+@pytest.mark.asyncio
+async def test_no_title_is_pushed_when_no_bridge_opened(env) -> None:
+    await _set_default(False)
+    rec = await env.make("Quiet")
+    await env.orch.rename_session(rec.id, "Renamed")
+    await env.orch._auto_name_once(rec.id)
+    assert _titles_sent(env.control) == []
+
+
+@pytest.mark.asyncio
+async def test_a_rename_and_an_auto_name_reach_the_bridge(env) -> None:
+    env.control.replies = [ON_REPLY]
+    rec = await env.make("First")
+    await env.orch.rename_session(rec.id, "Renamed here")
+    assert _titles_sent(env.control) == ["First", "Renamed here"]
+    # The titling pass re-pushes only a name the bridge has not been given yet.
+    await env.orch._auto_name_once(rec.id)
+    assert _titles_sent(env.control) == ["First", "Renamed here"]
+    env.orch._drivers[rec.id]._bridge_title_sent = None    # e.g. a push that failed
+    await env.orch._auto_name_once(rec.id)
+    assert _titles_sent(env.control) == ["First", "Renamed here", "Renamed here"]
+
+
+@pytest.mark.asyncio
+async def test_set_remote_control_on_names_the_new_bridge(env) -> None:
+    await _set_default(False)
+    rec = await env.make("Named")
+    env.control.replies = [ON_REPLY]
+    await env.orch.set_remote_control(rec.id, True)
+    assert _titles_sent(env.control) == ["Named"]

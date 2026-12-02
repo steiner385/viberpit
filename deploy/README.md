@@ -772,6 +772,16 @@ REPL, so it does nothing here.
   on the new account with a new bridge and link.
 - **Failures:** a failed enable logs `session.remote_control_failed` and never fails the
   spawn.
+- **Title:** the Claude apps show the session under its ViberPit name. The CLI never sends
+  its own ai-title to the bridge, so without this claude.ai picks a title of its own. The
+  daemon sends `{"subtype": "rename_session", "title": <name>, "source": "host"}` when a
+  bridge opens, after a rename, and from the titling pass whenever the bridge does not
+  have the current name yet. It sends nothing while no bridge is open, because the CLI
+  also writes that name into the transcript as the session's user-set title. After the
+  first send, an open-bridge session keeps that name, and Claude's later ai-titles no
+  longer replace it. A rename made in the Claude apps is written to the transcript too, so
+  a session still auto-named here picks it up (not verified end to end). A failed send logs `driver.bridge_title failed`
+  at INFO and is retried by the next pass.
 - **It needs the account's full claude.ai login — sign in once.** claude.ai refuses the
   inference-only setup-token for Remote Control. A session with Remote Control effectively on
   launches instead with the account's **browser-login slot**: its short-lived **access token**
