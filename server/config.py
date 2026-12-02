@@ -581,6 +581,10 @@ try:
             default=False, alias="VIBERPIT_ASSISTANT_EXTERNAL_TOKENS")
         assistant_token_max_days: int = Field(
             default=90, alias="VIBERPIT_ASSISTANT_TOKEN_MAX_DAYS")
+        # Device tokens for the native Android shell (advertised via /api/config
+        # `nativeApp`); off hides the capability so the app falls back to web sign-in.
+        device_tokens_enabled: bool = Field(
+            default=True, alias="VIBERPIT_DEVICE_TOKENS_ENABLED")
         # Proactive watches (v2 spec §4.7, Task 8.3): a per-identity cap on live
         # `NotificationRule` rows created via `watch()`, so a runaway loop can't spam
         # the notification table. Counted against the identity's `assistant` channel.
@@ -990,6 +994,9 @@ except ImportError:  # pragma: no cover — fallback if pydantic-settings unavai
         )
         assistant_token_max_days: int = dataclasses.field(
             default_factory=lambda: int(os.environ.get("VIBERPIT_ASSISTANT_TOKEN_MAX_DAYS", "90"))
+        )
+        device_tokens_enabled: bool = dataclasses.field(
+            default_factory=lambda: os.environ.get("VIBERPIT_DEVICE_TOKENS_ENABLED", "true").lower() in ("1", "true", "yes", "on")
         )
         assistant_watch_max_per_identity: int = dataclasses.field(
             default_factory=lambda: int(os.environ.get("VIBERPIT_ASSISTANT_WATCH_MAX_PER_IDENTITY", "20"))
