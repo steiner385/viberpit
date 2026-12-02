@@ -2,6 +2,7 @@ package com.viberpit.android.bridge
 
 import com.viberpit.android.auth.DeviceToken
 import com.viberpit.android.auth.DeviceTokenStore
+import com.viberpit.android.auth.TokenLookup
 import com.viberpit.android.web.NavigationPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +54,13 @@ class NativeBridge(
     private suspend fun invoke(method: String, args: JSONArray): Any = when (method) {
         "bridgeVersion" -> BridgeContract.VERSION.toString()
         "capabilities" -> JSONArray(BridgeContract.CAPABILITIES).toString()
-        "hasDeviceToken" -> withContext(Dispatchers.IO) { tokenStore.get(serverOrigin) != null }.toString()
+        "hasDeviceToken" -> when (withContext(Dispatchers.IO) { tokenStore.lookup(serverOrigin) }) {
+            is TokenLookup.Present -> "true"
+            TokenLookup.Absent -> "false"
+            // Not "false": the web would mint a fresh server token on every load while the
+            // Keystore is unhappy, piling up rows. An error reply makes it skip the mint.
+            TokenLookup.Unavailable -> throw StorageUnavailable()
+        }
         "storeDeviceToken" -> {
             val id = headerSafe(args.opt(0), MAX_ID)
             val token = headerSafe(args.opt(1), MAX_TOKEN)
@@ -64,6 +71,9 @@ class NativeBridge(
     }
 
     private class BadArgument(message: String) : Exception(message)
+
+    /** Answered by [handle]'s storage-failure branch: `{id, error: "native storage unavailable"}`. */
+    private class StorageUnavailable : Exception()
 
     companion object {
         /** Contract `nativeMethods`: name -> argument count. */

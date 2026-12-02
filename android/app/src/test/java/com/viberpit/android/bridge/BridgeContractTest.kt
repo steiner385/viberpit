@@ -1,6 +1,8 @@
 package com.viberpit.android.bridge
 
+import com.viberpit.android.auth.AesGcmTokenCipher
 import com.viberpit.android.auth.DeviceToken
+import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TestTokenStores
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -29,7 +31,7 @@ class BridgeContractTest {
 
     private fun store() = TestTokenStores.create(File(tmp.root, "t-${UUID.randomUUID()}.preferences_pb"))
 
-    private fun bridge(store: com.viberpit.android.auth.DeviceTokenStore = store()) = NativeBridge(server, store)
+    private fun bridge(store: DeviceTokenStore = store()) = NativeBridge(server, store)
 
     private fun call(b: NativeBridge, id: Any, method: String, vararg args: Any?): JSONObject {
         val msg = JSONObject().put("id", id).put("method", method).put("args", org.json.JSONArray(args.toList()))
@@ -62,6 +64,21 @@ class BridgeContractTest {
         assertTrue(stored.has("result"))
         assertEquals("true", call(b, 3, "hasDeviceToken").getString("result"))
         assertEquals(DeviceToken("tok-1", "ccas2:abc.def"), runBlocking { store.get(server) })
+    }
+
+    @Test fun hasDeviceTokenIsAnErrorWhileTheKeystoreIsUnavailable() {
+        // Not "false": the web handshake mints on "false", so a flaky Keystore would pile up rows.
+        val key = TestTokenStores.softwareKey()
+        val cipher = TestTokenStores.FlakyCipher(AesGcmTokenCipher { key })
+        val store = DeviceTokenStore.create(File(tmp.root, "t-${UUID.randomUUID()}.preferences_pb"), cipher)
+        val b = bridge(store)
+        call(b, 1, "storeDeviceToken", "tok-1", "ccas2:abc")
+        cipher.failWith = java.security.KeyStoreException("busy")
+        val reply = call(b, 2, "hasDeviceToken")
+        assertEquals("native storage unavailable", reply.getString("error"))
+        assertFalse(reply.has("result"))
+        cipher.failWith = null
+        assertEquals("true", call(b, 3, "hasDeviceToken").getString("result"))
     }
 
     @Test fun badCallsGetAnErrorNotAResult() {

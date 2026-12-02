@@ -88,6 +88,16 @@ object KeystoreTokenKey {
     }
 }
 
+/** What [DeviceTokenStore.lookup] found for an origin. */
+sealed interface TokenLookup {
+    data class Present(val token: DeviceToken) : TokenLookup
+
+    data object Absent : TokenLookup
+
+    /** An entry exists but the Keystore failed transiently; it is kept and may read fine next time. */
+    data object Unavailable : TokenLookup
+}
+
 /**
  * Device tokens, one per server origin, sealed with [TokenCipher] and persisted in DataStore.
  * Never handed to the WebView: the bridge can only store and ask "is there one?".
@@ -97,22 +107,27 @@ class DeviceTokenStore private constructor(
     private val cipher: TokenCipher,
 ) {
     /**
-     * The origin's token, or null. Only a provably dead entry is dropped — wrong key/AAD (a lost or
-     * regenerated Keystore key fails the GCM tag) or corrupt bytes. A transient Keystore error reads
-     * as absent for this call and keeps the entry, so a busy keystore never deletes a live token.
+     * What is stored for the origin. Only a provably dead entry is dropped (and reads as
+     * [TokenLookup.Absent]) — wrong key/AAD (a lost or regenerated Keystore key fails the GCM tag) or
+     * corrupt bytes. A transient Keystore error is [TokenLookup.Unavailable] and keeps the entry, so a
+     * busy keystore never deletes a live token, nor looks like "no token" to a caller that would
+     * re-mint one on the server.
      */
-    suspend fun get(origin: String): DeviceToken? {
+    suspend fun lookup(origin: String): TokenLookup {
         val key = stringPreferencesKey(keyFor(origin))
-        val sealed = dataStore.data.first()[key] ?: return null
+        val sealed = dataStore.data.first()[key] ?: return TokenLookup.Absent
         return when (val opened = open(origin, sealed)) {
-            is Opened.Token -> opened.token
+            is Opened.Token -> TokenLookup.Present(opened.token)
             Opened.Dead -> {
                 dataStore.edit { if (it[key] == sealed) it.remove(key) }
-                null
+                TokenLookup.Absent
             }
-            Opened.Unavailable -> null
+            Opened.Unavailable -> TokenLookup.Unavailable
         }
     }
+
+    /** The origin's token, or null when it is absent or (transiently) unreadable — see [lookup]. */
+    suspend fun get(origin: String): DeviceToken? = (lookup(origin) as? TokenLookup.Present)?.token
 
     suspend fun put(origin: String, token: DeviceToken) {
         val plain = JSONObject().put("id", token.id).put("token", token.token).toString()

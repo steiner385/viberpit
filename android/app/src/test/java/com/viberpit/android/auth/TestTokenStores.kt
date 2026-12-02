@@ -12,4 +12,14 @@ object TestTokenStores {
         val key = softwareKey()
         return DeviceTokenStore.create(file, AesGcmTokenCipher { key })
     }
+
+    /** Wraps a working cipher; `failWith` makes decrypt throw until cleared. */
+    class FlakyCipher(private val real: TokenCipher) : TokenCipher {
+        var failWith: Exception? = null
+        override fun encrypt(plain: ByteArray, aad: ByteArray) = real.encrypt(plain, aad)
+        override fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray {
+            failWith?.let { throw it }
+            return real.decrypt(blob, aad)
+        }
+    }
 }

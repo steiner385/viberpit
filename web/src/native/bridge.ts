@@ -24,7 +24,10 @@ export interface NativeBridge {
   /** JSON array of capability names, e.g. `[]` or `["notifications"]`. */
   capabilities(): Promise<string>
   storeDeviceToken(tokenId: string, token: string): Promise<void>
-  /** `"true"` / `"false"`. */
+  /**
+   * `"true"` / `"false"`. Rejects when the shell cannot read its store (a transient
+   * Keystore failure): that is not "no token", so the handshake must not mint.
+   */
   hasDeviceToken(): Promise<string>
 }
 

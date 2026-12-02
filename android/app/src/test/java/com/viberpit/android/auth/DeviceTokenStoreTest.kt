@@ -83,27 +83,25 @@ class DeviceTokenStoreTest {
         assertFalse(DeviceToken("id-a", "ccas2:SECRET").toString().contains("SECRET"))
     }
 
-    /** Wraps a working cipher; `failWith` makes decrypt throw until cleared. */
-    private class FlakyCipher(private val real: TokenCipher) : TokenCipher {
-        var failWith: Exception? = null
-        override fun encrypt(plain: ByteArray, aad: ByteArray) = real.encrypt(plain, aad)
-        override fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray {
-            failWith?.let { throw it }
-            return real.decrypt(blob, aad)
-        }
-    }
-
-    @Test fun transientKeystoreFailureReadsAsAbsentButKeepsTheToken() = runBlocking {
+    @Test fun transientKeystoreFailureIsUnavailableAndKeepsTheToken() = runBlocking {
         val key = TestTokenStores.softwareKey()
-        val cipher = FlakyCipher(AesGcmTokenCipher { key })
+        val cipher = TestTokenStores.FlakyCipher(AesGcmTokenCipher { key })
         val store = DeviceTokenStore.create(newFile(), cipher)
         store.put(a, DeviceToken("id-a", "ccas2:aaa"))
         for (transient in listOf(java.security.KeyStoreException("busy"), java.security.ProviderException("vendor"))) {
             cipher.failWith = transient
+            assertEquals(TokenLookup.Unavailable, store.lookup(a))
             assertNull(store.get(a))
             cipher.failWith = null
-            assertEquals(DeviceToken("id-a", "ccas2:aaa"), store.get(a))
+            assertEquals(TokenLookup.Present(DeviceToken("id-a", "ccas2:aaa")), store.lookup(a))
         }
+    }
+
+    @Test fun lookupDistinguishesAbsentFromDead() = runBlocking {
+        val store = TestTokenStores.create(newFile())
+        assertEquals(TokenLookup.Absent, store.lookup(a))
+        store.dataStore.edit { it[stringPreferencesKey(DeviceTokenStore.keyFor(a))] = "%%%not-base64" }
+        assertEquals(TokenLookup.Absent, store.lookup(a))
     }
 
     @Test fun corruptEntryIsDropped() = runBlocking {
