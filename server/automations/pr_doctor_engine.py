@@ -428,10 +428,17 @@ def mechanical_retry_due(rearmed: dict, action: RecoveryAction,
     is still in the same failure at the same head ``MECHANICAL_RETRY_AFTER`` later,
     e.g. a ``stuck_enqueue`` re-arm that GitHub dropped again. Retries spend the
     normal ``total_mechanical`` budget, so ``plan_recovery`` still gives up at the
-    cap. A missing/unparseable ``ACTED_AT`` fails closed. Pure."""
+    cap. A missing ``ACTED_AT`` is a pre-#3596 attempt and is due; an unparseable one fails
+    closed. Pure."""
     if not isinstance(action, Mechanical):
         return False
-    acted = _parse_ts(rearmed.get(ACTED_AT))
+    raw = rearmed.get(ACTED_AT)
+    if not raw:
+        # An attempt recorded before ``last_action_at`` existed (pre-#3596) can
+        # never produce one, so failing closed stranded those PRs behind the
+        # per-head dedupe for good (#3601). It is older than any cooldown.
+        return True
+    acted = _parse_ts(raw)
     if acted is None:
         return False
     return (now or datetime.now(timezone.utc)) - acted >= MECHANICAL_RETRY_AFTER
@@ -481,6 +488,26 @@ def stale_dispatch_reason(kind: str, snapshot: PullRequestInfo,
     if kind in ("failing_ci", "merge_conflict") and classify(live) != kind:
         return "resolved"
     return None
+
+
+def repo_in_scope(repo: str, url: str | None, scope) -> bool:
+    """Whether a PR belongs to the ``enabled_repos`` *scope* (None/empty = all).
+
+    Matches the mirrored *repo* name, and also the repo named by the PR's own URL
+    (#3601). A renamed repository stays mirrored under its OLD name while GitHub
+    serves the PR's URL under the NEW one, and the picker only offers the new name,
+    so keying on the mirrored name alone meant a selected repo never matched.
+    Case-insensitive: GitHub slugs are. Pure."""
+    if not scope:
+        return True
+    wanted = {r.lower() for r in scope if isinstance(r, str)}
+    if repo.lower() in wanted:
+        return True
+    parts = (url or "").split("/")
+    # https://github.com/<owner>/<name>/pull/<n>
+    if len(parts) >= 5 and parts[2].lower().endswith("github.com") and parts[3] and parts[4]:
+        return f"{parts[3]}/{parts[4]}".lower() in wanted
+    return False
 
 
 def target_terminal(info: PullRequestInfo) -> bool:

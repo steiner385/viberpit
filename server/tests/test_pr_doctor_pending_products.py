@@ -6,6 +6,7 @@ Reuses the ``_build_orch``/file-DB pattern from ``test_pr_doctor_sweep.py``.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 
 from dataclasses import replace
 
@@ -266,7 +267,10 @@ def test_a_branch_update_already_done_at_this_head_does_not_gate(monkeypatch, tm
         orch = _build_orch(cache={("o/r", "feat/x"): behind}, pairs=[("o/r", "feat/x")])
         await orch._pr_doctor_ctx.set_target_state(
             "o/r#7", {"last_head_sha": _HEAD, "last_failure": "out_of_date",
-                      "last_action_sha": _HEAD, "mechanical_attempts": 1, "total_mechanical": 1})
+                      "last_action_sha": _HEAD, "mechanical_attempts": 1, "total_mechanical": 1,
+                      # A recorded attempt carries its time (#3594); one without is a
+                      # pre-#3596 legacy attempt and is due a retry (#3601).
+                      "last_action_at": datetime.now(timezone.utc).isoformat()})
 
         assert await orch._pr_doctor_pending_products() == {}
 
