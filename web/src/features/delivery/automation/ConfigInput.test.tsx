@@ -101,8 +101,24 @@ describe('ConfigInput', () => {
       mockRepos.data = [{ nameWithOwner: 'o/a' }]
       render(<ConfigInput field={repoField()} value={['o/gone']} onChange={vi.fn()} />)
       expect(screen.getByText('o/gone')).toBeInTheDocument()
-      expect(screen.getByText('not found')).toBeInTheDocument()
+      expect(screen.getByText('not a managed repo / unavailable')).toBeInTheDocument()
       expect(screen.getByText('1 of 1 selected')).toBeInTheDocument()
+    })
+
+    it('lets the operator untick an invisible saved repo (ghostdriver case)', () => {
+      mockRepos.data = [{ nameWithOwner: 'o/a' }]
+      const onChange = vi.fn()
+      render(<ConfigInput field={repoField()} value={['steiner385/ghostdriver-mcp']} onChange={onChange} />)
+      fireEvent.click(screen.getByRole('checkbox', { name: 'steiner385/ghostdriver-mcp' }))
+      expect(onChange).toHaveBeenCalledWith('enabled_repos', [])
+    })
+
+    it('Select none yields [] even when the saved value holds an unlisted repo', () => {
+      mockRepos.data = []
+      const onChange = vi.fn()
+      render(<ConfigInput field={repoField()} value={['steiner385/ghostdriver-mcp', 'o/a']} onChange={onChange} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Select none' }))
+      expect(onChange).toHaveBeenCalledWith('enabled_repos', [])
     })
   })
 })

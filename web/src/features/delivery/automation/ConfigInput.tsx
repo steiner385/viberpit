@@ -68,7 +68,7 @@ function RepoMultiselect({ field, value, onChange }: FieldValueProps) {
               onChange={() => toggle(name)}
             />
             {stale.includes(name) && (
-              <Badge tone="warning">not found</Badge>
+              <Badge tone="warning">not a managed repo / unavailable</Badge>
             )}
           </div>
         ))}
