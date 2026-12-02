@@ -54,8 +54,15 @@ def _scan_lines(lines: Iterable[str]) -> tuple[str | None, str | None]:
     return custom, auto
 
 
-def read_ai_title_from_file(path: str | Path) -> str | None:
-    """Read the best title from a single transcript file path, or ``None``. Never raises."""
+def read_ai_title_from_file(path: str | Path, *, ignore_custom: str | None = None) -> str | None:
+    """Read the best title from a single transcript file path, or ``None``. Never raises.
+
+    ``ignore_custom`` is the name the session already holds. ViberPit pushes that name
+    to an open Remote Control bridge (#3604), and the CLI records each push as a
+    ``customTitle``. That echo would otherwise beat every other title, so a session
+    pushed while still "New Session" kept the name forever. A custom title equal to
+    it is treated as absent; a different one (a real rename in the CLI) still wins.
+    """
     if not path:
         return None
     try:
@@ -66,6 +73,8 @@ def read_ai_title_from_file(path: str | Path) -> str | None:
     except Exception:  # never raise into the session loop
         log.warning("read_ai_title_from_file failed for %s", path, exc_info=True)
         return None
+    if ignore_custom is not None and custom == ignore_custom.strip():
+        custom = None
     return custom or auto
 
 

@@ -51,6 +51,42 @@ def test_custom_title_wins_over_ai_title(tmp_path):
     assert read_ai_title(tmp_path, "sid2") == "My Renamed Session"
 
 
+def test_own_echoed_custom_title_is_ignored(tmp_path):
+    """#3604 pushes the session's name to the Remote Control bridge, and the CLI
+    records every push as a ``customTitle``. Read back, that echo of the name we
+    already hold beat everything else, so a session pushed while still "New Session"
+    kept that name forever (2026-12-02). An echo of the current name is not a title."""
+    from server.sessions.titles import read_ai_title_from_file
+    _write(tmp_path, "sid-echo", [
+        {"type": "custom-title", "customTitle": "New Session"},
+        {"type": "custom-title", "customTitle": "New Session"},
+    ])
+    path = tmp_path / "projects" / "encoded-cwd" / "sid-echo.jsonl"
+    assert read_ai_title_from_file(path, ignore_custom="New Session") is None
+    # Without an echo to ignore, the custom title still wins (manual CLI rename).
+    assert read_ai_title_from_file(path) == "New Session"
+
+
+def test_echo_ignored_falls_through_to_ai_title(tmp_path):
+    from server.sessions.titles import read_ai_title_from_file
+    _write(tmp_path, "sid-echo2", [
+        {"ai-title": "Fix the login bug"},
+        {"customTitle": "New Session"},
+    ])
+    path = tmp_path / "projects" / "encoded-cwd" / "sid-echo2.jsonl"
+    assert read_ai_title_from_file(path, ignore_custom="New Session") == "Fix the login bug"
+
+
+def test_custom_title_different_from_current_name_still_wins(tmp_path):
+    from server.sessions.titles import read_ai_title_from_file
+    _write(tmp_path, "sid-rename", [
+        {"ai-title": "auto title"},
+        {"customTitle": "My Renamed Session"},
+    ])
+    path = tmp_path / "projects" / "encoded-cwd" / "sid-rename.jsonl"
+    assert read_ai_title_from_file(path, ignore_custom="New Session") == "My Renamed Session"
+
+
 def test_summary_key_supported(tmp_path):
     _write(tmp_path, "sid4", [{"type": "summary", "summary": "Refactor parser"}])
     assert read_ai_title(tmp_path, "sid4") == "Refactor parser"

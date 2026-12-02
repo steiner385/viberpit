@@ -81,6 +81,29 @@ def test_titling_sweep_generates_title_when_no_ai_title(tmp_path):
     assert seen["account"] == "acct1"
 
 
+def test_titling_sweep_ignores_the_cli_echo_of_our_own_bridge_title(tmp_path):
+    """#3604 pushes the session name to an open Remote Control bridge, and the CLI
+    records each push as a ``customTitle``. A session pushed while still "New
+    Session" read that echo back as a user-set title equal to its name, never reached
+    the generator, and kept "New Session" for good (2026-12-02)."""
+    transcript = tmp_path / "claude-s1.jsonl"
+    transcript.write_text(
+        '{"type":"user","message":{"role":"user","content":"fix the windows icons"}}\n'
+        '{"type":"custom-title","customTitle":"New Session","sessionId":"claude-s1"}\n'
+    )
+
+    async def stub_title_fn(prompts, *, account, cwd):
+        return "Fix Windows icons"
+
+    async def run():
+        orch = await _build_orch(tmp_path, title_fn=stub_title_fn, cwd=str(tmp_path))
+        orch.transcript_path = lambda sid: str(transcript)
+        await orch._titling_sweep()
+        return orch.record("s1").name
+
+    assert asyncio.run(run()) == "Fix Windows icons"
+
+
 def test_titling_sweep_prefers_ai_title_over_generator(tmp_path):
     """When Claude *did* write an ai-title, the generator must not be called."""
     transcript = tmp_path / "claude-s1.jsonl"
