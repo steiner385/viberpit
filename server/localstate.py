@@ -6,7 +6,7 @@ of the authority's directory. Two instances were fixed by moving the default
 (``CODEX_HOME``, #1005; the JSON log dir, #1010). The remaining two are SQLite
 files — the dev app DB (``server/config.py``) and ``pipeline_history.db``
 (``server/pipeline/history_migrate.py:default_dest``) — that are local today only
-because the edge happens to run on dobby, where the store is not a mount.
+because the edge happens to run on the primary, where the store is not a mount.
 
 Their defaults stay where they are (moving them would orphan existing data);
 instead each is checked when it is opened, so "never on a share" is a property of
