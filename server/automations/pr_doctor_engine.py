@@ -337,6 +337,12 @@ ACTED_HEADS = "acted_heads"
 # session is gone and CI has failed again behind it. Kept across the recovery
 # clear alongside ``acted_heads``.
 ACTED_SESSION = "last_action_session"
+# When PR Doctor last dispatched a MECHANICAL action (#3594). A mechanical attempt
+# has no session whose end can lift the per-head dedupe, so the lift is time-based:
+# once ``MECHANICAL_RETRY_AFTER`` has passed and the PR is still in the same failure
+# at the same head, the attempt demonstrably did not work.
+ACTED_AT = "last_action_at"
+MECHANICAL_RETRY_AFTER = timedelta(minutes=10)
 
 def apply_rearm(state: dict, info: PullRequestInfo) -> dict:
     """Reset attempt counters when the PR changed in a way that deserves fresh
@@ -376,6 +382,8 @@ def record_attempt(state: dict, action, head_sha: str) -> dict:
         # Monotonic, re-arm-immune ceiling — total distinct session injections.
         out["total_attempts"] = out.get("total_attempts", 0) + 1
     out["last_action_sha"] = head_sha
+    if isinstance(action, Mechanical):
+        out[ACTED_AT] = datetime.now(timezone.utc).isoformat()
     if head_sha:
         out[ACTED_HEADS] = {**(out.get(ACTED_HEADS) or {}), action.kind: head_sha}
     return out
@@ -410,6 +418,23 @@ def acted_at_head(rearmed: dict, action: RecoveryAction, head_sha: str | None) -
     attempts = (rearmed.get("mechanical_attempts", 0) if isinstance(action, Mechanical)
                 else rearmed.get("attempts", 0))
     return attempts > 0
+
+
+def mechanical_retry_due(rearmed: dict, action: RecoveryAction,
+                         now: datetime | None = None) -> bool:
+    """True when a Mechanical action's per-head dedupe should lift (#3594).
+
+    The earlier attempt finished (mechanical attempts are synchronous) and the PR
+    is still in the same failure at the same head ``MECHANICAL_RETRY_AFTER`` later,
+    e.g. a ``stuck_enqueue`` re-arm that GitHub dropped again. Retries spend the
+    normal ``total_mechanical`` budget, so ``plan_recovery`` still gives up at the
+    cap. A missing/unparseable ``ACTED_AT`` fails closed. Pure."""
+    if not isinstance(action, Mechanical):
+        return False
+    acted = _parse_ts(rearmed.get(ACTED_AT))
+    if acted is None:
+        return False
+    return (now or datetime.now(timezone.utc)) - acted >= MECHANICAL_RETRY_AFTER
 
 
 def failed_after(info: PullRequestInfo, since: datetime | None) -> bool:
