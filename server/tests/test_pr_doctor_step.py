@@ -1454,3 +1454,63 @@ async def test_3592_redispatch_stays_bounded_by_the_attempt_cap(monkeypatch, tmp
 
     assert await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None) is False
     assert len(spawns) == 1
+
+
+# ---------------------------------------------------------------------------
+# #3594: a mechanical attempt that finished without fixing the PR is retried.
+
+def test_3594_mechanical_retry_due_only_after_cooldown_and_for_mechanical():
+    from datetime import datetime, timedelta, timezone
+    from server.automations import pr_doctor_engine as engine
+    mech = engine.Mechanical("stuck_enqueue")
+    state = engine.record_attempt({}, mech, "sha1")
+    assert state[engine.ACTED_AT]
+    now = datetime.now(timezone.utc)
+    assert not engine.mechanical_retry_due(state, mech, now)
+    later = now + engine.MECHANICAL_RETRY_AFTER + timedelta(seconds=1)
+    assert engine.mechanical_retry_due(state, mech, later)
+    assert not engine.mechanical_retry_due(state, engine.SessionFix("failing_ci"), later)
+    assert not engine.mechanical_retry_due({}, mech, later)  # no timestamp: closed
+
+
+@pytest.mark.asyncio
+async def test_3594_stuck_enqueue_dedupe_lifts_after_cooldown_until_cap(monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from server.automations import pr_doctor_engine as engine
+    orch = _build_orch(_pr(head_sha="sha1"), has_driver=False)
+    mech = engine.Mechanical("stuck_enqueue")
+    old = (datetime.now(timezone.utc) - engine.MECHANICAL_RETRY_AFTER
+           - timedelta(minutes=1)).isoformat()
+    state = engine.record_attempt({}, mech, "sha1")
+    assert await orch._pr_doctor_ended_session_redispatch(state, mech, _pr(head_sha="sha1")) is None
+    state[engine.ACTED_AT] = old
+    assert await orch._pr_doctor_ended_session_redispatch(
+        state, mech, _pr(head_sha="sha1")) == "mechanical"
+    # The retry spends the normal budget: at the cap the plan is GiveUp.
+    capped = {**state, "total_mechanical": 2}
+    assert isinstance(engine.plan_recovery("stuck_enqueue", "auto",
+                                           {"auto_fix_stuck_enqueue": True}, capped),
+                      engine.GiveUp)
+
+
+# ---------------------------------------------------------------------------
+# #3595: gave_up is reported once per (PR, head, failure), not every tick.
+
+@pytest.mark.asyncio
+async def test_3595_gave_up_emitted_once_across_ticks(monkeypatch, tmp_path):
+    from server.db import db_session
+    from server.db.models import AutomationTargetState
+    await _init_pr_doctor_db(tmp_path)
+    await _set_mode(monkeypatch, "auto")
+    pr = _pr(checks="failing", head_sha="sha1")
+    orch = _build_orch(pr, has_driver=False)
+    _install_spawn_recorder(orch, [])
+    _live(orch, None)
+    async with db_session() as db:
+        db.add(AutomationTargetState(automation_id="pr-doctor", target="o/r#7",
+                                     state={"total_attempts": 3, "last_head_sha": "sha1",
+                                            "last_failure": "failing_ci"}))
+    for _ in range(4):
+        await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None)
+    events = await orch._pr_doctor_ctx.list_events(target="o/r#7")
+    assert len([e for e in events if e["kind"] == "gave_up"]) == 1

@@ -11683,7 +11683,7 @@ class SessionOrchestrator:
             except (TypeError, ValueError):
                 return 0  # a garbage value must never raise inside the poller
 
-        from server.automations.pr_doctor_engine import ACTED_HEADS, ACTED_SESSION
+        from server.automations.pr_doctor_engine import ACTED_AT, ACTED_HEADS, ACTED_SESSION
         carry: dict = {"lifetime_attempts": _n("lifetime_attempts") + _n("total_attempts"),
                        "lifetime_mechanical": _n("lifetime_mechanical") + _n("total_mechanical")}
         if not (carry["lifetime_attempts"] or carry["lifetime_mechanical"]):
@@ -11695,6 +11695,8 @@ class SessionOrchestrator:
             carry[ACTED_HEADS] = dict(state[ACTED_HEADS])
             if state.get(ACTED_SESSION):  # #3592: who the dedupe is protecting
                 carry[ACTED_SESSION] = state[ACTED_SESSION]
+            if state.get(ACTED_AT):
+                carry[ACTED_AT] = state[ACTED_AT]
         return carry
 
     async def _backlog_pr_doctor_attempts_for(self, pr_ref: str) -> int | None:
@@ -20609,6 +20611,10 @@ class SessionOrchestrator:
         st = await self._pr_doctor_ctx.get_target_state(target)
         rearmed = engine.apply_rearm(st, info)
         failure_mode = engine.classify(info)
+        if failure_mode is None:
+            # Recovered: the gave-up episode is over, so a later break may report again.
+            self.__dict__.get("_pr_doctor_gave_up_seen", set()).difference_update(
+                {k for k in self.__dict__.get("_pr_doctor_gave_up_seen", ()) if k[0] == target})
         if failure_mode == "stuck_checks":
             await self._pr_doctor_alert_stuck_checks(repo, info, rec)
         action = engine.plan_recovery(failure_mode, mode, config, rearmed)
@@ -20630,15 +20636,18 @@ class SessionOrchestrator:
                 return False
         if engine.acted_at_head(rearmed, action, info.head_sha):
             ended = await self._pr_doctor_ended_session_redispatch(rearmed, action, info)
-            if ended is None or not isinstance(action, engine.SessionFix):
-                if isinstance(action, (engine.Mechanical, engine.SessionFix)):
-                    await self._pr_doctor_report_skip(
-                        target, action.kind, info.head_sha, "already_dispatched",
-                        f"skipped {action.kind} fix for {target}: already dispatched at this head")
+            if not isinstance(action, (engine.Mechanical, engine.SessionFix)):
                 return False
+            if ended is None:
+                await self._pr_doctor_report_skip(
+                    target, action.kind, info.head_sha, "already_dispatched",
+                    f"skipped {action.kind} fix for {target}: already dispatched at this head")
+                return False
+            why = ("the earlier attempt finished and the PR is still stuck at the same head"
+                   if isinstance(action, engine.Mechanical)
+                   else f"session {ended} ended and CI failed again at the same head")
             await self._pr_doctor_ctx.emit(
-                "info", f"re-dispatching {action.kind} fix for {target}: session {ended} "
-                        "ended and CI failed again at the same head",
+                "info", f"re-dispatching {action.kind} fix for {target}: {why}",
                 kind="redispatch", target=target,
                 detail={"ended_session": ended, "failure": action.kind,
                         "head_sha": info.head_sha})
@@ -20660,13 +20669,22 @@ class SessionOrchestrator:
             if token:
                 await self._pr_doctor_ctx.compare_target_state(target, st,
                                                                {**rearmed, "gave_up": True})
-            await self._pr_doctor_ctx.emit("warn", f"gave up auto-fixing {target}",
-                                          kind="gave_up", target=target)
+            # Once per (target, head, failure) episode (#3595): without this every
+            # sweep tick re-emitted the warn (40+ in an hour) and re-notified.
+            gave_up_seen: set = self.__dict__.setdefault("_pr_doctor_gave_up_seen", set())
+            key = (target, info.head_sha, failure_mode)
+            if key not in gave_up_seen:
+                gave_up_seen.add(key)
+                await self._pr_doctor_ctx.emit("warn", f"gave up auto-fixing {target}",
+                                              kind="gave_up", target=target)
         return False
 
     async def _pr_doctor_ended_session_redispatch(self, rearmed: dict, action,
                                                   info: PullRequestInfo) -> str | None:
         """The ended session id when the per-head dedupe should lift, else None (#3592).
+
+        A Mechanical action has no session: it returns the marker ``"mechanical"``
+        once ``engine.mechanical_retry_due`` (#3594); caps still apply upstream.
 
         ``acted_at_head`` protects a head while the session PR Doctor dispatched for
         it is working. A completion archive can end that session while its CI run is
@@ -20682,6 +20700,9 @@ class SessionOrchestrator:
         A missing row (deleted session) has no end time, so it fails closed."""
         from server.automations import pr_doctor_engine as engine
         from server.automations.claim_liveness import is_dead_status
+        if isinstance(action, engine.Mechanical):
+            # #3594: no session to wait on; the per-head dedupe lifts on a cooldown.
+            return "mechanical" if engine.mechanical_retry_due(rearmed, action) else None
         if not (isinstance(action, engine.SessionFix) and action.kind == "failing_ci"):
             return None
         sid = rearmed.get(engine.ACTED_SESSION)
