@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext is permitted at the platform layer because this XML cannot express a
+  CIDR (Tailscale's 100.64.0.0/10). The enforcement point is ServerUrl.normalize:
+  it refuses every http origin outside the allowed ranges, and the WebView host
+  refuses any origin normalize would refuse.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
