@@ -27,6 +27,7 @@ import com.viberpit.android.push.PushState
 fun PushStatusBanner(
     state: PushState?,
     onGetNtfy: () -> Unit,
+    onTryAgain: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -36,6 +37,7 @@ fun PushStatusBanner(
             Text(text, style = MaterialTheme.typography.bodyMedium)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 if (PushBanner.offersNtfy(state)) TextButton(onClick = onGetNtfy) { Text(PushBanner.GET_NTFY) }
+                if (PushBanner.offersRetry(state)) TextButton(onClick = onTryAgain) { Text(PushBanner.TRY_AGAIN) }
                 TextButton(onClick = onDismiss) { Text("Dismiss") }
             }
         }

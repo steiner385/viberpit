@@ -42,6 +42,7 @@ sealed interface PushState {
 /** The in-app banner's copy: every state but [PushState.Active] says why there are no notifications. */
 object PushBanner {
     const val GET_NTFY = "Get ntfy"
+    const val TRY_AGAIN = "Try again"
 
     /** ntfy's Play Store id (verified against its Play listing). */
     const val NTFY_PACKAGE = "io.heckel.ntfy"
@@ -55,4 +56,7 @@ object PushBanner {
     }
 
     fun offersNtfy(state: PushState?): Boolean = state == PushState.NoDistributor
+
+    /** Errors (a cancelled distributor picker among them) can be retried without restarting the app. */
+    fun offersRetry(state: PushState?): Boolean = state is PushState.Error
 }

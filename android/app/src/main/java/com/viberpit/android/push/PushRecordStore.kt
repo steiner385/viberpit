@@ -28,10 +28,20 @@ class PushRecordStore private constructor(private val dataStore: DataStore<Prefe
     fun state(origin: String): Flow<PushState?> =
         dataStore.data.map { decode(it[keyFor(origin)])?.state }.distinctUntilChanged()
 
-    suspend fun put(origin: String, record: PushRecord) {
-        val json = JSONObject().put("state", PushState.encode(record.state))
-        record.endpoint?.let { json.put("endpoint", it) }
-        dataStore.edit { it[keyFor(origin)] = json.toString() }
+    suspend fun put(origin: String, record: PushRecord) = update(origin) { record }
+
+    /**
+     * Read-modify-write in one DataStore transaction, so concurrent writers (the push service's
+     * callbacks and the activity's register) never overwrite each other's endpoint. [change]
+     * returning null leaves the entry as it was.
+     */
+    suspend fun update(origin: String, change: (PushRecord?) -> PushRecord?) {
+        dataStore.edit { prefs ->
+            val next = change(decode(prefs[keyFor(origin)])) ?: return@edit
+            val json = JSONObject().put("state", PushState.encode(next.state))
+            next.endpoint?.let { json.put("endpoint", it) }
+            prefs[keyFor(origin)] = json.toString()
+        }
     }
 
     suspend fun clear(origin: String) {

@@ -101,6 +101,10 @@ class WebHostActivity : ComponentActivity() {
                         PushStatusBanner(
                             state = state,
                             onGetNtfy = { openNtfyListing(this@WebHostActivity) },
+                            onTryAgain = {
+                                dismissedPushState = null
+                                origin?.let { registerPush(it) }
+                            },
                             onDismiss = { dismissedPushState = state },
                         )
                     }
@@ -179,7 +183,11 @@ class WebHostActivity : ComponentActivity() {
         if (halted || !revalidation.shouldRun(SystemClock.elapsedRealtime())) return
         lifecycleScope.launch {
             val cleared = DeviceAuth(DeviceTokenStore.get(applicationContext)).revalidate(server)
-            if (cleared && !halted && origin == server) webView.reload()
+            if (!cleared) return@launch
+            // The token is gone: reset this server's push record, or capabilities() keeps claiming
+            // "notifications" and the web hides its own toggle. No picker, no server call.
+            pushRegistrar.register(server)
+            if (!halted && origin == server) webView.reload()
         }
     }
 
@@ -381,17 +389,18 @@ class WebHostActivity : ComponentActivity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
 
     /**
-     * Registers [server]'s push once a device token exists (before the handshake mints one there
-     * is nothing to authenticate with; [NativeBridge] calls back when it does). A 401 cleared the
-     * token: reload so this page's handshake mints a fresh one.
+     * Registers [server]'s push (before the handshake mints a token there is nothing to
+     * authenticate with; [NativeBridge] calls back when it does). A push 401 cleared the token:
+     * reload so this page's handshake mints a fresh one.
      */
     private fun registerPush(server: String) {
         if (pushJob?.isActive == true) return
         pushJob = lifecycleScope.launch {
-            val tokens = DeviceTokenStore.get(applicationContext)
-            if (tokens.get(server) == null) return@launch
+            // Also runs with no token: register() then resets a stale Active record (a 401 from
+            // revalidate cleared the token) and otherwise writes nothing.
+            val hadToken = DeviceTokenStore.get(applicationContext).get(server) != null
             val state = pushRegistrar.register(server)
-            if (state == PushState.NeedsSignIn && !pushReloaded && !halted && origin == server) {
+            if (hadToken && state == PushState.NeedsSignIn && !pushReloaded && !halted && origin == server) {
                 pushReloaded = true
                 webView.reload()
             }

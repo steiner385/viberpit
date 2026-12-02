@@ -48,4 +48,12 @@ class PushStateTest {
         assertTrue(PushBanner.offersNtfy(PushState.NoDistributor))
         for (state in all - PushState.NoDistributor) assertFalse("$state", PushBanner.offersNtfy(state))
     }
+
+    @Test fun onlyErrorsOfferTryAgain() {
+        // A cancelled distributor picker is an Error: "Try again" re-runs registration without a cold start.
+        assertEquals("Try again", PushBanner.TRY_AGAIN)
+        assertTrue(PushBanner.offersRetry(PushState.Error("no push app was chosen.")))
+        for (state in all.filter { it !is PushState.Error }) assertFalse("$state", PushBanner.offersRetry(state))
+        assertFalse(PushBanner.offersRetry(null))
+    }
 }

@@ -3,6 +3,7 @@ package com.viberpit.android.push
 import android.content.Context
 import com.viberpit.android.auth.DeviceAuth
 import com.viberpit.android.auth.DeviceTokenStore
+import com.viberpit.android.auth.TokenLookup
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,14 +43,19 @@ class PushRegistrar(
      * stored state then stands until [onNewEndpoint] or [onRegistrationFailed] answers.
      */
     suspend fun register(origin: String): PushState? {
-        if (tokens.get(origin) == null) return save(origin, PushState.NeedsSignIn)
+        when (tokens.lookup(origin)) {
+            TokenLookup.Absent -> return tokenGone(origin)
+            // Never call without the bearer: the 401 would clear a token that is only unreadable now.
+            TokenLookup.Unavailable -> return save(origin, PushState.Error(KEYSTORE_BUSY))
+            is TokenLookup.Present -> Unit
+        }
         // Before any server call: with no distributor there is nothing to register.
         if (!connector.hasDistributor()) return save(origin, PushState.NoDistributor)
 
         val config = when (val r = get(origin, CONFIG_PATH)) {
             is Outcome.Ok -> r.json
             Outcome.Unauthorized -> return signedOut(origin)
-            is Outcome.Failed -> return save(origin, PushState.Error(r.message))
+            is Outcome.Failed -> return failed(origin, r)
         }
         val webpush = config.optJSONObject("nativeApp")?.optJSONObject("push")?.optBoolean("webpush", false) ?: false
         if (!webpush) return save(origin, PushState.ServerHasNoPush)
@@ -57,7 +63,7 @@ class PushRegistrar(
         val pushConfig = when (val r = get(origin, PUSH_CONFIG_PATH)) {
             is Outcome.Ok -> r.json
             Outcome.Unauthorized -> return signedOut(origin)
-            is Outcome.Failed -> return save(origin, PushState.Error(r.message))
+            is Outcome.Failed -> return failed(origin, r)
         }
         val vapid = if (pushConfig.isNull("vapidPublicKey")) "" else pushConfig.optString("vapidPublicKey")
         if (vapid.isBlank() || !pushConfig.optBoolean("enabled", false)) return save(origin, PushState.ServerHasNoPush)
@@ -74,11 +80,19 @@ class PushRegistrar(
 
     /** The distributor's endpoint for [origin]: subscribe it on the server (`POST /api/push/subscribe`). */
     suspend fun onNewEndpoint(origin: String, endpoint: String, p256dh: String?, authSecret: String?): PushState {
+        when (tokens.lookup(origin)) {
+            // A removed or signed-out server: release the stray endpoint, write nothing.
+            TokenLookup.Absent -> {
+                connector.unregister(origin)
+                return PushState.NeedsSignIn
+            }
+            TokenLookup.Unavailable -> return save(origin, PushState.Error(KEYSTORE_BUSY))
+            is TokenLookup.Present -> Unit
+        }
         if (p256dh.isNullOrEmpty() || authSecret.isNullOrEmpty()) {
             // The server only sends RFC 8291 encrypted Web Push; without keys nothing could be read.
             return save(origin, PushState.Error("your push app gave no encryption keys."))
         }
-        if (tokens.get(origin) == null) return save(origin, PushState.NeedsSignIn)
         val body = JSONObject()
             .put("endpoint", endpoint)
             .put("keys", JSONObject().put("p256dh", p256dh).put("auth", authSecret))
@@ -87,19 +101,24 @@ class PushRegistrar(
         val request = Request.Builder().url("$origin$SUBSCRIBE_PATH").post(body).build()
         return when (val r = send(origin, request)) {
             is Outcome.Ok -> {
-                val previous = records.get(origin)?.endpoint
-                if (previous != null && previous != endpoint) deleteSubscription(origin, previous)
-                save(origin, PushState.Active, endpoint)
+                var previous: String? = null
+                records.update(origin) { old ->
+                    previous = old?.endpoint
+                    PushRecord(endpoint, PushState.Active)
+                }
+                previous?.takeIf { it != endpoint }?.let { deleteSubscription(origin, it) }
+                PushState.Active
             }
             Outcome.Unauthorized -> signedOut(origin)
-            is Outcome.Failed -> save(
-                origin,
-                PushState.Error(if (r.code == 409) "this push endpoint is registered to another account." else r.message),
-            )
+            is Outcome.Failed -> if (r.code == 409) {
+                save(origin, PushState.Error("this push endpoint is registered to another account."))
+            } else {
+                failed(origin, r, sameEndpoint = endpoint)
+            }
         }
     }
 
-    suspend fun onRegistrationFailed(origin: String, reason: FailedReason): PushState = save(
+    suspend fun onRegistrationFailed(origin: String, reason: FailedReason): PushState? = saveIfKnown(
         origin,
         PushState.Error(
             when (reason) {
@@ -112,7 +131,10 @@ class PushRegistrar(
     )
 
     /** The distributor dropped this registration: the server row is dead, remove it. */
-    suspend fun onUnregistered(origin: String): PushState {
+    suspend fun onUnregistered(origin: String): PushState? {
+        // App-initiated UnifiedPush.unregister deletes the connector's token first, so the
+        // distributor's answer is dropped by the connector; this guards an event already queued.
+        if (tokens.lookup(origin) == TokenLookup.Absent) return null
         records.get(origin)?.endpoint?.let { deleteSubscription(origin, it) }
         val state = if (connector.hasDistributor()) {
             PushState.Error("your push app stopped notifications for this server.")
@@ -146,9 +168,39 @@ class PushRegistrar(
         return save(origin, PushState.NeedsSignIn, endpoint = null)
     }
 
-    /** Records [state], keeping the endpoint the server holds (a later [unregister] still deletes it). */
-    private suspend fun save(origin: String, state: PushState): PushState =
-        save(origin, state, records.get(origin)?.endpoint)
+    /**
+     * No device token (cleared by a 401 anywhere — revalidate included — or never minted). A
+     * registration left from before is reset, so capabilities() stops claiming notifications;
+     * with nothing registered nothing is written (no banner before the first handshake).
+     */
+    private suspend fun tokenGone(origin: String): PushState {
+        val previous = records.get(origin) ?: return PushState.NeedsSignIn
+        if (previous.state != PushState.NeedsSignIn) connector.unregister(origin)
+        return save(origin, PushState.NeedsSignIn, endpoint = null)
+    }
+
+    /**
+     * A transport failure or 5xx while the server holds this phone's endpoint keeps
+     * [PushState.Active]: the subscription is still there. Anything else is an [PushState.Error].
+     * [sameEndpoint]: only a retry of the stored endpoint counts as "still held".
+     */
+    private suspend fun failed(origin: String, r: Outcome.Failed, sameEndpoint: String? = null): PushState {
+        val transient = r.code == null || r.code >= 500
+        val current = records.get(origin)
+        val held = current?.state == PushState.Active && current.endpoint != null &&
+            (sameEndpoint == null || sameEndpoint == current.endpoint)
+        return if (transient && held) PushState.Active else save(origin, PushState.Error(r.message))
+    }
+
+    /** [save] for connector callbacks: an origin with no device token (removed, signed out) is left alone. */
+    private suspend fun saveIfKnown(origin: String, state: PushState): PushState? =
+        if (tokens.lookup(origin) == TokenLookup.Absent) null else save(origin, state)
+
+    /** Records [state], keeping the endpoint the server holds (a later [unregister] still deletes it). One transaction. */
+    private suspend fun save(origin: String, state: PushState): PushState {
+        records.update(origin) { old -> PushRecord(old?.endpoint, state) }
+        return state
+    }
 
     private suspend fun save(origin: String, state: PushState, endpoint: String?): PushState {
         records.put(origin, PushRecord(endpoint, state))
@@ -189,7 +241,8 @@ class PushRegistrar(
         private const val CONFIG_PATH = "/api/config"
         private const val PUSH_CONFIG_PATH = "/api/push/config"
         private const val SUBSCRIBE_PATH = "/api/push/subscribe"
-        internal const val NO_PICK = "no push app was chosen. Reopen ViberPit to pick one."
+        private const val KEYSTORE_BUSY = "this phone couldn't read its sign-in just now. Try again."
+        internal const val NO_PICK = "no push app was chosen."
         private val JSON = "application/json".toMediaType()
 
         /** Callbacks from [PushService] outlive its 5 s binding; they run here. */

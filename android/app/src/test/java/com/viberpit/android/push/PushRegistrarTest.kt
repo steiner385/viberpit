@@ -4,7 +4,12 @@ import com.viberpit.android.auth.DeviceToken
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TestTokenStores
 import com.viberpit.android.server.ServerStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import org.unifiedpush.android.connector.FailedReason
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -262,5 +267,112 @@ class PushRegistrarTest {
         val records = records()
         assertTrue(records.claimNotificationPrompt())
         assertEquals(false, records.claimNotificationPrompt())
+    }
+
+    // --- review fixes ---
+
+    private suspend fun activeRecord(records: PushRecordStore) = records.put(origin, PushRecord(endpoint, PushState.Active))
+
+    @Test fun aTokenClearedElsewhereResetsAnActiveRegistration() = runBlocking {
+        // Revalidate's 401 clears the token outside the registrar; the next register() must not leave Active behind.
+        val tokens = signedIn()
+        val connector = FakeConnector()
+        val records = records()
+        activeRecord(records)
+        tokens.clear(origin)
+        assertEquals(PushState.NeedsSignIn, PushRegistrar(tokens, records, connector, client).register(origin))
+        assertEquals(PushRecord(null, PushState.NeedsSignIn), records.get(origin))
+        assertEquals(listOf(origin), connector.unregistered)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun noTokenAndNoRecordWritesNothing() = runBlocking {
+        // First run, before the handshake mints a token: no "sign in" banner flash, no stray record.
+        val records = records()
+        assertEquals(PushState.NeedsSignIn, PushRegistrar(tokens(), records, FakeConnector(), client).register(origin))
+        assertNull(records.get(origin))
+    }
+
+    @Test fun aNetworkBlipKeepsAnActiveRegistration() = runBlocking {
+        val records = records()
+        activeRecord(records)
+        val registrar = PushRegistrar(signedIn(), records, FakeConnector(), client)
+        server.shutdown()
+        assertEquals(PushState.Active, registrar.register(origin))
+        assertEquals(PushState.Active, registrar.onNewEndpoint(origin, endpoint, "k", "a"))
+        assertEquals(PushRecord(endpoint, PushState.Active), records.get(origin))
+    }
+
+    @Test fun aServerErrorKeepsAnActiveRegistration() = runBlocking {
+        configCode = 503
+        val records = records()
+        activeRecord(records)
+        assertEquals(PushState.Active, PushRegistrar(signedIn(), records, FakeConnector(), client).register(origin))
+        assertEquals(PushRecord(endpoint, PushState.Active), records.get(origin))
+    }
+
+    @Test fun aNetworkBlipWithoutARegistrationIsStillAnError() = runBlocking {
+        val registrar = PushRegistrar(signedIn(), records(), FakeConnector(), client)
+        server.shutdown()
+        assertTrue(registrar.register(origin) is PushState.Error)
+    }
+
+    @Test fun concurrentStateWritesNeverDropANewEndpoint() = runBlocking {
+        repeat(20) {
+            val records = records()
+            val registrar = PushRegistrar(signedIn(), records, FakeConnector(), client)
+            coroutineScope {
+                val failures = (1..10).map { async(Dispatchers.Default) { registrar.onRegistrationFailed(origin, FailedReason.NETWORK) } }
+                val post = async(Dispatchers.Default) { registrar.onNewEndpoint(origin, endpoint, "k", "a") }
+                (failures + post).awaitAll()
+            }
+            assertEquals(endpoint, records.get(origin)?.endpoint)
+        }
+    }
+
+    @Test fun callbacksForARemovedServerWriteNothing() = runBlocking {
+        // UnifiedPush.unregister deletes the connector token first, so the distributor's late UNREGISTERED
+        // is dropped by the connector; a callback already queued must still not resurrect the record.
+        val connector = FakeConnector()
+        val records = records()
+        val registrar = PushRegistrar(tokens(), records, connector, client)
+        registrar.onUnregistered(origin)
+        registrar.onRegistrationFailed(origin, FailedReason.INTERNAL_ERROR)
+        registrar.onNewEndpoint(origin, endpoint, "k", "a")
+        assertNull(records.get(origin))
+        assertEquals(0, server.requestCount)
+        assertEquals(listOf(origin), connector.unregistered) // the stray endpoint is released
+    }
+
+    @Test fun aLateUnregisteredNeverOverwritesNeedsSignIn() = runBlocking {
+        val tokens = signedIn()
+        val records = records()
+        val registrar = PushRegistrar(tokens, records, FakeConnector(installed = false), client)
+        records.put(origin, PushRecord(null, PushState.NeedsSignIn))
+        tokens.clear(origin)
+        registrar.onUnregistered(origin)
+        registrar.onRegistrationFailed(origin, FailedReason.NETWORK)
+        assertEquals(PushRecord(null, PushState.NeedsSignIn), records.get(origin))
+    }
+
+    @Test fun updateIsAtomicReadModifyWrite() = runBlocking {
+        val records = records()
+        records.update(origin) { PushRecord(endpoint, PushState.Active) }
+        records.update(origin) { old -> PushRecord(old?.endpoint, PushState.NoDistributor) }
+        assertEquals(PushRecord(endpoint, PushState.NoDistributor), records.get(origin))
+    }
+
+    @Test fun anUnreadableTokenNeverCallsTheServerOrClearsIt() = runBlocking {
+        val key = TestTokenStores.softwareKey()
+        val cipher = TestTokenStores.FlakyCipher(com.viberpit.android.auth.AesGcmTokenCipher { key })
+        val tokens = DeviceTokenStore.create(File(tmp.root, "t-${UUID.randomUUID()}.preferences_pb"), cipher)
+        tokens.put(origin, DeviceToken("tok-1", "ccas2:secret"))
+        cipher.failWith = java.security.KeyStoreException("busy")
+        val registrar = PushRegistrar(tokens, records(), FakeConnector(), client)
+        assertTrue(registrar.register(origin) is PushState.Error)
+        assertTrue(registrar.onNewEndpoint(origin, endpoint, "k", "a") is PushState.Error)
+        assertEquals(0, server.requestCount)
+        cipher.failWith = null
+        assertEquals(DeviceToken("tok-1", "ccas2:secret"), tokens.get(origin))
     }
 }
