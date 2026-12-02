@@ -1,6 +1,7 @@
 package com.viberpit.android.web
 
 import com.viberpit.android.web.NavigationPolicy.Decision
+import com.viberpit.android.web.NavigationPolicy.PageStart
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -58,5 +59,27 @@ class NavigationPolicyTest {
         assertEquals(true, NavigationPolicy.historyStaysOnOrigin(https, listOf("$https/a", "$https/b")))
         assertEquals(false, NavigationPolicy.historyStaysOnOrigin(https, listOf("$https/a", "https://evil.com/")))
         assertEquals(true, NavigationPolicy.historyStaysOnOrigin(https, emptyList()))
+    }
+
+    private fun start(url: String, halted: Boolean, origin: String? = https) =
+        NavigationPolicy.onMainFrameStart(origin, url, halted)
+
+    @Test fun mainFrameStartAcceptsSameOriginAndBouncesOffOrigin() {
+        assertEquals(PageStart.Accept, start("$https/sessions", halted = false))
+        assertEquals(PageStart.Bounce, start("https://evil.com/", halted = false))
+        assertEquals(PageStart.Bounce, start("about:blank", halted = false))
+    }
+
+    @Test fun haltedStillStopsOffOriginAndSameOriginLoads() {
+        // Halt must never fail open: off-origin starts are stopped, without re-entering the governor.
+        assertEquals(PageStart.Stop, start("https://evil.com/", halted = true))
+        assertEquals(PageStart.Stop, start("$https/sessions", halted = true))
+        // The one load the halt path itself issues.
+        assertEquals(PageStart.Accept, start(NavigationPolicy.HALTED_URL, halted = true))
+    }
+
+    @Test fun mainFrameStartFailsClosedWithoutAnOrigin() {
+        assertEquals(PageStart.Stop, start("https://evil.com/", halted = false, origin = null))
+        assertEquals(PageStart.Stop, start("$https/", halted = false, origin = null))
     }
 }

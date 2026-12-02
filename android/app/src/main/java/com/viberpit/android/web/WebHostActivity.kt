@@ -70,7 +70,8 @@ class WebHostActivity : ComponentActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (webView.canGoBack()) webView.goBack() else finish()
+                    // A halted host never walks back into the history that bounced it.
+                    if (!halted && webView.canGoBack()) webView.goBack() else finish()
                 }
             },
         )
@@ -154,13 +155,18 @@ class WebHostActivity : ComponentActivity() {
             override fun onPageStarted(v: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 pendingMic?.deny() // a mic prompt belongs to the page that asked
                 pendingMic = null
-                val server = origin ?: return
-                if (halted) return
-                if (NavigationPolicy.isSameOrigin(server, url)) {
-                    lastGoodUrl = url
-                    return
+                when (NavigationPolicy.onMainFrameStart(origin, url, halted)) {
+                    NavigationPolicy.PageStart.Accept -> {
+                        if (!halted) lastGoodUrl = url
+                        return
+                    }
+                    NavigationPolicy.PageStart.Stop -> {
+                        v.stopLoading()
+                        return
+                    }
+                    NavigationPolicy.PageStart.Bounce -> v.stopLoading()
                 }
-                v.stopLoading()
+                val server = origin ?: return
                 val step = governor.onBounce(SystemClock.elapsedRealtime())
                 if (step.openTab) route(url, true)
                 when (step.action) {
@@ -170,11 +176,7 @@ class WebHostActivity : ComponentActivity() {
                         lastGoodUrl = null
                         v.loadUrl(server)
                     }
-                    RedirectGovernor.Action.Halt -> {
-                        halted = true
-                        v.visibility = View.GONE
-                        errorView.visibility = View.VISIBLE
-                    }
+                    RedirectGovernor.Action.Halt -> halt(v)
                 }
             }
         }
@@ -236,6 +238,17 @@ class WebHostActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** Terminal: blank the WebView and drop its history; only the menu or back leaves this state. */
+    private fun halt(v: WebView) {
+        halted = true
+        lastGoodUrl = null
+        v.stopLoading()
+        v.loadUrl(NavigationPolicy.HALTED_URL)
+        v.clearHistory()
+        v.visibility = View.GONE
+        errorView.visibility = View.VISIBLE
     }
 
     private fun grantMic(request: PermissionRequest) =

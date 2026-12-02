@@ -25,6 +25,32 @@ object NavigationPolicy {
     fun recoveryUrl(serverOrigin: String, lastGood: String?): String =
         if (lastGood != null && isSameOrigin(serverOrigin, lastGood)) lastGood else serverOrigin
 
+    /** What the onPageStarted backstop does with a main-frame load. */
+    enum class PageStart {
+        /** Let it load. */
+        Accept,
+
+        /** Stop it; the governor decides where to go next. */
+        Bounce,
+
+        /** Stop it and do nothing else (halted, or no blessed origin yet). */
+        Stop,
+    }
+
+    /** The only page a halted host loads: it replaces whatever was showing. */
+    const val HALTED_URL = "about:blank"
+
+    /**
+     * Backstop decision for a main-frame start. Fails closed: without an origin nothing loads,
+     * and a halted host stops every start (same-origin too) except its own [HALTED_URL].
+     */
+    fun onMainFrameStart(serverOrigin: String?, url: String, halted: Boolean): PageStart = when {
+        serverOrigin == null -> PageStart.Stop
+        halted -> if (url == HALTED_URL) PageStart.Accept else PageStart.Stop
+        isSameOrigin(serverOrigin, url) -> PageStart.Accept
+        else -> PageStart.Bounce
+    }
+
     /** True when every restored history entry is on the server origin. */
     fun historyStaysOnOrigin(serverOrigin: String, urls: List<String>): Boolean =
         urls.all { isSameOrigin(serverOrigin, it) }
