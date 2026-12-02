@@ -502,6 +502,49 @@ def test_an_unreachable_github_still_persists_the_operators_repo_list():
         assert r.json()["config"]["enabled_repos"] == repos
 
 
+def test_expected_mismatch_refuses_the_whole_config_write():
+    with _client() as c:
+        r = c.patch("/api/automations/pr-doctor", headers=H, json={
+            "config": {"enabled_repos": ["acme/a"]}, "expected": {"enabled_repos": ["x/stale"]}})
+        assert r.status_code == 409
+        assert r.json()["detail"]["error"] == "config_expectation_mismatch"
+        rows = {a["id"]: a for a in c.get("/api/automations", headers=H).json()}
+        assert rows["pr-doctor"]["config"].get("enabled_repos") != ["acme/a"]
+
+
+def test_expected_matching_the_default_allows_the_write_and_empty_list_is_all_repos():
+    gh = _fake_gh({"acme/a": "acme/a"})
+    with _client() as c, patch.object(repo_canon.gitrepos, "_run_gh", gh):
+        r = c.patch("/api/automations/pr-doctor", headers=H, json={
+            "config": {"enabled_repos": ["acme/a"]}, "expected": {"enabled_repos": []}})
+        assert r.status_code == 200 and r.json()["config"]["enabled_repos"] == ["acme/a"]
+        r = c.patch("/api/automations/pr-doctor", headers=H, json={
+            "config": {"enabled_repos": []}, "expected": {"enabled_repos": ["acme/a"]}})
+        assert r.status_code == 200 and r.json()["config"]["enabled_repos"] == []
+
+
+def test_expected_write_validates_against_the_schema_and_repo_existence():
+    gh = _fake_gh({"acme/a": "acme/a"})
+    with _client() as c, patch.object(repo_canon.gitrepos, "_run_gh", gh):
+        r = c.patch("/api/automations/pr-doctor", headers=H, json={
+            "config": {"no_such_key": 1}, "expected": {"no_such_key": None}})
+        assert r.status_code == 409  # unknown key never matches
+        r = c.patch("/api/automations/pr-doctor", headers=H, json={
+            "config": {"enabled_repos": "not-a-list"}, "expected": {"enabled_repos": []}})
+        assert r.status_code == 422
+        r = c.patch("/api/automations/pr-doctor", headers=H, json={
+            "config": {"enabled_repos": ["acme/a", "acme/ghost"]},
+            "expected": {"enabled_repos": []}})
+        assert r.status_code == 422 and "acme/ghost" in r.json()["detail"]["message"]
+
+
+def test_expected_without_config_is_refused():
+    with _client() as c:
+        r = c.patch("/api/automations/pr-doctor", headers=H,
+                    json={"enabled": True, "expected": {"enabled_repos": []}})
+        assert r.status_code == 422
+
+
 def test_config_schema_publishes_the_editing_surface():
     """spec 2026-09-20 D7: a field owned by Delivery → Capacity says so on the wire,
     so the generic Config tab can render it read-only instead of as a second editor."""

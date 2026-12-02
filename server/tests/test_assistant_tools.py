@@ -2016,6 +2016,74 @@ def test_update_product_policy_is_operator_tier_and_a_mutation():
     assert route_allowed("PATCH", "/api/pm/projects/kindash/policy", operator=True) is True
 
 
+@pytest.mark.asyncio
+async def test_update_automation_config_patches_config_with_before_as_expected():
+    seen: dict = {}
+
+    def handler(req: httpx.Request):
+        seen["call"] = (req.method, req.url.path, json.loads(req.content))
+        return httpx.Response(200, json={"id": "pr-doctor", "enabled": True, "mode": "auto",
+                                         "config": {"enabled_repos": []}})
+    out = await _tool(_policy_tools(handler), "update_automation_config").handler(
+        {"id": "pr-doctor", "changes": {"enabled_repos": []},
+         "before": {"enabled_repos": ["o/a"]}, "mode": "auto"})
+    assert out.get("is_error") is not True
+    assert seen["call"] == ("PATCH", "/api/automations/pr-doctor",
+                            {"config": {"enabled_repos": []},
+                             "expected": {"enabled_repos": ["o/a"]}, "mode": "auto"})
+    data = json.loads(out["content"][0]["text"])["data"]
+    assert data["changed"] == {"enabled_repos": {"before": ["o/a"], "after": []}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args,msg", [
+    ({"id": "pr-doctor", "changes": {}, "before": {}}, "changes"),
+    ({"id": "pr-doctor", "changes": {"max_x": 1}, "before": {}}, "before"),
+    ({"id": "pr-doctor", "changes": {"max_x": 1}, "before": {"max_x": 1, "y": 2}}, "before"),
+    ({"id": "Not An Id", "changes": {"max_x": 1}, "before": {"max_x": 0}}, "id"),
+])
+async def test_update_automation_config_refuses_locally(args, msg):
+    calls: list[str] = []
+
+    def handler(req):
+        calls.append(req.url.path)
+        return httpx.Response(200, json={})
+    out = await _tool(_policy_tools(handler), "update_automation_config").handler(args)
+    assert out["is_error"] is True and calls == []
+    assert msg in out["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_update_automation_config_relays_a_stale_before_refusal():
+    def handler(req):
+        return httpx.Response(409, json={"detail": {
+            "error": "config_expectation_mismatch",
+            "message": "The config changed since it was read: max_x is 3, not 2."}})
+    out = await _tool(_policy_tools(handler), "update_automation_config").handler(
+        {"id": "pr-doctor", "changes": {"max_x": 4}, "before": {"max_x": 2}})
+    assert out["is_error"] is True
+    assert "max_x is 3, not 2" in out["content"][0]["text"]
+
+
+def test_update_automation_config_is_operator_tier_and_a_mutation():
+    assert TOOL_SPECS["update_automation_config"].tool_class is ToolClass.MUTATION
+    assert "update_automation_config" in OPERATOR_TOOLS
+    off = {t.name for t in build_tools(_api(lambda r: httpx.Response(200)))}
+    assert "update_automation_config" not in off
+
+
+def test_update_automation_config_card_shows_repo_delta_all_repos_and_mode():
+    items = batch_items(MCP_PREFIX + "update_automation_config", {
+        "id": "pr-doctor", "mode": "auto",
+        "changes": {"enabled_repos": ["o/a", "o/c"], "max_x": 3},
+        "before": {"enabled_repos": ["o/a", "o/b"], "max_x": 2}})
+    assert items == ['enabled_repos (adds o/c; removes o/b): ["o/a", "o/b"] → ["o/a", "o/c"]',
+                     "max_x: 2 → 3", "mode → auto"]
+    all_repos = batch_items(MCP_PREFIX + "update_automation_config", {
+        "changes": {"enabled_repos": []}, "before": {"enabled_repos": ["o/a"]}})
+    assert all_repos == ['enabled_repos (all repos): ["o/a"] → []']
+
+
 # --------------------------------------------------------------------------- #
 # get_owner_digest (READ) / apply_owner_digest (operator-tier DESTRUCTIVE)      #
 # --------------------------------------------------------------------------- #

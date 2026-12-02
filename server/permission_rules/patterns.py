@@ -75,6 +75,7 @@ NEVER_RULED_TOOLS = frozenset(
             "start_deploy", "upgrade_host", "refresh_account", "set_account_enabled",
             "start_reauth", "update_product_policy", "apply_owner_digest",
             "update_product_repos", "map_moved_issues", "create_product",
+            "update_automation_config",
             # A coding session's owner-approval cards: the card IS the one-off grant.
             "request_draft_ready", "request_unverified_deploy",
         )

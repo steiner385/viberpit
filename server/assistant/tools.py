@@ -192,6 +192,9 @@ TOOL_SPECS: dict[str, ToolSpec] = {s.name: s for s in [
     # MUTATION, not DESTRUCTIVE: every knob it turns is reversible by turning it back,
     # and the card lists each field's before → after.
     ToolSpec("update_product_policy", ToolClass.MUTATION, "Change product automation policy"),
+    # MUTATION like update_product_policy: every field (and the mode) is reversible by
+    # setting it back, and the card lists each as before → after.
+    ToolSpec("update_automation_config", ToolClass.MUTATION, "Change automation config"),
     # DESTRUCTIVE like close_issue and dispatch_backlog: an owner digest recommendation
     # may close an issue, unpark one, or approve a model climb that dispatches a session.
     ToolSpec("apply_owner_digest", ToolClass.DESTRUCTIVE, "Apply owner digest recommendations"),
@@ -213,7 +216,7 @@ register_surface("assistant", TOOL_SPECS)
 OPERATOR_TOOLS: frozenset[str] = frozenset({
     "start_deploy", "upgrade_host", "refresh_account", "set_account_enabled", "start_reauth",
     "update_product_policy", "apply_owner_digest", "update_product_repos", "map_moved_issues",
-    "create_product",
+    "create_product", "update_automation_config",
 })
 
 
@@ -440,6 +443,7 @@ NO_SESSION_TARGET: dict[str, str] = {
     "set_account_enabled": "operator tier: an account by name",
     "start_reauth": "operator tier: an account by name",
     "update_product_policy": "operator tier: a product's automation policy",
+    "update_automation_config": "operator tier: an automation's config, by automation id",
     "update_product_repos": "operator tier: a product's repos",
     "map_moved_issues": "operator tier: moved-issue pairs of a product; releases the old "
                         "issues' holds",
@@ -607,6 +611,38 @@ def _policy_diff_items(tool_input: dict[str, Any]) -> list[str]:
 
 
 CARD_ITEMS["update_product_policy"] = _policy_diff_items
+
+
+def _repo_list_delta(old: Any, new: Any) -> str:
+    """For a repo list: ` (adds a; removes b)`, or ` (all repos)` when the new list is
+    empty — an empty `enabled_repos` means every repo, which the raw `[]` hides."""
+    if not isinstance(new, list):
+        return ""
+    old = old if isinstance(old, list) else []
+    if not new:
+        return " (all repos)"
+    parts = [f"{verb} {', '.join(map(str, es))}" for verb, es in (
+        ("adds", [e for e in new if e not in old]),
+        ("removes", [e for e in old if e not in new])) if es]
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
+def _automation_config_items(tool_input: dict[str, Any]) -> list[str]:
+    """`"field: before → after"` per config key update_automation_config changes (repo
+    lists lead with the repos added and removed), then `mode: …` when it changes."""
+    changes, before = tool_input.get("changes"), tool_input.get("before")
+    changes = changes if isinstance(changes, dict) else {}
+    before = before if isinstance(before, dict) else {}
+    items = [(f"{k}{_repo_list_delta(before.get(k), v) if isinstance(v, list) else ''}: "
+              f"{_card_value(before[k]) if k in before else '(not given)'} → "
+              f"{_card_value(v)}")[:_CARD_ITEM_MAX]
+             for k, v in list(changes.items())[:_BATCH_MAX]]
+    if isinstance(tool_input.get("mode"), str):
+        items.append(f"mode → {tool_input['mode']}"[:_CARD_ITEM_MAX])
+    return items
+
+
+CARD_ITEMS["update_automation_config"] = _automation_config_items
 
 
 def _repo_change_items(tool_input: dict[str, Any]) -> list[str]:
@@ -2866,6 +2902,42 @@ def build_tools(api: AssistantApi, *, operator: bool = False,
                 "changed": {k: {"before": before[k], "after": after.get(k)} for k in changes},
                 "automationPolicyUpdatedAt": (res or {}).get("automationPolicyUpdatedAt")}
 
+    @spec_tool("update_automation_config",
+               "Change one automation's config (not its on/off switch — that is "
+               "set_automation_enabled). id is from list_automations; changes maps config "
+               "keys from that automation's configSchema (list_automations verbose=true) to "
+               "new values; before maps the SAME keys to their current values, read just "
+               "before calling (a key absent from config has its configSchema default). The "
+               "card shows each key as before → after, and the change is refused if the live "
+               "config no longer matches before — re-read and ask again, never guess. A "
+               "repo-multiselect key (enabled_repos) takes the WHOLE new owner/name list; an "
+               "empty list means ALL repos. mode (off | propose | auto, as the automation "
+               "offers) is optional. Unknown or retired keys, wrong types and values outside "
+               "a field's choices or minimum are refused. Only change what the operator "
+               "asked for.",
+               _schema(("id", "changes", "before"), id=str,
+                       changes={"type": "object"}, before={"type": "object"}, mode=str))
+    @guarded
+    async def update_automation_config(args: dict[str, Any]) -> Any:
+        aid = _slug(str(args.get("id") or ""), field="id")
+        changes, before = args.get("changes"), args.get("before")
+        if not isinstance(changes, dict) or not changes:
+            raise ToolArgError("changes must map at least one config key to its new value")
+        if not isinstance(before, dict) or set(before) != set(changes):
+            raise ToolArgError("before must give the current value of exactly the keys in "
+                               "changes — read them off list_automations verbose=true")
+        body: dict[str, Any] = {"config": changes, "expected": before}
+        mode = args.get("mode")
+        if mode is not None:
+            if not isinstance(mode, str) or not mode:
+                raise ToolArgError("mode must be a non-empty string")
+            body["mode"] = mode
+        res = await api.patch(f"/api/automations/{aid}", body)
+        after = (res or {}).get("config") or {}
+        return {"id": aid,
+                "changed": {k: {"before": before[k], "after": after.get(k)} for k in changes},
+                "mode": (res or {}).get("mode")}
+
     @spec_tool("update_product_repos",
                "Change a product's repos. action: add (makePrimary optional), set_primary, "
                "retire (reason, supersededBy, newPrimary optional; newPrimary is REQUIRED "
@@ -3011,5 +3083,6 @@ def build_tools(api: AssistantApi, *, operator: bool = False,
             dismiss_feedback_cluster, attach_feedback_to_issue, attach_feedback_to_session]
     operator_tools = [start_deploy, upgrade_host, refresh_account, set_account_enabled,
                       start_reauth, update_product_policy, apply_owner_digest,
-                      update_product_repos, map_moved_issues, create_product]
+                      update_product_repos, map_moved_issues, create_product,
+                      update_automation_config]
     return base_tools + (operator_tools if operator else [])
