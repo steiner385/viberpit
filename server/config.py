@@ -344,6 +344,11 @@ try:
         codex_quota_cache_s: float = Field(
             default=60.0, alias="VIBERPIT_CODEX_QUOTA_CACHE_S")
         # Server-side dictation (server/stt): off by default; needs the `stt` extra.
+        # Android app signing-cert SHA-256 fingerprints (comma list) published in
+        # /.well-known/assetlinks.json. Unset → the release default
+        # (server/api/well_known.py); set but empty → publish none.
+        android_cert_sha256: str | None = Field(
+            default=None, alias="VIBERPIT_ANDROID_CERT_SHA256")
         enable_stt: bool = Field(default=False, alias="VIBERPIT_ENABLE_STT")
         stt_model: str = Field(default="base.en", alias="VIBERPIT_STT_MODEL")
         stt_cpu_threads: int = Field(default=4, alias="VIBERPIT_STT_CPU_THREADS")
@@ -626,6 +631,11 @@ try:
             return opt_csv_items(self.reauth_extension_ids)
 
         @property
+        def android_cert_sha256_items(self) -> list[str] | None:
+            """None = use the release default; [] = publish none; else the configured prints."""
+            return opt_csv_items(self.android_cert_sha256)
+
+        @property
         def reauth_cookie_host_items(self) -> list[str] | None:
             """None = use the core default list; [] = no cookies; else the configured hosts."""
             return opt_csv_items(self.reauth_cookie_hosts)
@@ -829,6 +839,9 @@ except ImportError:  # pragma: no cover — fallback if pydantic-settings unavai
         codex_quota_cache_s: float = dataclasses.field(
             default_factory=lambda: float(os.environ.get("VIBERPIT_CODEX_QUOTA_CACHE_S", "60.0"))
         )
+        android_cert_sha256: str | None = dataclasses.field(
+            default_factory=lambda: os.environ.get("VIBERPIT_ANDROID_CERT_SHA256")
+        )
         enable_stt: bool = dataclasses.field(
             default_factory=lambda: os.environ.get("VIBERPIT_ENABLE_STT", "false").lower() in ("1","true","yes","on")
         )
@@ -1019,6 +1032,11 @@ except ImportError:  # pragma: no cover — fallback if pydantic-settings unavai
         @property
         def reauth_extension_id_items(self) -> list[str] | None:
             return opt_csv_items(self.reauth_extension_ids)
+
+        @property
+        def android_cert_sha256_items(self) -> list[str] | None:
+            """None = use the release default; [] = publish none; else the configured prints."""
+            return opt_csv_items(self.android_cert_sha256)
 
         @property
         def reauth_cookie_host_items(self) -> list[str] | None:

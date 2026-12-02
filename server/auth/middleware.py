@@ -53,7 +53,9 @@ def _spawn_bg(coro) -> None:
     task.add_done_callback(_bg_tasks.discard)
 
 # Paths that bypass identity enforcement (unauthenticated probes).
-_EXEMPT_PATHS = frozenset({"/healthz"})
+# `assetlinks.json` is fetched by Google's Digital Asset Links verifier (no identity) to
+# let the Android app use this origin's passkeys; it publishes only public fingerprints.
+_EXEMPT_PATHS = frozenset({"/healthz", "/.well-known/assetlinks.json"})
 
 # Cookie name. The pre-rebrand spelling was read alongside it for the Phase 2b
 # compat window (#1368) and retired in Phase 7 (#1378) once no app session minted
