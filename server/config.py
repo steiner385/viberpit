@@ -343,12 +343,12 @@ try:
             default=300.0, alias="VIBERPIT_CODEX_MODEL_CACHE_S")
         codex_quota_cache_s: float = Field(
             default=60.0, alias="VIBERPIT_CODEX_QUOTA_CACHE_S")
-        # Server-side dictation (server/stt): off by default; needs the `stt` extra.
         # Android app signing-cert SHA-256 fingerprints (comma list) published in
         # /.well-known/assetlinks.json. Unset → the release default
         # (server/api/well_known.py); set but empty → publish none.
         android_cert_sha256: str | None = Field(
             default=None, alias="VIBERPIT_ANDROID_CERT_SHA256")
+        # Server-side dictation (server/stt): off by default; needs the `stt` extra.
         enable_stt: bool = Field(default=False, alias="VIBERPIT_ENABLE_STT")
         stt_model: str = Field(default="base.en", alias="VIBERPIT_STT_MODEL")
         stt_cpu_threads: int = Field(default=4, alias="VIBERPIT_STT_CPU_THREADS")
