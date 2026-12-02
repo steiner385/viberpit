@@ -161,8 +161,9 @@ async def test_permission_needed_respects_rules_ignore(db, sink):
     await _pend(orch, "Bash", {"command": "ls"})
     assert _of_kind(sink, "permission_needed") == []
     # The rules are live (the catch-all push still delivers), so the silence above
-    # is the ignore rule's doing, not a routing failure.
-    await orch._maybe_push("s1", "waiting_input")
+    # is the ignore rule's doing, not a routing failure. (waiting_question: a
+    # permission-only waiting_input sends no needs_input, P2-R1.)
+    await orch._maybe_push("s1", "waiting_question")
     assert len(_of_kind(sink, "needs_input")) == 1
 
 
@@ -245,3 +246,127 @@ async def test_notify_cleared_bypasses_rules(db, sink):
         await s.commit()
     await push_mod.notify_cleared("perm:abc")
     assert sink == [{"kind": "clear", "tag": "perm:abc"}]
+
+
+# --- Task 1 fix round -------------------------------------------------------
+
+
+async def _ignore_permission_needed() -> None:
+    from server.db import db_session
+    from server.db.models import NotificationRule
+    async with db_session() as s:
+        s.add(NotificationRule(enabled=True, event_class="permission_needed",
+                               action="ignore", priority=10))
+        s.add(NotificationRule(enabled=True, event_class="*", action="push", priority=50))
+        await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_notify_event_reports_whether_a_web_push_went_out(db, sink):
+    from server.sessions import push as push_mod
+    assert await push_mod.notify_event("needs_input", "t", "b", session_id="s1") is True
+    await _ignore_permission_needed()
+    assert await push_mod.notify_event(
+        "permission_needed", "t", "b", session_id="s1",
+        kind_fields={"permId": "p1"}) is False
+
+
+@pytest.mark.asyncio
+async def test_a_card_suppressed_by_an_ignore_rule_is_not_cleared(db, sink):
+    await _ignore_permission_needed()
+    orch = _orch()
+    perm_id = await _pend(orch, "Bash", {"command": "ls"})
+    assert orch._registry.resolve(perm_id, "allow", "u@x") is True
+    await _drain(orch)
+    # Nothing was shown for this card, so there is nothing to clear: a clear here
+    # would surface as a blank popup on a client that shows every push.
+    assert _of_kind(sink, "permission_needed") == []
+    assert _of_kind(sink, "clear") == []
+
+
+@pytest.mark.asyncio
+async def test_deny_all_of_an_unpushed_card_sends_no_clear(db, sink):
+    await _ignore_permission_needed()
+    orch = _orch()
+    await _pend(orch, "Bash", {"command": "ls"})
+    assert orch._registry.deny_all("s1") == 1
+    await _drain(orch)
+    assert sink == []
+
+
+@pytest.mark.asyncio
+async def test_a_permission_only_wait_sends_no_needs_input(db, sink):
+    """P2-R1: a pending card derives ``waiting_input``; its own ``permission_needed``
+    push is the alert, so ``needs_input`` must not fire a second notification."""
+    orch = _orch()
+    await _pend(orch, "Bash", {"command": "ls"})
+    await orch._maybe_push("s1", "waiting_input")
+    await _drain(orch)
+    assert len(_of_kind(sink, "permission_needed")) == 1
+    assert _of_kind(sink, "needs_input") == []
+
+
+@pytest.mark.asyncio
+async def test_a_hand_back_ask_alongside_a_card_still_sends_needs_input(db, sink):
+    orch = _orch()
+    await _pend(orch, "Bash", {"command": "ls"})
+    orch._records["s1"].hand_back_reason = "which branch?"
+    await orch._maybe_push("s1", "waiting_input")
+    [p] = _of_kind(sink, "needs_input")
+    assert p["handBack"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_question_alongside_a_card_still_sends_needs_input(db, sink):
+    orch = _orch()
+    await _pend(orch, "Bash", {"command": "ls"})
+    await orch._maybe_push("s1", "waiting_question")
+    assert len(_of_kind(sink, "needs_input")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_permission_wait_re_alerts_once_the_card_is_gone(db, sink):
+    """Skipping the permission-only wait must not latch the debounce: a later
+    needs-you status (no card) still fires."""
+    orch = _orch()
+    perm_id = await _pend(orch, "Bash", {"command": "ls"})
+    await orch._maybe_push("s1", "waiting_input")
+    orch._registry.resolve(perm_id, "allow", "u@x")
+    await _drain(orch)
+    await orch._maybe_push("s1", "handed_back")
+    assert len(_of_kind(sink, "needs_input")) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_push_or_clear_is_spawned_once_stopping(db, sink):
+    orch = _orch()
+    perm_id = await _pend(orch, "Bash", {"command": "ls"})
+    assert len(_of_kind(sink, "permission_needed")) == 1
+    # stop() reaps _bg_tasks BEFORE closing drivers, whose deny_all settles cards:
+    # a task spawned from that settle would never be reaped.
+    orch._shutting_down = True
+    assert orch._registry.deny_all("s1") == 1
+    await _pend(orch, "Bash", {"command": "pwd"})
+    assert [t for t in orch._bg_tasks if not t.done()] == []
+    await asyncio.sleep(0)
+    assert _of_kind(sink, "clear") == []
+    assert len(_of_kind(sink, "permission_needed")) == 1
+    assert perm_id not in orch._perm_push_tasks
+
+
+def test_reserved_payload_keys_win_over_kind_fields():
+    from server.sessions.push import _structured_fields
+    fields = _structured_fields(
+        "permission_needed", "s1",
+        {"permId": "p1", "kind": "clear", "sessionId": "other", "tag": "perm:evil"})
+    assert fields["kind"] == "permission_needed"
+    assert fields["sessionId"] == "s1"
+    assert fields["tag"] == "perm:p1"
+    assert fields["permId"] == "p1"
+
+
+def test_reserved_keys_are_dropped_when_there_is_no_own_value():
+    from server.sessions.push import _structured_fields
+    fields = _structured_fields("automation_error", None,
+                                {"sessionId": "other", "tag": "x"})
+    assert "sessionId" not in fields and "tag" not in fields

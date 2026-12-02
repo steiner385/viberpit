@@ -11265,7 +11265,12 @@ class SessionOrchestrator:
         # the turn-end `handed_back` that follows carries the same ask and does not
         # re-fire; the next turn clears both the ask and the latch.
         ask: str | None = getattr(rec, "hand_back_reason", None) if rec is not None else None
-        if is_push_worthy(status) or ask:
+        if not ask and self._is_permission_only_wait(session_id, status):
+            # P2-R1: the card's own `permission_needed` push is this wait's alert (and
+            # its clear dismisses it); a `needs_input` too would be a second, uncleared
+            # notification. Not latched, so a later needs-you status still fires.
+            pass
+        elif is_push_worthy(status) or ask:
             if session_id not in self._pushed:
                 self._pushed.add(session_id)
                 name = rec.name if rec else session_id
@@ -11287,26 +11292,44 @@ class SessionOrchestrator:
             self._pushed.discard(session_id)
         await self._maybe_notify_session_finished(session_id, status)
 
+    def _is_permission_only_wait(self, session_id: str, status: str) -> bool:
+        """``waiting_input`` is what a pending permission card derives
+        (status.derive_status); while the registry still holds a card for the session,
+        that card's own push covers the wait."""
+        registry = getattr(self, "_registry", None)
+        return (status == "waiting_input" and registry is not None
+                and bool(registry.pending(session_id)))
+
     def _on_permission_card(self, perm_id: str, session_id: str, tool: str) -> None:
-        """PermissionRegistry ``on_card`` hook: push the new card off the caller's path."""
+        """PermissionRegistry ``on_card`` hook: push the new card off the caller's path.
+        Nothing is spawned once stop() has begun: it reaps ``_bg_tasks`` before it
+        closes the drivers, so a task spawned after that sweep would never be reaped."""
+        if self._shutting_down:
+            return
         self._perm_push_tasks[perm_id] = self._spawn(
             self._notify_permission_card(perm_id, session_id, tool),
             name=f"permission_push:{perm_id}")
 
     def _on_permission_settled(self, perm_id: str) -> None:
         """PermissionRegistry ``on_settled`` hook: clear the card's notification on
-        every device, off the resolving call (it must never block or raise into it)."""
+        every device, off the resolving call (it must never block or raise into it).
+        Only a card whose push went out has anything to clear; and, as for
+        ``_on_permission_card``, nothing is spawned once stop() has begun (its
+        driver close settles every card via deny_all after the task sweep)."""
         prior = self._perm_push_tasks.pop(perm_id, None)
+        if prior is None or self._shutting_down:
+            return
         self._spawn(self._clear_permission_card(perm_id, prior),
                     name=f"permission_clear:{perm_id}")
 
-    async def _notify_permission_card(self, perm_id: str, session_id: str, tool: str) -> None:
+    async def _notify_permission_card(self, perm_id: str, session_id: str, tool: str) -> bool:
         """One ``permission_needed`` push, through the rules like every other alert.
         The payload names the tool, never its input; ``dangerous`` is the registry's
-        own classification (``PermissionRegistry.DANGEROUS``), not a second one."""
+        own classification (``PermissionRegistry.DANGEROUS``), not a second one.
+        Returns whether a Web Push went out — the card's clear is sent only then."""
         rec = self._records.get(session_id)
         name = rec.name if rec else session_id
-        await push_mod.notify_event(
+        return await push_mod.notify_event(
             "permission_needed", f"{brand.NAME} — permission needed",
             f"{name}: wants to use {tool}",
             repo=getattr(rec, "repo", None), account=getattr(rec, "account", None),
@@ -11316,13 +11339,17 @@ class SessionOrchestrator:
                          "dangerous": tool in PermissionRegistry.DANGEROUS})
 
     @staticmethod
-    async def _clear_permission_card(perm_id: str, prior: asyncio.Task | None) -> None:
+    async def _clear_permission_card(perm_id: str, prior: asyncio.Task) -> None:
         # A card answered within milliseconds would otherwise race its own push and
         # strand a notification for a card that no longer exists. asyncio.wait never
         # raises the push's outcome into this task, and our own cancellation still
-        # propagates.
-        if prior is not None and not prior.done():
+        # propagates. A push that was cancelled, failed or was suppressed by a rule
+        # or quiet hours showed nothing: a clear then would only surface as a blank
+        # popup on a client that displays every push (web/public/sw.js).
+        if not prior.done():
             await asyncio.wait({prior})
+        if prior.cancelled() or prior.exception() is not None or prior.result() is not True:
+            return
         await push_mod.notify_cleared(push_mod.permission_tag(perm_id))
 
     async def _maybe_notify_session_finished(self, session_id: str, status: str) -> None:

@@ -132,17 +132,23 @@ def permission_tag(perm_id: str) -> str:
     return f"perm:{perm_id}"
 
 
+#: Payload keys only :func:`_structured_fields` sets: a ``kind_fields`` entry of the
+#: same name is dropped, so a caller can never retag or re-kind a notification
+#: (``kind: "clear"`` would turn an alert into a dismissal on the client).
+_RESERVED_FIELDS = frozenset({"kind", "sessionId", "tag"})
+
+
 def _structured_fields(event_class: str, session_id: str | None,
                        kind_fields: dict | None) -> dict:
     """The structured keys a push payload carries beyond title/body/url (Android Plan
     2): ``kind`` (= the event class), ``sessionId``, ``tag`` and the per-kind
     ``kind_fields``. The web service worker ignores the keys it does not use."""
-    fields: dict = {"kind": event_class}
+    fields: dict = {"handBack": False} if event_class == "needs_input" else {}
+    fields.update({k: v for k, v in (kind_fields or {}).items()
+                   if k not in _RESERVED_FIELDS})
+    fields["kind"] = event_class
     if session_id:
         fields["sessionId"] = session_id
-    if event_class == "needs_input":
-        fields["handBack"] = False
-    fields.update(kind_fields or {})
     tag = notification_tag(event_class, session_id, kind_fields)
     if tag:
         fields["tag"] = tag
@@ -211,7 +217,7 @@ async def notify_event(
     fanout_when_unconfigured: bool = True,
     orch: "SessionOrchestrator | None" = None,
     kind_fields: dict | None = None,
-) -> None:
+) -> bool:
     """Route a *classified* event through the user's notification rules (#602).
 
     ``fanout_when_unconfigured`` controls the no-rules-configured case: True
@@ -238,7 +244,12 @@ async def notify_event(
     Loads rules/channels/quiet-hours from the DB, evaluates the pure routing
     engine, and delivers to web-push or a webhook channel accordingly. Fails
     OPEN to the legacy fanout (:func:`notify`) on any routing error, so a bug in
-    the rules layer can never silence an alert. Fire-and-forget; never raises."""
+    the rules layer can never silence an alert. Fire-and-forget; never raises.
+
+    Returns whether a Web Push was sent (attempted) for the event — False when a
+    rule ignored it, quiet hours held it, or it went only to a webhook channel — so
+    a caller that later clears the notification (:func:`notify_cleared`) clears
+    only one that was shown."""
     from datetime import datetime, timezone
 
     from sqlalchemy import select
@@ -276,7 +287,7 @@ async def notify_event(
     except Exception:
         log.warning("notify_event.routing_failed", exc_info=True)
         await notify(title, body, url=url, fields=fields)  # fail open to legacy fanout
-        return
+        return True
 
     # Watches are additive (#3181): routing delivers as if no watch existed, then
     # every armed matching watch gets its drawer notice. One web push per event, not
@@ -295,6 +306,7 @@ async def notify_event(
             wd, event_class, title, body, url, orch, owner_session_id, push=not pushed,
             fields=fields)
         pushed = True
+    return pushed
 
 
 async def _deliver_routed(decision, channels: dict, title: str, body: str,
