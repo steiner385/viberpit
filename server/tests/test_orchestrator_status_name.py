@@ -589,7 +589,7 @@ def test_auto_name_does_not_clobber_manual_rename_during_read(tmp_path, monkeypa
 
         import server.sessions.orchestrator as orch_mod
 
-        def fake_read(path):
+        def fake_read(path, *, ignore_custom=None):
             # Simulate a manual rename landing during the (threaded) title read.
             orch._records["s1"].name = "Manual Name"
             orch._records["s1"].name_is_auto = False

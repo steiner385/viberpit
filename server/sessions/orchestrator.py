@@ -22554,7 +22554,10 @@ class SessionOrchestrator:
             path = await asyncio.to_thread(self.transcript_path, session_id)
             if not path:
                 return
-            title = await asyncio.to_thread(read_ai_title_from_file, path)
+            # ignore_custom: the CLI records our own bridge-title push (#3604) as a
+            # customTitle; read back, that echo of rec.name froze the name for good.
+            title = await asyncio.to_thread(
+                read_ai_title_from_file, path, ignore_custom=rec.name)
             source = "claude"
             if not title:
                 title = await self._generate_fallback_title(rec, path)
