@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Establish the sshfs mounts rocky needs from dobby. Idempotent: an already-live
+# Establish the sshfs mounts a session host needs from the primary. Idempotent: an already-live
 # mount is left alone. Run as tony (NOT root) so ssh uses tony's key and known_hosts.
 #
 # Install: sudo install -m755 deploy/bin-viberpit-mounts.sh /home/tony/bin-viberpit-mounts.sh
 #
-# rocky is a session host; dobby is canonical for all of these (spec decision 4).
+# A session host mounts these over sshfs; the primary is canonical for all of them
+# (spec decision 4). Folders may come from different hosts (VIBERPIT_MOUNT_PATH_SOURCES)
+# and a path may be optional (VIBERPIT_MOUNT_OPTIONAL_PATHS) so its source being down
+# does not fail the unit.
 # Without them the daemon starts but every session fails: no credentials, wrong skill
 # set, and archiving errors with Permission denied on /mnt/hdd-storage.
 #
@@ -25,11 +28,16 @@
 #
 # Retrying HERE means the transient case never reaches the unit boundary at all. The
 # unit's own Restart=on-failure stays as the outer net for the non-transient case.
-# Retries are bounded (attempts x delay) so a genuinely-down dobby still fails loudly
+# Retries are bounded (attempts x delay) so a genuinely-down source still fails loudly
 # and promptly rather than hanging past the unit's TimeoutStartSec.
 set -uo pipefail
 
-DOBBY="${VIBERPIT_DOBBY_HOST:-${CCSWITCH_DOBBY_HOST:-tony@100.102.11.121}}"
+# Default source, user@host. VIBERPIT_DOBBY_HOST (and its legacy mirror) are the older names.
+SOURCE="${VIBERPIT_MOUNT_SOURCE_HOST:-${VIBERPIT_DOBBY_HOST:-${CCSWITCH_DOBBY_HOST:-tony@100.102.11.121}}}"
+# Space-separated path=user@host overrides of SOURCE, e.g. "/mnt/hdd-storage=tony@100.102.11.121".
+PATH_SOURCES="${VIBERPIT_MOUNT_PATH_SOURCES:-}"
+# Space-separated paths whose failure (after retries) is logged but does not fail the unit.
+OPTIONAL_PATHS="${VIBERPIT_MOUNT_OPTIONAL_PATHS:-}"
 SSH_OPTS="reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,idmap=user"
 
 # ---------------------------------------------------------------------------------
@@ -37,7 +45,7 @@ SSH_OPTS="reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,idmap=user"
 #
 # CACHED_OPTS is the 10-minute attribute/entry cache #826/#851 added to keep the
 # daemon's hot read paths off the tailnet. It is correct ONLY for a mount whose
-# contents dobby does not rewrite underneath us.
+# contents the primary does not rewrite underneath us.
 #
 # COHERENT_OPTS is for the account store. Claude Code rewrites `.claude.json`
 # atomically (temp file + rename), so the inode and the size both change on every
@@ -76,9 +84,26 @@ opts_for() {  # opts_for <path> — the cache profile this mount must use
   printf '%s' "$CACHED_OPTS"
 }
 
+source_for() {  # source_for <path> — the user@host this mount comes from
+  local p="$1" kv
+  for kv in $PATH_SOURCES; do
+    [ "${kv%%=*}" = "$p" ] && { printf '%s' "${kv#*=}"; return; }
+  done
+  printf '%s' "$SOURCE"
+}
+
+is_optional() {  # is_optional <path>
+  local p="$1" o
+  for o in $OPTIONAL_PATHS; do
+    [ "$p" = "$o" ] && return 0
+  done
+  return 1
+}
+
 rc=0
 for p in $PATHS; do
   opts=$(opts_for "$p")
+  src=$(source_for "$p")
   # A live, readable mount is left strictly alone: sessions are reading through it.
   if mountpoint -q "$p" && timeout 5 ls "$p" >/dev/null 2>&1; then
     if [ "$FORCE_REMOUNT" != "1" ]; then
@@ -92,7 +117,7 @@ for p in $PATHS; do
 
   mounted=0
   for attempt in $(seq 1 "$ATTEMPTS"); do
-    if sshfs -o "$opts" "${DOBBY}:${p}" "$p"; then
+    if sshfs -o "$opts" "${src}:${p}" "$p"; then
       echo "viberpit-mounts: mounted $p (attempt $attempt/$ATTEMPTS)"
       mounted=1
       break
@@ -104,8 +129,12 @@ for p in $PATHS; do
   done
 
   if [ "$mounted" -ne 1 ]; then
-    echo "viberpit-mounts: FAILED $p after $ATTEMPTS attempt(s)" >&2
-    rc=1
+    if is_optional "$p"; then
+      echo "viberpit-mounts: optional path $p not mounted" >&2
+    else
+      echo "viberpit-mounts: FAILED $p after $ATTEMPTS attempt(s)" >&2
+      rc=1
+    fi
   fi
 done
 exit $rc

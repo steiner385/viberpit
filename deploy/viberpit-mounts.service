@@ -1,11 +1,11 @@
 [Unit]
-# Establishes the sshfs mounts rocky needs from dobby (spec decision 4: dobby is
+# Establishes the sshfs mounts a session host needs from the primary (spec decision 4: the primary is
 # canonical for the account store, the shared ~/.claude assets, and the archive dir).
 # Without these the daemon starts but every session fails — no credentials, the wrong
 # skill set, and archiving dies with Permission denied on /mnt/hdd-storage.
 #
 # Install ON THE REMOTE SESSION HOST (rocky) as viberpit-mounts.service.
-Description=ViberPit remote mounts from dobby (account store, shared .claude, archives)
+Description=ViberPit remote mounts from the primary (account store, shared .claude, archives)
 After=network-online.target tailscaled.service
 Wants=network-online.target
 # The mounts ride the tailnet, so tailscaled must be up first.
