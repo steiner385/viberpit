@@ -68,7 +68,8 @@ jobs:
             echo "::error::no changed files detected vs origin/$BASE_REF — refusing to guess"
             exit 1
           fi
-          if grep -qE '^(web/|\.github/workflows/ci\.yml$)' <<<"$changed"; then
+          # android/bridge-contract.json is read by web/src/native/contract.test.ts.
+          if grep -qE '^(web/|android/bridge-contract\.json$|\.github/workflows/ci\.yml$)' <<<"$changed"; then
             web=true
           else
             web=false
@@ -80,7 +81,8 @@ jobs:
           # must be proven against a real run before it lands. So does the composite
           # action both server-test jobs run their steps from.
           # scripts/: the winvm host helpers are tested in server/tests and linted below.
-          if grep -qE '^(src/|server/|tests/|scripts/|pyproject\.toml$|\.github/workflows/ci\.yml$|\.github/actions/server-tests/)' <<<"$changed"; then
+          # android/bridge-contract.json is read by server/tests/test_bridge_contract_level.py.
+          if grep -qE '^(src/|server/|tests/|scripts/|pyproject\.toml$|android/bridge-contract\.json$|\.github/workflows/ci\.yml$|\.github/actions/server-tests/)' <<<"$changed"; then
             py=true
           else
             py=false
