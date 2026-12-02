@@ -23,6 +23,13 @@ Run the server on the host (`VIBERPIT_DEVICE_TOKENS_ENABLED=true`) and point the
 `http://10.0.2.2:<port>` (the emulator's alias for the host loopback). Install with
 `./gradlew :app:installDebug`.
 
+Minting the device token is human-only (`DEVICE_MINT_HUMAN_ONLY`): the server refuses it from any
+caller it cannot attest is a person at the UI, and an emulator's requests arrive from a process on
+the host itself, indistinguishable from an agent there. For the dev loop, also start the server with
+`VIBERPIT_RULES_TRUST_LOCAL_HOST=true` in its **process environment** (`.env` is ignored for this
+setting). That opt-in admits every process on the host to the human-only gates, agents included, so
+use it only on a dev server, never on the edge.
+
 ## Rules
 
 - **Bridge contract.** The JS bridge is a `WebViewCompat.addWebMessageListener` scoped to the

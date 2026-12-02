@@ -306,3 +306,45 @@ def test_every_device_row_matches_a_real_route():
         hits = [p for p, methods in routes
                 if method in methods and rx.match(_PARAM.sub(str(uuid.uuid4()), p))]
         assert hits, f"DEVICE_ROUTE_ALLOW row {method} {rx.pattern} matches no route"
+
+
+def test_device_mint_refused_for_an_unattested_local_process(monkeypatch):
+    """A process on the edge host asserting the operator's identity header to loopback is
+    not the UI (#2980): it must not mint a 90-day device token. The gate is the shared
+    human-only one (`human_gate_via` + `require_human`), as the rules routes use it."""
+    from server.auth import identity
+    monkeypatch.setattr(identity, "attested_front_end_hop", lambda _conn: False)
+    monkeypatch.delenv("VIBERPIT_RULES_TRUST_LOCAL_HOST", raising=False)
+    with patch.dict(os.environ, _ENV):
+        with _client() as c:
+            r = c.post("/api/assistant/tokens",
+                       json={"scope": "device", "label": "Pixel 9", "ttlDays": 30},
+                       headers=_BROWSER)
+            assert r.status_code == 403, r.text
+            assert r.json()["error"]["code"] == "DEVICE_MINT_HUMAN_ONLY"
+            assert c.get("/api/assistant/tokens", headers=_BROWSER).json() == []
+
+
+def test_device_mint_admitted_for_local_host_under_the_operator_opt_in(monkeypatch):
+    """VIBERPIT_RULES_TRUST_LOCAL_HOST (process env) is the gate's documented escape —
+    the emulator dev loop, whose requests reach the host loopback, relies on it."""
+    from server.auth import identity
+    monkeypatch.setattr(identity, "attested_front_end_hop", lambda _conn: False)
+    with patch.dict(os.environ, {**_ENV, "VIBERPIT_RULES_TRUST_LOCAL_HOST": "true"}):
+        with _client() as c:
+            r = c.post("/api/assistant/tokens",
+                       json={"scope": "device", "label": "emulator", "ttlDays": 7},
+                       headers=_BROWSER)
+            assert r.status_code == 201, r.text
+
+
+def test_non_device_mint_is_not_behind_the_human_gate(monkeypatch):
+    """The human-only gate is for `device` scope; the existing read/act mint is unchanged."""
+    from server.auth import identity
+    monkeypatch.setattr(identity, "attested_front_end_hop", lambda _conn: False)
+    monkeypatch.delenv("VIBERPIT_RULES_TRUST_LOCAL_HOST", raising=False)
+    with patch.dict(os.environ, _ENV):
+        with _client() as c:
+            r = c.post("/api/assistant/tokens", json={"scope": "read", "ttlDays": 7},
+                       headers=_BROWSER)
+            assert r.status_code == 201, r.text
