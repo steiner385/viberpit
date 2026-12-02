@@ -30,6 +30,15 @@ export function useDisplayTokens() {
   })
 }
 
+/** Unrevoked Android-app device tokens (minted by the app's handshake, never by this UI). */
+export function useDeviceTokens() {
+  return useQuery({
+    queryKey: TOKENS_KEY,
+    queryFn: () => api.get<AssistantTokenRow[]>('/assistant/tokens'),
+    select: (rows) => rows.filter((r) => r.scope === 'device' && r.revokedAt === null),
+  })
+}
+
 export function useMintDisplayToken() {
   const qc = useQueryClient()
   return useMutation({

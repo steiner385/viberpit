@@ -31,6 +31,7 @@ jobs:
     outputs:
       web: ${{ steps.detect.outputs.web }}
       py: ${{ steps.detect.outputs.py }}
+      android: ${{ steps.detect.outputs.android }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,7 +55,8 @@ jobs:
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "web=true" >> "$GITHUB_OUTPUT"
             echo "py=true" >> "$GITHUB_OUTPUT"
-            echo "not a pull_request -> web=true py=true"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "not a pull_request -> web=true py=true android=true"
             exit 0
           fi
           git fetch --no-tags origin "$BASE_REF"
@@ -85,9 +87,16 @@ jobs:
           else
             py=false
           fi
+          # Android app: its own tree, the web half of its bridge, and this file.
+          if grep -qE '^(android/|web/src/native/|\.github/workflows/ci\.yml$)' <<<"$changed"; then
+            android=true
+          else
+            android=false
+          fi
           echo "web=$web" >> "$GITHUB_OUTPUT"
           echo "py=$py" >> "$GITHUB_OUTPUT"
-          echo "web=$web py=$py ($(wc -l <<<"$changed") changed files)"
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "web=$web py=$py android=$android ($(wc -l <<<"$changed") changed files)"
 
   # lint-and-test used to run everything (ruff, mypy, core tests, server tests)
   # in one job. Measured on run 33938129932: server/tests/ was 648s of the
@@ -385,6 +394,33 @@ jobs:
           name: e2e-cross-browser-evidence
           path: web/test-results/
           retention-days: 30
+
+  android:
+    # ADVISORY: not in branch-protection required checks (owner decision later), so it
+    # skips outright when nothing Android-related changed. android/bridge-contract.json
+    # lives under android/, so the `android/` prefix in the `changes` filter covers it.
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests, lint, debug build
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: viberpit-android-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
 
   lighthouse:
     # ADVISORY: intentionally NOT in branch-protection required checks. Audits the

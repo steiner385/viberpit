@@ -39,6 +39,7 @@ X display, `003-gh-projects-integration`); design notes and plans under `docs/`.
   `bridge/`.
 - `web/src/` — `api/` (React Query hooks), `session/` (event reducer + selectors), `shell/` (`AppShell`, nav, routes), `ui/`,
   `features/<domain>/`, `lib/`, `hooks/`, `pipeline/`, `ws/`, …
+- `android/` — Android WebView shell + JS bridge (`android/README.md`).
 - `deploy/` — systemd units + `deploy/README.md` (the ops runbook); `docs/runbooks/` for host procedures (Postgres cutover, onboarding a
   session runner, rocky).
 
@@ -69,7 +70,7 @@ lands the PR from that tested state, whereas `--auto` re-tests against a master 
 a busy cadence (master advancing faster than a CI cycle) a PR goes `BEHIND`, is rebased by
 `allow_update_branch`, and may need several rebase-and-recheck cycles — each a fresh flaky-check
 exposure — before it lands.
-Admins may push directly in emergencies. If a possible blocker prompts substantive review of an
+If a possible blocker prompts substantive review of an
 auto-merge-armed PR, disable auto-merge first and immediately re-read merged state; the stop can race.
 
 ## Dev / testing
