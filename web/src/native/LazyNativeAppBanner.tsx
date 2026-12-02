@@ -1,7 +1,8 @@
 import * as React from 'react'
 import { inNativeApp } from './present'
+import { lazyOrNull } from './lazyOrNull'
 
-const Banner = React.lazy(() =>
+const Banner = lazyOrNull(() =>
   import('./NativeAppBanner').then((m) => ({ default: m.NativeAppBanner })))
 
 /** The banner's entry point for the shell: loads its code only inside the Android app. */

@@ -14,6 +14,7 @@ import {
 import { useAssistantNoticeToasts } from '@/api/assistant'
 import { useAuthMe } from '@/api/auth'
 import { inNativeApp } from '@/native/present'
+import { lazyOrNull } from '@/native/lazyOrNull'
 import { setSessionSocketsAllowed } from '@/ws/client'
 import { RenameDialog } from '@/features/sessions/RenameDialog'
 import { PermanentDeleteDialog } from '@/features/sessions/list/PermanentDeleteDialog'
@@ -68,7 +69,7 @@ import { TopBar } from './regions/TopBar'
 import { WebVitalsCollector } from '@/obs/WebVitalsCollector'
 
 /** Android-only; never downloaded by a plain browser (see `native/present`). */
-const NativeHost = React.lazy(() => import('@/native/NativeHost'))
+const NativeHost = lazyOrNull(() => import('@/native/NativeHost'))
 
 /**
  * `AppShell` — one shell for every layout mode, replacing the `Dashboard` /
