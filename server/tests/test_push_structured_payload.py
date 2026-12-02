@@ -437,3 +437,34 @@ async def test_a_permission_needed_rule_scoped_elsewhere_falls_back(db, sink):
     await _card_then_wait(orch)
     assert _of_kind(sink, "permission_needed") == []
     assert len(_of_kind(sink, "needs_input")) == 1
+
+
+# --- Final fix wave: P2-R5 --------------------------------------------------
+
+
+@pytest.mark.parametrize("stem", ["request_unverified_deploy", "request_draft_ready"])
+@pytest.mark.asyncio
+async def test_a_governance_grant_card_is_dangerous(db, sink, stem):
+    """P2-R5: approving one of these cards grants a deploy / a PR's readiness, so the
+    phone must require unlock — the server says so in the payload; the app keeps no
+    classifier of its own."""
+    from viberpit.brand import MCP_TOOL_PREFIX
+    orch = _orch()
+    tool = f"{MCP_TOOL_PREFIX}{stem}"
+    await _pend(orch, tool, {"reason": "ship it", "repo": "o/r", "number": 1})
+    [p] = _of_kind(sink, "permission_needed")
+    assert p["tool"] == tool
+    assert p["dangerous"] is True
+
+
+def test_unlock_classification_is_the_registrys_own():
+    from viberpit.brand import LEGACY_MCP_TOOL_PREFIX, MCP_TOOL_PREFIX
+
+    from server.sessions.permissions import PermissionRegistry
+    assert PermissionRegistry.requires_unlock("Bash")
+    assert not PermissionRegistry.requires_unlock("Read")
+    for prefix in (MCP_TOOL_PREFIX, LEGACY_MCP_TOOL_PREFIX):
+        assert PermissionRegistry.requires_unlock(f"{prefix}request_draft_ready")
+        # A MUTATION tool still raises a card, but its approval grants nothing.
+        assert not PermissionRegistry.requires_unlock(f"{prefix}create_session")
+    assert not PermissionRegistry.requires_unlock("mcp__other__request_draft_ready")

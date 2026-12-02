@@ -142,6 +142,21 @@ def session_grant_effective(suggestions: list[dict], engine_managed: bool) -> bo
         s.get("level") == "ok" for s in suggestions)
 
 
+def _app_tool_annotation(tool: str):
+    """The ToolSpec of one of our MCP tools, across every surface. The lookup goes
+    through `server.mcp_spec`, which consults EVERY registered surface — the
+    assistant drawer AND a coding session's own tools; reading
+    `server.assistant.tools.annotation_for` instead would resolve only the drawer's
+    table, so a session tool would arrive with a None annotation. Both surface
+    modules are imported (lazily, to keep the module-load order free of a
+    server.assistant ↔ server.sessions edge) purely for their `register_surface`
+    side effect: an unregistered surface answers None."""
+    from server.assistant import tools as _assistant_tools  # noqa: F401 - registers surface
+    from server.mcp_spec import annotation_for
+    from server.sessions.tools import registry as _session_registry  # noqa: F401 - registers surface
+    return annotation_for(tool)
+
+
 class PermissionRegistry:
     """
     Lifecycle invariant: pending permission Futures are resolved to False ONLY by
@@ -160,6 +175,21 @@ class PermissionRegistry:
     # Used by the "allowlist" mode ("Allowlist read-only, prompt the rest") to decide
     # which tools to auto-approve; everything else — including TodoWrite — must prompt.
     READ_ONLY = frozenset({"Read", "Grep", "Glob", "LS"})
+
+    @classmethod
+    def requires_unlock(cls, tool: str) -> bool:
+        """Whether approving a card for ``tool`` away from the app (a notification
+        action) needs the device unlocked — the push payload's ``dangerous`` flag, so
+        no client keeps a classifier of its own. A DANGEROUS built-in, or one of our
+        own tools declared DESTRUCTIVE: its card IS a grant (``request_draft_ready``
+        readies a PR, ``request_unverified_deploy`` ships one deploy — P2-R5)."""
+        if tool in cls.DANGEROUS:
+            return True
+        if not is_mcp_tool(tool):
+            return False
+        from server.mcp_spec import ToolClass
+        ann = _app_tool_annotation(tool)
+        return ann is not None and ann.tool_class is ToolClass.DESTRUCTIVE
 
     def __init__(self):
         self._pending: dict[str, dict] = {}              # perm_id -> {future, identity, session_id, tool, input, turn_id}
@@ -278,19 +308,11 @@ class PermissionRegistry:
         # way is still gated by its annotation instead of falling through to the
         # generic `mcp__` auto-allow.
         #
-        # The lookup goes through `server.mcp_spec`, which consults EVERY
-        # registered surface — the assistant drawer AND a coding session's own
-        # tools. Reading `server.assistant.tools.annotation_for` here instead
-        # would resolve only the drawer's table, so a session tool would arrive
-        # with a None annotation. Both surface modules are imported (lazily, to
-        # keep the module-load order free of a server.assistant ↔ server.sessions
-        # edge) purely for their `register_surface` side effect: an unregistered
-        # surface answers None, and None fails OPEN into the mutation branch.
+        # The annotation comes from every registered surface (`_app_tool_annotation`);
+        # a None (unregistered) fails OPEN into the mutation branch.
         if is_mcp_tool(tool):
-            from server.assistant import tools as _assistant_tools  # noqa: F401 - registers surface
-            from server.mcp_spec import ToolClass, annotation_for
-            from server.sessions.tools import registry as _session_registry  # noqa: F401 - registers surface
-            ann = annotation_for(tool)
+            from server.mcp_spec import ToolClass
+            ann = _app_tool_annotation(tool)
             # READ and SIGNAL both auto-allow with no card. They differ in what they
             # claim, not in how they are gated: READ changes nothing, SIGNAL changes
             # only ViberPit's view of THIS session and replaces an ungated marker.

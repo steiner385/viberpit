@@ -11333,7 +11333,7 @@ class SessionOrchestrator:
     async def _notify_permission_card(self, perm_id: str, session_id: str, tool: str) -> bool:
         """One ``permission_needed`` push, through the rules like every other alert.
         The payload names the tool, never its input; ``dangerous`` is the registry's
-        own classification (``PermissionRegistry.DANGEROUS``), not a second one.
+        own classification (``PermissionRegistry.requires_unlock``), not a second one.
         Returns whether a Web Push went out — the card's clear is sent only then."""
         rec = self._records.get(session_id)
         name = rec.name if rec else session_id
@@ -11343,7 +11343,7 @@ class SessionOrchestrator:
             **self._push_scope(rec, session_id),
             url=f"/session/{session_id}", fanout_when_unconfigured=True, orch=self,
             kind_fields={"permId": perm_id, "tool": tool,
-                         "dangerous": tool in PermissionRegistry.DANGEROUS})
+                         "dangerous": PermissionRegistry.requires_unlock(tool)})
 
     @staticmethod
     async def _clear_permission_card(perm_id: str, prior: asyncio.Task) -> None:
