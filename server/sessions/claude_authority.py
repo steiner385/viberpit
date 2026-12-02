@@ -1,6 +1,6 @@
 """Primary-side minting of Claude credential envelopes (#2629, spec §1).
 
-The primary daemon on dobby is the sole Claude credential authority: it alone reads the credential
+The primary daemon is the sole Claude credential authority: it alone reads the credential
 slot and the stored setup-token, and publishes the result as an :class:`Envelope` per account for
 the edge to push to runners (``viberpit.credential_envelope.EnvelopeStore`` is the receiving half).
 

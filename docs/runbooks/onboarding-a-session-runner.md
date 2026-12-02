@@ -6,7 +6,12 @@ Specs:
 - Sub-project design (source of truth for these steps): [`docs/superpowers/specs/2026-08-29-multi-host-runner-dispatch-design.md`](../superpowers/specs/2026-08-29-multi-host-runner-dispatch-design.md) — § "Runner onboarding — the standard work"
 - Umbrella design (cross-cutting decisions 1-7): [`docs/superpowers/specs/2026-08-20-multi-host-session-fleet-design.md`](../superpowers/specs/2026-08-20-multi-host-session-fleet-design.md)
 
-Placeholders: `<host>` = the new runner's short hostname (e.g. `rocky`), `<cap>` = the `max_sessions` cap for this host.
+Placeholders: `<host>` = the new runner's short hostname (e.g. `rocky`), `<cap>` = the `max_sessions` cap for this host,
+`<primary>` / `<primary-tailnet-ip>` = the fleet's primary host (it runs the edge, the primary daemon, Postgres,
+the canonical account store and the fleet CA) and its tailnet IP.
+
+> The primary is a role, not a fixed machine. To move it to another host, follow
+> [the primary host migration runbook](primary-host-migration.md).
 
 ---
 
@@ -31,10 +36,10 @@ Placeholders: `<host>` = the new runner's short hostname (e.g. `rocky`), `<cap>`
 
 - [ ] `tailscaled` is running on `<host>` and the host appears in `tailscale status`.
 - [ ] Confirm the host's tailnet IP and tailnet DNS name (e.g. `<host>.tail0dd570.ts.net`).
-- [ ] The edge (dobby) can reach `https://<host>.tail0dd570.ts.net:9443` — check firewall / `ufw allow 9443`.
-- [ ] **Postgres (on dobby) must permit the new host.** Postgres binds the tailnet address only — no LAN listener (umbrella decision 7; the PG wire is cleartext; WireGuard on the tailnet is the encryption layer).
+- [ ] The edge (on the primary) can reach `https://<host>.tail0dd570.ts.net:9443` — check firewall / `ufw allow 9443`.
+- [ ] **Postgres (on the primary) must permit the new host.** Postgres binds the tailnet address only — no LAN listener (umbrella decision 7; the PG wire is cleartext; WireGuard on the tailnet is the encryption layer).
 
-  On dobby, as the postgres superuser:
+  On the primary, as the postgres superuser:
 
   ```sql
   -- allow the new host's tailnet IP to connect as the ccswitch role to the ccswitch database
@@ -78,9 +83,9 @@ off from every daemon, and the fleet was re-keyed onto ca3:
 
 | Material | Location | Role |
 |---|---|---|
-| `ca3.pem` + `ca3.key` | `/etc/viberpit/tls/` on dobby (key 0600, root); backup in 1Password (Private vault, "ViberPit fleet CA 3") | **The signing CA for all new certs, server and client.** |
-| `ca.pem` | `/etc/viberpit/tls/` on dobby and every runner | A copy of `ca3.pem`. Daemons verify the edge's client cert against it (`VIBERPIT_SESSIOND_TLS_CA`). |
-| `ca-bundle.pem` | `/etc/viberpit/tls/` on dobby | Also just `ca3.pem` now. The edge verifies daemon server certs against it (`VIBERPIT_SESSIOND_CLIENT_CA`). |
+| `ca3.pem` + `ca3.key` | `/etc/viberpit/tls/` on the primary (key 0600, root); backup in 1Password (Private vault, "ViberPit fleet CA 3") | **The signing CA for all new certs, server and client.** |
+| `ca.pem` | `/etc/viberpit/tls/` on the primary and every runner | A copy of `ca3.pem`. Daemons verify the edge's client cert against it (`VIBERPIT_SESSIOND_TLS_CA`). |
+| `ca-bundle.pem` | `/etc/viberpit/tls/` on the primary | Also just `ca3.pem` now. The edge verifies daemon server certs against it (`VIBERPIT_SESSIOND_CLIENT_CA`). |
 | `ca.key`, `ca2.*` (retired CAs) | `/mnt/hdd-storage/ccswitch-ca/ca.key` (**root-only directory**) and `/etc/viberpit/tls/ca2.*` on dobby | Retired; nothing chains to them. Do not sign with them. |
 
 Any CA you mint MUST carry `keyUsage=critical,keyCertSign,cRLSign`. Check with
@@ -100,7 +105,7 @@ the top documented footgun and will produce a TLS handshake failure.
 #### Option A — mint with openssl directly (preferred for additional hosts)
 
 ```bash
-# On dobby (has ca3.pem + ca3.key; run the signing step with sudo — ca3.key is root-only)
+# On the primary (has ca3.pem + ca3.key; run the signing step with sudo — ca3.key is root-only)
 OUTDIR=/tmp/mtls-<host>
 mkdir -p "$OUTDIR"
 
@@ -150,9 +155,9 @@ sudo mkdir -p /etc/viberpit/tls
 # Copy from where you minted them:
 sudo install -m 640 server.pem /etc/viberpit/tls/server.pem
 sudo install -m 600 server.key /etc/viberpit/tls/server.key
-# Copy the fleet CA cert (dobby's ca.pem is ca3): the daemon uses it to verify the edge's
+# Copy the fleet CA cert (the primary's ca.pem is ca3): the daemon uses it to verify the edge's
 # client cert, which ca3 signed.
-scp dobby:/etc/viberpit/tls/ca3.pem /tmp/ca.pem && sudo install -m 644 /tmp/ca.pem /etc/viberpit/tls/ca.pem
+scp <primary>:/etc/viberpit/tls/ca3.pem /tmp/ca.pem && sudo install -m 644 /tmp/ca.pem /etc/viberpit/tls/ca.pem
 ```
 
 - [ ] `server.pem` and `server.key` installed at `/etc/viberpit/tls/` on `<host>`.
@@ -166,7 +171,7 @@ CA instead (this is exactly how ca2 was introduced on 2026-08-30). The bridge on
 CA in the bundle carries `keyUsage`. A strict verifier rejects a chain through a CA without it, which
 is why 2026-10-07 needed a full re-key onto ca3 rather than a bridge.
 
-1. Mint a new durable CA on dobby: `caN.pem` + `caN.key` (0600) in `/etc/viberpit/tls/`.
+1. Mint a new durable CA on the primary: `caN.pem` + `caN.key` (0600) in `/etc/viberpit/tls/`.
 2. Sign all NEW hosts' server certs with `caN`. Existing hosts keep their certs untouched.
 3. Concatenate what the edge trusts: `cat ca.pem caN.pem | sudo tee /etc/viberpit/tls/ca-bundle.pem`
    and point `VIBERPIT_SESSIOND_CLIENT_CA` at the bundle in the edge's `viberpit.env`, then restart
@@ -180,7 +185,7 @@ is why 2026-10-07 needed a full re-key onto ca3 rather than a bridge.
 ### Step 4 — Daemon environment file
 
 Create `/etc/viberpit/daemon.env` on `<host>`. This is a **dedicated** file — do NOT point the
-daemon at the edge's `viberpit.env` (see the dobby collision note in the dobby-specific section
+daemon at the edge's `viberpit.env` (see the collision note in the primary-host section
 below for why this matters).
 
 ```bash
@@ -188,8 +193,8 @@ sudo tee /etc/viberpit/daemon.env > /dev/null <<'EOF'
 # ViberPit session daemon — <host>
 # DO NOT share this file with the edge process (viberpit.env).
 
-# Shared Postgres on dobby (tailnet address — cleartext wire; WireGuard encrypts)
-VIBERPIT_DB_URL=postgresql+asyncpg://ccswitch:<password>@100.102.11.121:5432/ccswitch
+# Shared Postgres on the primary (tailnet address — cleartext wire; WireGuard encrypts)
+VIBERPIT_DB_URL=postgresql+asyncpg://ccswitch:<password>@<primary-tailnet-ip>:5432/ccswitch
 
 # Must match the VIBERPIT_MASTER_KEY on the edge and all other daemons. This is ALSO
 # the key the daemon signs cross-process bearer tokens with (the assistant drawer's
@@ -238,9 +243,9 @@ sudo chmod 644 /etc/viberpit/daemon-endpoint.env
 `daemon.env` is `root:root 0600` because it holds the master key, the DB password and the TLS key,
 and every agent session runs as the same user as the daemon: a group- or world-readable file is
 readable from any session's shell. systemd reads `EnvironmentFile=` as root, so the daemon itself
-is unaffected. Load **both** files in the daemon unit (the drop-in in the dobby section below).
+is unaffected. Load **both** files in the daemon unit (the drop-in in the primary-host section below).
 
-- [ ] All placeholder values (`<password>`, `<master-key>`, `<host>`) replaced with real values.
+- [ ] All placeholder values (`<password>`, `<master-key>`, `<host>`, `<primary-tailnet-ip>`) replaced with real values.
 - [ ] `VIBERPIT_MASTER_KEY` matches the value on the edge and all other daemons exactly.
 - [ ] `VIBERPIT_HOST_NAME` matches this host's row in the fleet registry (Fleet UI / `hosts` table)
   exactly — it partitions session ownership (#852): a worker rehydrates only rows stamped with
@@ -263,23 +268,25 @@ is unaffected. Load **both** files in the daemon unit (the drop-in in the dobby 
 
 ### Step 5 — Account store mount
 
-The canonical account store lives on dobby (`~/.claude-accounts/cfg/` and `~/.claude-accounts/.claude`).
-Workers mount it via a systemd mount unit modelled on `viberpit-mounts.service` (rocky's reference).
+The canonical account store lives on the primary (`~/.claude-accounts/cfg/` and `~/.claude-accounts/.claude`).
+Workers mount it via a systemd mount unit modelled on `viberpit-mounts.service` (rocky's reference); the source
+host is `VIBERPIT_MOUNT_SOURCE_HOST` (per-path overrides: `VIBERPIT_MOUNT_PATH_SOURCES`) in a
+`viberpit-mounts.service.d/` drop-in — see `deploy/README.md` § "Remote mounts".
 
-> Umbrella decisions 4-5: credentials are shared from dobby, never copied. A single `.credentials.json`
+> Umbrella decisions 4-5: credentials are shared from the primary, never copied. A single `.credentials.json`
 > per account prevents refresh-token divergence. The directory (not a symlink) is mounted so that
 > write-temp-then-rename saves do not silently break the link.
 
-- [ ] Mount each account's `cfg/<account>/` from dobby on `<host>`.
-- [ ] Mount the shared `.claude/` from dobby on `<host>`.
+- [ ] Mount each account's `cfg/<account>/` from the primary on `<host>`.
+- [ ] Mount the shared `.claude/` from the primary on `<host>`.
 - [ ] Mount unit has retry configured (or autofs); define daemon behavior if mount vanishes mid-turn.
 - [ ] Pre-create every mountpoint the script cannot make itself. `bin-viberpit-mounts.sh` runs as
   `tony` and `mkdir`s missing mountpoints, which fails under root-owned `/mnt`:
   `sudo install -d -o tony -g tony /mnt/hdd-storage` (otherwise: `sshfs: bad mount point
   '/mnt/hdd-storage': No such file or directory` and the unit fails).
-- [ ] The host's own key (`tony@<host>`) is in dobby's `~/.ssh/authorized_keys`, and dobby's host
+- [ ] The host's own key (`tony@<host>`) is in the primary's `~/.ssh/authorized_keys`, and the primary's host
   key is in `<host>`'s `known_hosts` — the mounts use `BatchMode`-style non-interactive ssh.
-- [ ] Verify mounts are live: `ls ~/.claude-accounts/cfg/` on `<host>` lists the same accounts as on dobby.
+- [ ] Verify mounts are live: `ls ~/.claude-accounts/cfg/` on `<host>` lists the same accounts as on the primary.
 
 > **A failed mounts unit leaves stale FUSE mounts.** Its `ExecStop` unmounts what it can, but a
 > mount that died mid-start lingers as `Transport endpoint is not connected`, and the next start
@@ -287,7 +294,7 @@ Workers mount it via a systemd mount unit modelled on `viberpit-mounts.service` 
 > `for p in ~/.claude-accounts ~/.claude /mnt/hdd-storage ~/avd-golden; do fusermount3 -uz "$p"; done; sudo systemctl reset-failed viberpit-mounts.service`
 > (thready onboarding, 2026-11-25).
 
-> **If `<host>` IS dobby:** no mount needed — dobby is the source. Skip this step.
+> **If `<host>` IS the primary:** no mount needed — the primary is the source. Skip this step.
 
 ---
 
@@ -331,7 +338,7 @@ VIBERPIT_FLEET_HOSTS=rocky=https://rocky.tail0dd570.ts.net:9443,<host>=https://<
 > **NOTE — edge restart required for newly added hosts (current behaviour).**
 > The fleet router builds its per-host clients at edge startup. Adding or enabling a new host via
 > the Fleet UI takes effect only after the edge process is restarted (`sudo systemctl restart
-> viberpit.service` on dobby). Disabling or removing a host IS live and requires no restart.
+> viberpit.service` on the primary). Disabling or removing a host IS live and requires no restart.
 > (Lazy per-pick reconciliation — picking up new hosts without a restart — is a deferred
 > follow-up.)
 
@@ -348,7 +355,7 @@ VIBERPIT_FLEET_HOSTS=rocky=https://rocky.tail0dd570.ts.net:9443,<host>=https://<
 
 ```bash
 # Check fleet health via the API (from the edge host or any machine with access)
-curl -s https://dobby.tail0dd570.ts.net/api/fleet/hosts | jq '.[] | select(.name=="<host>")'
+curl -s https://<public-origin>/api/fleet/hosts | jq '.[] | select(.name=="<host>")'
 ```
 
 Expected: `"healthy": true`, `sha` matches the edge's deployed SHA, `protocol` matches.
@@ -524,7 +531,7 @@ Reapply `full-auto` in that session's permission control and verify the effectiv
 next turn. The equivalent authenticated API request from an allowed tailnet client is:
 
 ```bash
-VIBERPIT_URL=https://dobby.tail0dd570.ts.net
+VIBERPIT_URL=https://<public-origin>   # the edge's VIBERPIT_PUBLIC_ORIGIN
 SESSION_ID=replace-with-the-coding-session-uuid
 curl --connect-timeout 5 --max-time 20 --fail-with-body --silent --show-error \
   -X POST "$VIBERPIT_URL/api/sessions/$SESSION_ID/permission-mode" \
@@ -532,7 +539,7 @@ curl --connect-timeout 5 --max-time 20 --fail-with-body --silent --show-error \
   --data '{"mode":"full-auto"}'
 ```
 
-Use the configured HTTPS edge origin (the default above is documented in
+Use the configured HTTPS edge origin (its layouts are documented in
 [`deploy/README.md`](../../deploy/README.md#https-on-the-tailnet-required-once-per-host));
 port 8787 is loopback-only. A TLS error on the nginx layout needs the edge certificate-renewal
 procedure in that runbook, not `curl -k`. Alternatively, use the session permission control through an already
@@ -620,21 +627,21 @@ No edge restart is needed.
 
 ---
 
-## dobby-specific application
+## Primary-host application
 
-dobby is the edge host, so most prerequisites are already satisfied. Two items are missing and one
+The primary also runs the edge, so most prerequisites are already satisfied. Two items are missing and one
 collision must be avoided:
 
-### What is already satisfied on dobby
+### What is already satisfied on the primary
 
-- [x] Postgres is local (dobby hosts the shared PG instance — no `/32` rule needed for self).
+- [x] Postgres is local (the primary hosts the shared PG instance — no `/32` rule needed for self).
 - [x] `VIBERPIT_MASTER_KEY` is present in the edge's `viberpit.env`.
-- [x] Account store is canonical on dobby — **no mount needed** (dobby is the source).
+- [x] Account store is canonical on the primary — **no mount needed** (the primary is the source).
 - [ ] Verify Xvfb and xauth are available: `which Xvfb xauth` — both should be present (`apt install xvfb xauth`); ensure `VIBERPIT_ENABLE_XVFB=true` is in `daemon.env`.
 
-### What is missing on dobby
+### What is missing on the primary
 
-**Server cert** — *re-keyed 2026-10-07*: dobby's `/etc/viberpit/tls/server.pem` + `server.key` exist
+**Server cert** — *re-keyed 2026-10-07 on dobby*: the primary's `/etc/viberpit/tls/server.pem` + `server.key` exist
 and are **ca3-signed**. For renewal, mint with Option A above (sign with `ca3.key`, verify with
 `-x509_strict` against `ca-bundle.pem`), then:
 
@@ -643,14 +650,14 @@ sudo install -m 640 "$OUTDIR/server.pem" /etc/viberpit/tls/server.pem
 sudo install -m 600 "$OUTDIR/server.key" /etc/viberpit/tls/server.key
 ```
 
-### Env collision — dedicated `daemon.env` is mandatory on dobby
+### Env collision — dedicated `daemon.env` is mandatory on the primary
 
-dobby's `viberpit-daemon.service` must NOT inherit the edge's `/etc/viberpit/viberpit.env`. That
+The primary's `viberpit-daemon.service` must NOT inherit the edge's `/etc/viberpit/viberpit.env`. That
 file contains `VIBERPIT_SESSIOND_ENDPOINT=https://rocky:9443` — the edge's *target* daemon. If the
-dobby daemon reads that as its own *bind* address, it will try to bind `rocky:9443` instead of its
+primary's daemon reads that as its own *bind* address, it will try to bind `rocky:9443` instead of its
 own tailnet address, and the service will fail or silently misconfigure.
 
-**Resolution:** create `/etc/viberpit/daemon.env` (Step 4 above with dobby's values) and point the
+**Resolution:** create `/etc/viberpit/daemon.env` (Step 4 above with the primary's values) and point the
 daemon unit at it via a systemd drop-in:
 
 ```bash
@@ -667,16 +674,16 @@ EOF
 sudo systemctl daemon-reload
 ```
 
-Then create `/etc/viberpit/daemon-endpoint.env` (`0644`) for dobby:
+Then create `/etc/viberpit/daemon-endpoint.env` (`0644`) for the primary:
 
 ```
-VIBERPIT_SESSIOND_ENDPOINT=https://dobby.tail0dd570.ts.net:9443
+VIBERPIT_SESSIOND_ENDPOINT=https://<primary>.tail0dd570.ts.net:9443
 ```
 
 and `/etc/viberpit/daemon.env` (`root:root 0600`):
 
 ```
-VIBERPIT_DB_URL=postgresql+asyncpg://ccswitch:<password>@100.102.11.121:5432/ccswitch
+VIBERPIT_DB_URL=postgresql+asyncpg://ccswitch:<password>@<primary-tailnet-ip>:5432/ccswitch
 VIBERPIT_MASTER_KEY=<master-key>
 VIBERPIT_SESSIOND_TLS_CERT=/etc/viberpit/tls/server.pem
 VIBERPIT_SESSIOND_TLS_KEY=/etc/viberpit/tls/server.key
@@ -685,15 +692,15 @@ VIBERPIT_SESSIOND_CLIENT_ALLOWLIST=edge
 VIBERPIT_ENABLE_XVFB=true
 ```
 
-### dobby registration
+### Primary registration
 
-Register dobby exactly as Step 7 describes:
+Register the primary exactly as Step 7 describes:
 
-- endpoint: `https://dobby.tail0dd570.ts.net:9443`
+- endpoint: `https://<primary>.tail0dd570.ts.net:9443`
 - `enabled: true`
 - `max_sessions: <cap>` (choose a cap that leaves headroom for the edge, UI, desktop, and other
-  local processes — dobby has 16 cores but they are shared with 1Password, claude-desktop, Chrome,
-  and session work already in flight)
+  local processes; a primary that is also a desktop shares its cores with desktop apps such as
+  1Password, claude-desktop and Chrome, and with session work already in flight)
 
 Then run the Step 8 verification: `healthy: true`, SHA + protocol match, smoke-test session lands
-on dobby with the HostBadge confirming it.
+on the primary with the HostBadge confirming it.

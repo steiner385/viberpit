@@ -259,6 +259,109 @@ def test_live_mount_is_still_left_alone_unless_a_remount_is_forced(tmp_path):
     assert (tmp_path / "state" / "calls").exists(), "forced remount must re-run sshfs"
 
 
+# --- movable primary: per-path sources and optional paths -----------------------------
+#
+# After the primary moves, a host needs folders from two sources and the archive mount
+# must not fail the unit (Requires= would cancel the daemon's start).
+
+
+def _source_for(tmp_path: Path, path: str) -> str:
+    """The `user@host:path` source the stubbed sshfs was given for *path*."""
+    key = path.replace("/", "_")
+    return (tmp_path / "state" / f"src_{key}").read_text().strip()
+
+
+def _stub_sshfs_recording_source(tmp_path: Path, fail_paths: tuple[str, ...] = ()) -> None:
+    """Wrap the shim so it records the source argument and fails chosen paths always."""
+    bindir = _make_shims(tmp_path, fail_times=0)
+    state = tmp_path / "state"
+    fail_list = " ".join(fail_paths)
+    (bindir / "sshfs").write_text(
+        f"""#!/bin/bash
+target="${{@: -1}}"
+src="${{@: -2:1}}"
+key=$(printf '%s' "$target" | tr / _)
+echo "$src" > "{state}/src_$key"
+n=$(cat "{state}/attempts_$key" 2>/dev/null || echo 0)
+echo $((n + 1)) > "{state}/attempts_$key"
+for f in {fail_list}; do
+  if [ "$f" = "$target" ]; then
+    echo "read: Connection reset by peer" >&2
+    exit 1
+  fi
+done
+touch "{state}/mounted_$key"
+exit 0
+"""
+    )
+
+
+def _run_recording(tmp_path: Path, paths: list[str], fail_paths=(), attempts=3, **extra_env):
+    _stub_sshfs_recording_source(tmp_path, tuple(fail_paths))
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("VIBERPIT_MOUNT_", "VIBERPIT_DOBBY")) and "DOBBY_HOST" not in k}
+    env["PATH"] = f"{tmp_path / 'bin'}:{env['PATH']}"
+    env["VIBERPIT_MOUNT_PATHS"] = " ".join(paths)
+    env["VIBERPIT_MOUNT_ATTEMPTS"] = str(attempts)
+    env["VIBERPIT_MOUNT_RETRY_DELAY"] = "0"
+    env.update(extra_env)
+    return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True,
+                          text=True, timeout=60)
+
+
+def test_source_host_env_wins_over_legacy_dobby_host(tmp_path):
+    paths = [str(tmp_path / "p1"), str(tmp_path / "p2")]
+    res = _run_recording(tmp_path, paths, VIBERPIT_MOUNT_SOURCE_HOST="a@x",
+                         VIBERPIT_DOBBY_HOST="b@y")
+    assert res.returncode == 0, f"{res.stdout}\n{res.stderr}"
+    for p in paths:
+        assert _source_for(tmp_path, p) == f"a@x:{p}"
+
+
+def test_legacy_dobby_host_still_honoured(tmp_path):
+    paths = [str(tmp_path / "p1")]
+    res = _run_recording(tmp_path, paths, VIBERPIT_DOBBY_HOST="b@y")
+    assert res.returncode == 0, f"{res.stdout}\n{res.stderr}"
+    assert _source_for(tmp_path, paths[0]) == f"b@y:{paths[0]}"
+
+
+def test_per_path_source_override(tmp_path):
+    p1, p2, p3 = (str(tmp_path / n) for n in ("p1", "p2", "p3"))
+    res = _run_recording(tmp_path, [p1, p2, p3], VIBERPIT_MOUNT_SOURCE_HOST="a@x",
+                         VIBERPIT_MOUNT_PATH_SOURCES=f"{p2}=c@z")
+    assert res.returncode == 0, f"{res.stdout}\n{res.stderr}"
+    assert _source_for(tmp_path, p1) == f"a@x:{p1}"
+    assert _source_for(tmp_path, p2) == f"c@z:{p2}"
+    assert _source_for(tmp_path, p3) == f"a@x:{p3}"
+
+
+def test_optional_path_failure_does_not_fail_the_unit(tmp_path):
+    p1, p2 = str(tmp_path / "p1"), str(tmp_path / "p2")
+    res = _run_recording(tmp_path, [p1, p2], fail_paths=[p2], attempts=3,
+                         VIBERPIT_MOUNT_OPTIONAL_PATHS=p2)
+    assert res.returncode == 0, f"{res.stdout}\n{res.stderr}"
+    assert (tmp_path / "state" / f"mounted_{p1.replace('/', '_')}").exists()
+    assert f"optional path {p2} not mounted" in res.stderr
+    attempts = int((tmp_path / "state" / f"attempts_{p2.replace('/', '_')}").read_text())
+    assert attempts == 3
+
+
+def test_required_path_failure_still_fails_the_unit(tmp_path):
+    p1, p2 = str(tmp_path / "p1"), str(tmp_path / "p2")
+    res = _run_recording(tmp_path, [p1, p2], fail_paths=[p2], attempts=3)
+    assert res.returncode != 0
+    assert "optional path" not in res.stderr
+
+
+def test_per_host_coherent_paths_override_applies_to_dot_claude(tmp_path):
+    accounts, dotclaude = str(tmp_path / "accounts"), str(tmp_path / "dotclaude")
+    res = _run(tmp_path, fail_times=0, attempts=1, paths=[accounts, dotclaude],
+               VIBERPIT_MOUNT_COHERENT_PATHS=f"{accounts} {dotclaude}")
+    assert res.returncode == 0, f"{res.stdout}\n{res.stderr}"
+    assert "attr_timeout=0" in _opts_for(tmp_path, accounts)
+    assert "attr_timeout=0" in _opts_for(tmp_path, dotclaude)
+
+
 # The units that existed under the legacy name before the rename — the only ones a host
 # can still have installed under that name, so the only ones that need the legacy alias.
 RENAMED_UNITS = frozenset({
@@ -348,7 +451,8 @@ def test_canonical_templates_pass_real_systemd_parser(tmp_path, remote):
             fixture_env.parent.mkdir(parents=True, exist_ok=True)
             fixture_env.touch()
     dropin_name = "viberpit-daemon.service.d" if remote else "viberpit.service.d"
-    shutil.copytree(ROOT / "deploy" / dropin_name, unit_dir / dropin_name)
+    for name in (dropin_name, "viberpit-codex-auth.service.d"):
+        shutil.copytree(ROOT / "deploy" / name, unit_dir / name)
     for target in ("sysinit", "basic", "shutdown", "multi-user", "timers", "network-online"):
         (unit_dir / f"{target}.target").write_text("[Unit]\nDescription=Fixture dependency\n")
     (unit_dir / "tailscaled.service").write_text("[Service]\nExecStart=/usr/bin/true\n")
@@ -364,3 +468,22 @@ def test_canonical_templates_pass_real_systemd_parser(tmp_path, remote):
     )
     assert result.returncode == 0, result.stderr
     assert not result.stderr, result.stderr
+
+
+def _priority_weights(unit: str) -> dict[str, int]:
+    conf = ROOT / "deploy" / f"{unit}.service.d" / "priority.conf"
+    weights = {}
+    for line in conf.read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key in ("CPUWeight", "IOWeight"):
+            weights[key] = int(value)
+    return weights
+
+
+def test_primary_services_outweigh_user_slice():
+    """CI runner load lives in user.slice; the primary must win the cgroup-v2 contest."""
+    top = {"CPUWeight": 1000, "IOWeight": 1000}
+    assert _priority_weights("viberpit") == top
+    assert _priority_weights("viberpit-codex-auth") == top
+    # Sessions run pytest/builds inside the daemon cgroup; more would starve CI outright.
+    assert _priority_weights("viberpit-daemon") == {"CPUWeight": 200, "IOWeight": 200}

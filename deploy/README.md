@@ -14,6 +14,10 @@ service running: changing its name must not execute `ExecStop` or remount the
 account store. Keep `Requires=`/`After=` on its surviving service identity until
 a later cold boot can adopt the canonical mount unit.
 
+To move the primary role (edge, primary daemon, Postgres, account store, credential
+authorities, CA) from one host to another, follow
+[the primary host migration runbook](../docs/runbooks/primary-host-migration.md).
+
 Configuration uses `/etc/viberpit/viberpit.env`; `VIBERPIT_*` environment keys
 remain supported. The credential authority keeps the `ccswitch-auth` Unix user
 and private `/var/lib/ccswitch-codex-auth` state until credential rotation.
@@ -53,7 +57,7 @@ Holds the secrets/config the server needs — `VIBERPIT_DB_URL`, `VIBERPIT_MASTE
 A host may point the **daemon** at a different env file via a local
 `viberpit-daemon.service.d/` drop-in (`EnvironmentFile=` then
 `EnvironmentFile=/etc/viberpit/daemon-endpoint.env` and `EnvironmentFile=/etc/viberpit/daemon.env`, as on
-dobby). `daemon.env` holds secrets and is `root:root 0600` like `viberpit.env`: every agent session
+the primary). `daemon.env` holds secrets and is `root:root 0600` like `viberpit.env`: every agent session
 runs as the daemon's user, so a group-readable file is readable from any session's shell (#3391).
 The non-secret bind (`VIBERPIT_SESSIOND_ENDPOINT`) goes in the `0644` `daemon-endpoint.env`, because
 the health watchdog (`User=tony`) reads the daemon unit's env files to learn what to probe. It skips
@@ -66,7 +70,7 @@ locations (`~/.local/bin/claude`, newest `~/.local/share/claude/versions/*`) whe
 `PATH`, and logs a WARNING if none exist. `VIBERPIT_CLAUDE_BIN` still overrides everything.
 
 `VIBERPIT_GH_CONFIG_DIR` belongs here too on any host whose `gh` token lives in a desktop keyring —
-**and in the daemon's own env file if it loads a different one** (on dobby it does, so the var must be
+**and in the daemon's own env file if it loads a different one** (on the primary it does, so the var must be
 set in both). Unset, the services have no file-backed gh credential, so a keyring that autologin never
 unlocks leaves **every** gh-backed automation unauthenticated from boot until a human unlocks it at the
 console — `github.host_gh_unauthenticated` in the journal. See
@@ -79,7 +83,7 @@ value disables one-tap and logs an error (the daemon reads the same env file, so
 startup). Unset, one-tap
 is off and every MCP server signs in by paste-back; `GET /api/config` reports
 `oneTapEnabled`. The origin is never taken from request headers. `VIBERPIT_` spelling only.
-**The port must be the one the edge is actually served on** (dobby: `:8443`, `tailscale serve`;
+**The port must be the one the edge is actually served on** (the primary: `:8443`, `tailscale serve`;
 see "HTTPS" below). A no-port origin on a host where ViberPit does not own `:443` registers an OAuth
 callback URL that lands on whatever else listens there — on dobby an unrelated nginx vhost answered
 it 502 for a month (#3336) — and trusts that port's owner with writes (#3325). The edge logs
@@ -194,7 +198,7 @@ The edge server binds to `127.0.0.1:8787` (loopback). Exposing it over HTTPS on 
 Tailscale network is required for browser secure-context APIs such as microphone access.
 There are two ways; whichever you pick, `VIBERPIT_PUBLIC_ORIGIN` must name **that** host:port.
 
-### `tailscale serve` on `:8443` (what dobby runs)
+### `tailscale serve` on `:8443` (what the primary runs)
 
 ```bash
 sudo tailscale serve --bg --https=8443 http://127.0.0.1:8787
@@ -1045,7 +1049,7 @@ whole unit whenever the kernel OOM-kills *any* process in its cgroup — includi
 host-wide OOM — so one session's runaway build took every live session down with it
 (2026-10-04). With `continue` only the OOM victim dies; if that is the daemon process
 itself, `Restart=always` brings it back. Apply it with a drop-in on every daemon host
-(dobby's `viberpit-daemon.service`, and each remote runner's installed daemon unit) — a
+(the primary's `viberpit-daemon.service`, and each remote runner's installed daemon unit) — a
 `daemon-reload` is enough, no restart:
 
     sudo install -D -m644 /dev/stdin /etc/systemd/system/viberpit-daemon.service.d/oom-policy.conf <<<$'[Service]\nOOMPolicy=continue'
@@ -1211,11 +1215,18 @@ beside the script silently keeps running the old test.
 
 ## Remote mounts (`viberpit-mounts.service`, remote session host only)
 
-rocky runs the sessions; **dobby is canonical** for the account store, the shared
-`~/.claude` assets, and the archive dir (spec decision 4). rocky reaches all of them
+Workers (rocky, thready) run sessions; **the primary is canonical** for the account store, the
+shared `~/.claude` assets, and the archive dir (spec decision 4). A worker reaches all of them
 over sshfs across the tailnet. Without the mounts the daemon starts but every session
 fails: no credentials, the wrong skill set, and archiving dies with `Permission denied`
 on `/mnt/hdd-storage`.
+
+Where each folder comes from is set in a `viberpit-mounts.service.d/` drop-in, never by
+hostname: `VIBERPIT_MOUNT_SOURCE_HOST` (default source, `user@host`),
+`VIBERPIT_MOUNT_PATH_SOURCES` (space-separated `path=user@host` overrides),
+`VIBERPIT_MOUNT_OPTIONAL_PATHS` (failure logged, unit not failed), plus `VIBERPIT_MOUNT_PATHS`
+and `VIBERPIT_MOUNT_COHERENT_PATHS`. Moving the primary to another host is
+[the primary host migration runbook](../docs/runbooks/primary-host-migration.md).
 
 `viberpit-daemon.service.d/require-mounts.conf` binds the daemon to the mount unit with
 `Requires=` + `After=`. That `Requires=` is **load-bearing** — #765 was the daemon
@@ -1232,8 +1243,8 @@ settling, the first sshfs attempt for `.claude-accounts` died with
 
 1. **`bin-viberpit-mounts.sh` retries internally** (`VIBERPIT_MOUNT_ATTEMPTS`, default 5,
    `VIBERPIT_MOUNT_RETRY_DELAY`, default 3s) so a tailnet still settling at boot never
-   fails the unit in the first place. Retries are bounded, so a genuinely-down dobby
-   still fails loudly. `TimeoutStartSec=300` on the unit must stay above the worst-case
+   fails the unit in the first place. Retries are bounded, so a genuinely-down source
+   host still fails loudly. `TimeoutStartSec=300` on the unit must stay above the worst-case
    retry budget, or systemd SIGKILLs the script mid-retry and reopens the race.
 2. **`viberpit-daemon-ensure.timer`** re-starts a daemon left dead by a cancelled job (#765).
 
@@ -1250,6 +1261,10 @@ Install on the remote session host:
     sudo systemctl daemon-reload
     sudo systemctl enable --now viberpit-mounts.service
 
+The unit runs the installed **copy** in `/home/tony`, and deploys do not refresh it: after a
+change to `deploy/bin-viberpit-mounts.sh`, re-run the first `install` line on every host that
+has the unit (an old copy silently ignores newer `VIBERPIT_MOUNT_*` variables).
+
 ### Cache profiles: the account store must be mounted coherently (#1005)
 
 `bin-viberpit-mounts.sh` picks one of two `-o` profiles per path:
@@ -1259,10 +1274,10 @@ Install on the remote session host:
 | cached (read-mostly) | `~/.claude`, `/mnt/hdd-storage`, `~/avd-golden` | `dir_cache=yes,dcache_timeout=600,attr_timeout=600,entry_timeout=600` |
 | coherent | `~/.claude-accounts` (`VIBERPIT_MOUNT_COHERENT_PATHS`) | `dir_cache=no,dcache_timeout=0,attr_timeout=0,entry_timeout=0` |
 
-The 600s cache (#779, tuned by #826/#851) is a latency win and stays for everything dobby
+The 600s cache (#779, tuned by #826/#851) is a latency win and stays for everything the primary
 does not rewrite underneath us. It is **wrong for the account store**. Claude Code writes
 `.claude.json` atomically — temp file + `rename(2)` — so both the inode and the size change
-on every write, and dobby's live sessions rewrite it continuously. A reader holding a 10-minute
+on every write, and the primary's live sessions rewrite it continuously. A reader holding a 10-minute
 attribute cache therefore gets a **truncated body**, which Claude Code's config loader reports
 as corruption:
 
@@ -1303,7 +1318,7 @@ being non-zero over the last hour:
 
 - `N > 0` — **this** host is still reading a stale view; its account-store mount profile is wrong.
 - `N == 0, M > 0` — some **other** host is; check each host's `/proc/mounts`.
-- Both 0 for a few hours, and `.claude.json`'s size on dobby no longer oscillating
+- Both 0 for a few hours, and `.claude.json`'s size on the primary no longer oscillating
   (`watch -n5 stat -c '%s %i' ~/.claude-accounts/cfg/<account>/.claude.json`) — fixed.
 
 ### The shared user `CLAUDE.md` lives in the coherent store (#3246)
@@ -1311,14 +1326,14 @@ being non-zero over the last hour:
 `~/.claude/CLAUDE.md` is every account's User memory (D-13: each
 `cfg/<account>/CLAUDE.md` links to it) and, for a cwd under HOME, a Project file in the CLI's
 walk too. Both read paths name `~/.claude/CLAUDE.md`, which rocky reads through the **cached**
-`~/.claude` mount. So the #1005 failure applies to it: dobby saves by temp file + rename (the
+`~/.claude` mount. So the #1005 failure applies to it: the primary saves by temp file + rename (the
 Settings editor, and most interactive editors), rocky keeps the old size, and for up to 10
 minutes after a save that grows the file a rocky session starts with its instructions cut off.
 
 The fix is to keep the bytes on the coherent account store and make `~/.claude/CLAUDE.md` a
 link to them. The link never changes, so caching it is harmless, and its absolute target
 resolves on each host to that host's coherent `~/.claude-accounts` mount. **One-time, on
-dobby** (the host that owns `~/.claude`; idempotent, refuses rather than overwrites):
+the primary** (the host that owns `~/.claude`; idempotent, refuses rather than overwrites):
 
     viberpit memory status     # "not moved" until this runs
     viberpit memory move       # ~/.claude/CLAUDE.md -> ~/.claude-accounts/shared/CLAUDE.md
@@ -1331,6 +1346,20 @@ the session memory viewer and config snapshots all follow the link to the store 
 renaming over `~/.claude/CLAUDE.md` replaces the link with a regular file and undoes the move
 (vim writes through a symlink; `viberpit memory status` says "not moved" if one did). To undo:
 `cp --remove-destination ~/.claude-accounts/shared/CLAUDE.md ~/.claude/CLAUDE.md`.
+
+## Resource priority on a shared server
+
+On a host that also runs CI runners (thready: ~30 runner users, load ~160), cgroup-v2 CPU/IO
+weights decide who is starved. The primary services are siblings in `system.slice`; CI slots
+live in `user.slice`. Each `priority.conf` drop-in sets `CPUWeight`/`IOWeight`:
+
+- `viberpit.service.d/` and `viberpit-codex-auth.service.d/`: 1000 (the edge and credential authority).
+- `viberpit-daemon.service.d/`: 200. Sessions run pytest/builds inside the daemon cgroup, so
+  a higher weight would starve CI outright.
+
+Postgres is a distro unit, so its drop-in is host-local, not repo-owned:
+`/etc/systemd/system/postgresql@16-main.service.d/priority.conf` with `[Service]`,
+`CPUWeight=1000`, `IOWeight=1000`, then `systemctl daemon-reload`.
 
 ## Hardware watchdog load thresholds (`/etc/watchdog.conf`)
 

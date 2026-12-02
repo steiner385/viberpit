@@ -1,6 +1,6 @@
 """Claude credential envelopes — what a runner holds instead of a refresh token (#2629).
 
-The primary daemon on dobby is the one process that rotates a Claude account's token family
+The primary daemon is the one process that rotates a Claude account's token family
 (``accounts.is_refresh_authority``). It publishes a per-account *envelope*; a runner stores it and
 launches ``claude`` with the envelope token in ``CLAUDE_CODE_OAUTH_TOKEN``. A launch in that mode
 holds no refresh token, so the CLI has nothing to rotate (verified against claude 2.1.183, see

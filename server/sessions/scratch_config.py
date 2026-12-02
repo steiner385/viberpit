@@ -2,14 +2,14 @@
 
 Why this exists
 ---------------
-The account store (``~/.claude-accounts``) is canonical on dobby and reaches every other
+The account store (``~/.claude-accounts``) is canonical on the primary and reaches every other
 fleet host over sshfs. Claude Code rewrites ``.claude.json`` atomically (temp file +
-``rename(2)``), so dobby's live sessions change the file's inode and size continuously.
+``rename(2)``), so the primary's live sessions change the file's inode and size continuously.
 A reading host that has the name/attributes cached therefore gets a *truncated* body —
 and Claude Code's config loader treats an unparseable config as **corruption**: it moves
 the file aside into ``backups/.claude.json.corrupted.<ts>``, starts from a **default**
-config, and writes that default back. Through the mount, that write lands on dobby's
-disk. From 2026-09-01 rocky did this ~1,100x/day, repeatedly resetting project trust,
+config, and writes that default back. Through the mount, that write lands on the
+primary's disk. From 2026-09-01 rocky did this ~1,100x/day, repeatedly resetting project trust,
 ``projects`` history, onboarding flags and cached identity for all three accounts.
 
 ``deploy/bin-ccswitch-mounts.sh`` fixes the *cause* (the account store no longer gets a
@@ -53,7 +53,7 @@ When the source ``.claude.json`` does not parse, the previous good copy is kept 
 helper runs against last-known-good config) and a host-local marker is dropped in
 ``torn-reads/``. :func:`recent_torn_reads` counts those over a window; the watchdog
 (``scripts/ccswitch-health-check.sh``) turns the count into ``ALERT[config-torn-read]``,
-which is how "rocky is reading a stale view of dobby's config" becomes visible instead
+which is how "a worker is reading a stale view of the primary's config" becomes visible instead
 of silently rewriting the shared store. Markers are per-host by construction — the
 scratch root is local disk, never the mount.
 
