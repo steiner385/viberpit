@@ -102,11 +102,6 @@ export function getNativeBridge(): NativeBridge | null {
   return connected.bridge
 }
 
-/** The feature level both sides understand. */
-export function negotiatedLevel(serverApiLevel: number, shellVersion: number): number {
-  return Math.min(serverApiLevel, shellVersion)
-}
-
 /** Handle the shell's web methods (contract `webMethods`); only same-origin paths navigate. */
 export function registerWebMethods(nav: (path: string) => void): () => void {
   const handler = (path: string) => {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  BRIDGE_TIMEOUT_MS, WEB_BRIDGE_VERSION, getNativeBridge, negotiatedLevel, registerWebMethods, resetBridgeForTests,
+  BRIDGE_TIMEOUT_MS, WEB_BRIDGE_VERSION, getNativeBridge, registerWebMethods, resetBridgeForTests,
 } from './bridge'
 
 const w = window as unknown as Record<string, unknown>
@@ -90,12 +90,8 @@ describe('message transport', () => {
   })
 })
 
-describe('negotiatedLevel', () => {
-  it('is the min of the two', () => {
-    expect(negotiatedLevel(1, 3)).toBe(1)
-    expect(negotiatedLevel(4, 2)).toBe(2)
-  })
-  it('web version is 1', () => expect(WEB_BRIDGE_VERSION).toBe(1))
+describe('WEB_BRIDGE_VERSION', () => {
+  it('is 1', () => expect(WEB_BRIDGE_VERSION).toBe(1))
 })
 
 describe('registerWebMethods', () => {
