@@ -68,12 +68,13 @@ def _send_one(subscription_info: dict, data: str, *, sender) -> int:
 
 
 async def _webpush_sink(payload: dict, *, sender=webpush) -> None:
-    """Send `payload` to every stored subscription. Prune 404/410. Never raises."""
+    """Send `payload` to every deliverable subscription (browser rows and live device
+    tokens — never a revoked, expired or missing one). Prune 404/410. Never raises."""
     if not config.VAPID_PRIVATE_KEY:
         return
     data = json.dumps(payload)
     async with db_session() as db:
-        subs = await push_store.list_subscriptions(db)
+        subs = await push_store.list_deliverable_subscriptions(db)
         dead: list[str] = []
         for s in subs:
             sub_info = {"endpoint": s.endpoint,

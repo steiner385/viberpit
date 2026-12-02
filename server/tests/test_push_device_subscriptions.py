@@ -181,3 +181,79 @@ def test_native_app_absent_for_display_scope(client):
     assert ex.status_code == 303, ex.text
     body = client.get("/api/config").json()
     assert "nativeApp" not in body
+
+
+# --- Fix round (controller ruling P2-R3): deliver only to live device tokens. ---
+
+
+async def _seed_tokens_and_subs(tmp_path):
+    from server.db import db_session, init_db
+    from server.db.models import AssistantToken
+    from server.sessions import push_store
+
+    await init_db(f"sqlite+aiosqlite:///{tmp_path}/t.db")
+    now = datetime.now(timezone.utc)
+    tokens = {
+        "live": dict(expires_at=now + timedelta(hours=1), revoked_at=None),
+        "expired": dict(expires_at=now - timedelta(minutes=1), revoked_at=None),
+        "revoked": dict(expires_at=now + timedelta(hours=1), revoked_at=now),
+    }
+    async with db_session() as db:
+        for tid, kw in tokens.items():
+            db.add(AssistantToken(id=tid, identity="alice@example.com", scope="device",
+                                  token_hash="h", label=tid, **kw))
+        for name, tid in [("browser", None), ("live", "live"), ("expired", "expired"),
+                          ("revoked", "revoked"), ("missing", "no-such-token")]:
+            await push_store.upsert_subscription(
+                db, endpoint=f"https://push/{name}", p256dh="k", auth="a",
+                identity="alice@example.com", device_token_id=tid)
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_deliverable_subscriptions_skip_dead_device_tokens(tmp_path):
+    from server.db import db_session
+    from server.sessions import push_store
+
+    await _seed_tokens_and_subs(tmp_path)
+    async with db_session() as db:
+        got = {s.endpoint for s in await push_store.list_deliverable_subscriptions(db)}
+    assert got == {"https://push/browser", "https://push/live"}
+
+
+@pytest.mark.asyncio
+async def test_webpush_sink_delivers_only_to_live_device_tokens(tmp_path, monkeypatch):
+    """Expired token → not delivered; revoked after subscribe (row still present, e.g. a
+    subscribe that raced the revoke sweep) → not delivered; browser row → delivered;
+    live device token → delivered. notify_cleared rides the same sink."""
+    import server.config as config
+    from server.sessions import push as push_mod
+
+    await _seed_tokens_and_subs(tmp_path)
+    monkeypatch.setattr(config, "VAPID_PRIVATE_KEY", "PRIV")
+    sent: list[str] = []
+
+    class _Resp:
+        status_code = 201
+
+    def fake_sender(*, subscription_info, data, vapid_private_key, vapid_claims, timeout):
+        sent.append(subscription_info["endpoint"])
+        return _Resp()
+
+    await push_mod._webpush_sink({"kind": "clear", "tag": "t"}, sender=fake_sender)
+    assert sorted(sent) == ["https://push/browser", "https://push/live"]
+
+
+def test_subscribe_refuses_another_identitys_endpoint(client):
+    client.post("/api/push/subscribe", json=_sub("https://push/alice"), headers=_ALICE)
+    r = client.post("/api/push/subscribe", json=_sub("https://push/alice"), headers=_BOB)
+    assert r.status_code == 409, r.text
+    assert _rows(client)["https://push/alice"] == ("alice@example.com", None)
+
+
+def test_browser_resubscribe_keeps_device_token_id(client):
+    tid, dev = _device(client)
+    client.post("/api/push/subscribe", json=_sub("https://push/dev"), headers=dev)
+    r = client.post("/api/push/subscribe", json=_sub("https://push/dev"), headers=_ALICE)
+    assert r.status_code == 200, r.text
+    assert _rows(client)["https://push/dev"] == ("alice@example.com", tid)
