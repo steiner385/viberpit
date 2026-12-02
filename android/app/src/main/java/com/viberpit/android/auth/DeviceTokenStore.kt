@@ -17,7 +17,9 @@ import org.json.JSONObject
 import java.io.File
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import java.util.Base64
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -49,7 +51,7 @@ class AesGcmTokenCipher(private val key: () -> SecretKey) : TokenCipher {
     }
 
     override fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray {
-        if (blob.size <= IV_BYTES) throw GeneralSecurityException("short blob")
+        if (blob.size <= IV_BYTES) throw AEADBadTagException("short blob")
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, blob, 0, IV_BYTES))
         cipher.updateAAD(aad)
@@ -94,13 +96,22 @@ class DeviceTokenStore private constructor(
     internal val dataStore: DataStore<Preferences>,
     private val cipher: TokenCipher,
 ) {
-    /** The origin's token, or null. An entry that no longer decrypts (key lost) is dropped. */
+    /**
+     * The origin's token, or null. Only a provably dead entry is dropped — wrong key/AAD (a lost or
+     * regenerated Keystore key fails the GCM tag) or corrupt bytes. A transient Keystore error reads
+     * as absent for this call and keeps the entry, so a busy keystore never deletes a live token.
+     */
     suspend fun get(origin: String): DeviceToken? {
         val key = stringPreferencesKey(keyFor(origin))
         val sealed = dataStore.data.first()[key] ?: return null
-        val token = open(origin, sealed)
-        if (token == null) dataStore.edit { if (it[key] == sealed) it.remove(key) }
-        return token
+        return when (val opened = open(origin, sealed)) {
+            is Opened.Token -> opened.token
+            Opened.Dead -> {
+                dataStore.edit { if (it[key] == sealed) it.remove(key) }
+                null
+            }
+            Opened.Unavailable -> null
+        }
     }
 
     suspend fun put(origin: String, token: DeviceToken) {
@@ -113,16 +124,33 @@ class DeviceTokenStore private constructor(
         dataStore.edit { it.remove(stringPreferencesKey(keyFor(origin))) }
     }
 
-    private fun open(origin: String, sealed: String): DeviceToken? = try {
-        val plain = cipher.decrypt(Base64.getDecoder().decode(sealed), origin.toByteArray())
-        val o = JSONObject(String(plain))
-        DeviceToken(o.getString("id"), o.getString("token"))
-    } catch (_: GeneralSecurityException) {
-        null
-    } catch (_: IllegalArgumentException) {
-        null
-    } catch (_: JSONException) {
-        null
+    private sealed interface Opened {
+        data class Token(val token: DeviceToken) : Opened
+        data object Dead : Opened
+        data object Unavailable : Opened
+    }
+
+    private fun open(origin: String, sealed: String): Opened {
+        val blob = try {
+            Base64.getDecoder().decode(sealed)
+        } catch (_: IllegalArgumentException) {
+            return Opened.Dead
+        }
+        val plain = try {
+            cipher.decrypt(blob, origin.toByteArray())
+        } catch (_: AEADBadTagException) {
+            return Opened.Dead
+        } catch (_: GeneralSecurityException) {
+            return Opened.Unavailable
+        } catch (_: ProviderException) {
+            return Opened.Unavailable
+        }
+        return try {
+            val o = JSONObject(String(plain))
+            Opened.Token(DeviceToken(o.getString("id"), o.getString("token")))
+        } catch (_: JSONException) {
+            Opened.Dead
+        }
     }
 
     companion object {

@@ -19,7 +19,10 @@ class ServerStoreTest {
     private fun newStore(): ServerStore {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val file = File(context.cacheDir, "servers-${UUID.randomUUID()}.preferences_pb")
-        return ServerStore.create(file)
+        val tokens = com.viberpit.android.auth.TestTokenStores.create(
+            File(context.cacheDir, "tokens-${UUID.randomUUID()}.preferences_pb"),
+        )
+        return ServerStore.create(file, tokens)
     }
 
     @Test fun startsEmpty() = runBlocking {
@@ -81,5 +84,21 @@ class ServerStoreTest {
         store.clearActive()
         assertNull(store.active.first())
         assertEquals(listOf(SavedServer("https://a.example", "A")), store.servers.first())
+    }
+
+    @Test fun removingAServerClearsItsDeviceTokenOnly() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tokens = com.viberpit.android.auth.TestTokenStores.create(
+            File(context.cacheDir, "tokens-${UUID.randomUUID()}.preferences_pb"),
+        )
+        val store = ServerStore.create(File(context.cacheDir, "servers-${UUID.randomUUID()}.preferences_pb"), tokens)
+        val token = com.viberpit.android.auth.DeviceToken("id", "ccas2:x")
+        store.add("https://a.example", "A")
+        store.add("https://b.example", "B")
+        tokens.put("https://a.example", token)
+        tokens.put("https://b.example", token)
+        store.remove("https://a.example")
+        assertNull(tokens.get("https://a.example"))
+        assertEquals(token, tokens.get("https://b.example"))
     }
 }

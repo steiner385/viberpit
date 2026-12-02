@@ -1,16 +1,18 @@
 package com.viberpit.android.bridge
 
-import android.webkit.JavascriptInterface
 import com.viberpit.android.auth.DeviceToken
 import com.viberpit.android.auth.TestTokenStores
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.lang.reflect.Modifier
+import java.io.File
+import java.util.UUID
 
 /** The Kotlin half of the contract check; `web/src/native/contract.test.ts` is the other half. */
 class BridgeContractTest {
@@ -25,65 +27,78 @@ class BridgeContractTest {
         JSONObject(stream.bufferedReader().use { it.readText() })
     }
 
-    private val jsMethods by lazy {
-        NativeBridge::class.java.declaredMethods
-            .filter { it.isAnnotationPresent(JavascriptInterface::class.java) && Modifier.isPublic(it.modifiers) }
-            .associateBy { it.name }
+    private fun store() = TestTokenStores.create(File(tmp.root, "t-${UUID.randomUUID()}.preferences_pb"))
+
+    private fun bridge(store: com.viberpit.android.auth.DeviceTokenStore = store()) = NativeBridge(server, store)
+
+    private fun call(b: NativeBridge, id: Any, method: String, vararg args: Any?): JSONObject {
+        val msg = JSONObject().put("id", id).put("method", method).put("args", org.json.JSONArray(args.toList()))
+        return JSONObject(checkNotNull(runBlocking { b.handle(msg.toString()) }))
     }
 
-    private fun bridge(url: String? = server) =
-        NativeBridge(server, TestTokenStores.create(tmp.newFile("t.preferences_pb").also { it.delete() }), { url })
-
-    @Test fun javascriptInterfaceMethodsMatchContractNames() {
-        val expected = contract.getJSONObject("nativeMethods").keys().asSequence().toSet()
-        assertEquals(expected, jsMethods.keys)
-    }
-
-    @Test fun parameterCountsMatchContract() {
-        val methods = contract.getJSONObject("nativeMethods")
-        for (name in methods.keys()) {
-            assertEquals("arity of $name", methods.getJSONArray(name).length(), jsMethods.getValue(name).parameterCount)
-        }
-    }
-
-    @Test fun bridgeVersionEqualsContractVersion() {
-        assertEquals(contract.getInt("version").toString(), bridge().bridgeVersion())
+    @Test fun transportAndVersionMatchContract() {
+        assertEquals(contract.getString("transport"), BridgeContract.TRANSPORT)
         assertEquals(contract.getInt("version"), BridgeContract.VERSION)
     }
 
-    @Test fun capabilitiesAreAnEmptyJsonListInPlanOne() {
-        assertEquals("[]", bridge().capabilities())
+    @Test fun handledMethodsMatchContractNamesAndArity() {
+        val methods = contract.getJSONObject("nativeMethods")
+        val expected = methods.keys().asSequence().associateWith { methods.getJSONArray(it).length() }
+        assertEquals(expected, NativeBridge.METHOD_ARITY)
     }
 
-    @Test fun storeThenHasDeviceTokenOnTheServerOrigin() {
-        val store = TestTokenStores.create(tmp.newFile("s.preferences_pb").also { it.delete() })
-        val b = NativeBridge(server, store, { "$server/sessions/1" })
-        assertEquals("false", b.hasDeviceToken())
-        b.storeDeviceToken("tok-1", "ccas2:abc.def")
-        assertEquals("true", b.hasDeviceToken())
+    @Test fun bridgeVersionAndCapabilities() {
+        val b = bridge()
+        assertEquals(JSONObject().put("id", 1).put("result", "1").toString(), call(b, 1, "bridgeVersion").toString())
+        assertEquals("[]", call(b, "c", "capabilities").getString("result"))
+    }
+
+    @Test fun storeThenHasDeviceToken() {
+        val store = store()
+        val b = bridge(store)
+        assertEquals("false", call(b, 1, "hasDeviceToken").getString("result"))
+        val stored = call(b, 2, "storeDeviceToken", "tok-1", "ccas2:abc.def")
+        assertEquals(2, stored.getInt("id"))
+        assertTrue(stored.has("result"))
+        assertEquals("true", call(b, 3, "hasDeviceToken").getString("result"))
         assertEquals(DeviceToken("tok-1", "ccas2:abc.def"), runBlocking { store.get(server) })
     }
 
-    @Test fun everyMethodNoOpsWhenThePageIsOffOrigin() {
-        val store = TestTokenStores.create(tmp.newFile("o.preferences_pb").also { it.delete() })
-        for (url in listOf("https://evil.example/", "about:blank", null)) {
-            val b = NativeBridge(server, store, { url })
-            assertEquals("", b.bridgeVersion())
-            assertEquals("", b.capabilities())
-            assertEquals("", b.hasDeviceToken())
-            b.storeDeviceToken("tok-evil", "ccas2:evil")
+    @Test fun badCallsGetAnErrorNotAResult() {
+        val store = store()
+        val b = bridge(store)
+        for ((method, args) in listOf(
+            "nope" to arrayOf<Any?>(),
+            "hasDeviceToken" to arrayOf<Any?>("extra"),
+            "storeDeviceToken" to arrayOf<Any?>("only-one"),
+            "storeDeviceToken" to arrayOf<Any?>("", "ccas2:x"),
+            "storeDeviceToken" to arrayOf<Any?>("id", "ccas2:x\r\nX-Evil: 1"),
+            "storeDeviceToken" to arrayOf<Any?>("id\n2", "ccas2:x"),
+            "storeDeviceToken" to arrayOf<Any?>("id", "ccas2:" + "a".repeat(5000)),
+            "storeDeviceToken" to arrayOf<Any?>(1, 2),
+        )) {
+            val reply = call(b, 9, method, *args)
+            assertEquals(9, reply.getInt("id"))
+            assertTrue("$method ${args.toList()}", reply.has("error"))
+            assertFalse(reply.has("result"))
         }
         assertNull(runBlocking { store.get(server) })
     }
 
-    @Test fun storeRejectsMalformedTokens() {
-        val store = TestTokenStores.create(tmp.newFile("m.preferences_pb").also { it.delete() })
-        val b = NativeBridge(server, store, { server })
-        b.storeDeviceToken("", "ccas2:x")
-        b.storeDeviceToken("id", "")
-        b.storeDeviceToken("id", "ccas2:x\r\nX-Evil: 1")
-        b.storeDeviceToken("id\n2", "ccas2:x")
-        b.storeDeviceToken("id", "ccas2:" + "a".repeat(5000))
-        assertNull(runBlocking { store.get(server) })
+    @Test fun malformedMessagesGetNoReply() {
+        val b = bridge()
+        for (raw in listOf(null, "", "not json", "[]", "{}", """{"method":"bridgeVersion","args":[]}""")) {
+            assertNull(raw, runBlocking { b.handle(raw) })
+        }
+    }
+
+    @Test fun acceptsOnlyTheServerOriginsMainFrame() {
+        val b = bridge()
+        assertTrue(b.accepts(server, isMainFrame = true))
+        assertTrue(b.accepts("$server/", isMainFrame = true))
+        assertFalse(b.accepts(server, isMainFrame = false))
+        assertFalse(b.accepts("https://evil.example", isMainFrame = true))
+        assertFalse(b.accepts("https://edge.tail1234.ts.net:8443", isMainFrame = true))
+        assertFalse(b.accepts("null", isMainFrame = true))
     }
 }

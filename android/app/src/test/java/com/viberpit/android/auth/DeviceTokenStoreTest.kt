@@ -82,4 +82,34 @@ class DeviceTokenStoreTest {
     @Test fun toStringNeverPrintsTheToken() {
         assertFalse(DeviceToken("id-a", "ccas2:SECRET").toString().contains("SECRET"))
     }
+
+    /** Wraps a working cipher; `failWith` makes decrypt throw until cleared. */
+    private class FlakyCipher(private val real: TokenCipher) : TokenCipher {
+        var failWith: Exception? = null
+        override fun encrypt(plain: ByteArray, aad: ByteArray) = real.encrypt(plain, aad)
+        override fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray {
+            failWith?.let { throw it }
+            return real.decrypt(blob, aad)
+        }
+    }
+
+    @Test fun transientKeystoreFailureReadsAsAbsentButKeepsTheToken() = runBlocking {
+        val key = TestTokenStores.softwareKey()
+        val cipher = FlakyCipher(AesGcmTokenCipher { key })
+        val store = DeviceTokenStore.create(newFile(), cipher)
+        store.put(a, DeviceToken("id-a", "ccas2:aaa"))
+        for (transient in listOf(java.security.KeyStoreException("busy"), java.security.ProviderException("vendor"))) {
+            cipher.failWith = transient
+            assertNull(store.get(a))
+            cipher.failWith = null
+            assertEquals(DeviceToken("id-a", "ccas2:aaa"), store.get(a))
+        }
+    }
+
+    @Test fun corruptEntryIsDropped() = runBlocking {
+        val store = TestTokenStores.create(newFile())
+        store.dataStore.edit { it[stringPreferencesKey(DeviceTokenStore.keyFor(a))] = "%%%not-base64" }
+        assertNull(store.get(a))
+        assertNull(store.dataStore.data.first()[stringPreferencesKey(DeviceTokenStore.keyFor(a))])
+    }
 }

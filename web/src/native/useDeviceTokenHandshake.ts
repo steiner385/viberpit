@@ -33,11 +33,12 @@ export function useDeviceTokenHandshake(): void {
     attempted = true
     void (async () => {
       try {
-        if (bridge.hasDeviceToken() !== 'false') return
+        if (!(Number.parseInt(await bridge.bridgeVersion(), 10) >= 1)) return // NaN too
+        if ((await bridge.hasDeviceToken()) !== 'false') return
         const minted = await api.post<MintedToken>('/assistant/tokens', {
           scope: 'device', label: deviceLabel(), ttlDays: maxDays,
         })
-        bridge.storeDeviceToken(minted.id, minted.token)
+        await bridge.storeDeviceToken(minted.id, minted.token)
       } catch (err) {
         console.warn('device-token handshake failed', err)
       }

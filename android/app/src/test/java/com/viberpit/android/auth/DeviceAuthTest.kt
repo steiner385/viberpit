@@ -1,5 +1,6 @@
 package com.viberpit.android.auth
 
+import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -105,5 +106,27 @@ class DeviceAuthTest {
         val store = revalidateWith(MockResponse().setResponseCode(302).setHeader("Location", "https://evil.example/"))
         assertEquals(1, web.requestCount)
         assertEquals(DeviceToken("id-w", "ccas2:www"), store.get(webOrigin()))
+    }
+
+    @Test fun revalidateNeverThrowsWhenStorageFails() = runBlocking {
+        val broken = object : TokenCipher {
+            override fun encrypt(plain: ByteArray, aad: ByteArray): ByteArray = plain
+            override fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray = throw java.security.ProviderException("vendor")
+        }
+        val store = DeviceTokenStore.create(File(tmp.root, "b-${UUID.randomUUID()}.preferences_pb"), broken)
+        store.put(webOrigin(), DeviceToken("id-w", "ccas2:www"))
+        DeviceAuth(store).revalidate(webOrigin()) // must not throw
+        assertEquals(0, web.requestCount)
+    }
+
+    @Test fun revalidateSurvivesAKeystoreThatCannotEvenEncrypt() = runBlocking {
+        val broken = object : TokenCipher {
+            override fun encrypt(plain: ByteArray, aad: ByteArray): ByteArray = throw java.security.ProviderException("x")
+            override fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray = throw IllegalStateException("keystore load")
+        }
+        val store = DeviceTokenStore.create(File(tmp.root, "c-${UUID.randomUUID()}.preferences_pb"), broken)
+        store.dataStore.edit { it[androidx.datastore.preferences.core.stringPreferencesKey(DeviceTokenStore.keyFor(webOrigin()))] = "AAAAAAAAAAAAAAAAAAAAAAAA" }
+        DeviceAuth(store).revalidate(webOrigin())
+        assertEquals(0, web.requestCount)
     }
 }

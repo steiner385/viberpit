@@ -1,6 +1,7 @@
 package com.viberpit.android.auth
 
 import com.viberpit.android.web.NavigationPolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -35,16 +36,24 @@ class DeviceAuth(
      * 403/5xx, network error — keeps the token: only the server's "not valid" clears it.
      */
     suspend fun revalidate(origin: String) {
-        if (store.get(origin) == null) return
-        val request = authorize(origin, Request.Builder().url("$origin$AUTH_ME_PATH").build())
-        val code = withContext(Dispatchers.IO) {
-            try {
-                client.newCall(request).execute().use { it.code }
-            } catch (_: IOException) {
-                null
+        // Best effort, run from the activity's lifecycleScope: a Keystore or vendor provider
+        // failure must cost a revalidation, never crash the app.
+        try {
+            if (store.get(origin) == null) return
+            val request = authorize(origin, Request.Builder().url("$origin$AUTH_ME_PATH").build())
+            val code = withContext(Dispatchers.IO) {
+                try {
+                    client.newCall(request).execute().use { it.code }
+                } catch (_: IOException) {
+                    null
+                }
             }
+            if (code == 401) onUnauthorized(origin)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep the token; the next launch tries again.
         }
-        if (code == 401) onUnauthorized(origin)
     }
 
     private companion object {

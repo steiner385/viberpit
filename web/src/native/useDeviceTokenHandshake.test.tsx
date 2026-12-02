@@ -10,7 +10,11 @@ vi.mock('./bridge', async (orig) => ({ ...(await orig<object>()), getNativeBridg
 
 import { resetHandshakeForTests, useDeviceTokenHandshake } from './useDeviceTokenHandshake'
 
-const bridge = (has: string) => ({ storeDeviceToken: vi.fn(), hasDeviceToken: () => has })
+const bridge = (has: string, version = '1') => ({
+  bridgeVersion: () => Promise.resolve(version),
+  storeDeviceToken: vi.fn(() => Promise.resolve()),
+  hasDeviceToken: () => Promise.resolve(has),
+})
 const eligible = { data: { nativeApp: { apiLevel: 1, deviceTokens: true, deviceTokenMaxDays: 90 } } }
 
 beforeEach(() => {
@@ -38,6 +42,8 @@ describe('useDeviceTokenHandshake', () => {
     ['nativeApp absent', bridge('false'), { data: {} }],
     ['deviceTokens false', bridge('false'), { data: { nativeApp: { apiLevel: 1, deviceTokens: false, deviceTokenMaxDays: 90 } } }],
     ['already has token', bridge('true'), eligible],
+    ['shell bridge version 0', bridge('false', '0'), eligible],
+    ['shell bridge version unparseable', bridge('false', ''), eligible],
     ['config loading', bridge('false'), { data: undefined }],
   ])('does nothing: %s', async (_n, b, cfg) => {
     getBridge.mockReturnValue(b); config.mockReturnValue(cfg)
@@ -66,6 +72,16 @@ describe('useDeviceTokenHandshake', () => {
     await waitFor(() => expect(post).toHaveBeenCalled())
     await waitFor(() => expect(warn).toHaveBeenCalled())
     expect(b.storeDeviceToken).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('swallows a native error from hasDeviceToken without minting', async () => {
+    const b = { ...bridge('false'), hasDeviceToken: () => Promise.reject(new Error('native storage unavailable')) }
+    getBridge.mockReturnValue(b); config.mockReturnValue(eligible)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    renderHook(() => useDeviceTokenHandshake())
+    await waitFor(() => expect(warn).toHaveBeenCalled())
+    expect(post).not.toHaveBeenCalled()
     warn.mockRestore()
   })
 })
