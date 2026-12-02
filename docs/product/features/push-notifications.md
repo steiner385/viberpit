@@ -42,7 +42,9 @@ the prod insecure-context constraint). Notifying anyone but the tailnet-authenti
 operator. Using the push deep-link as a webhook target (explicitly guarded against, #288).
 
 **Notes** — Web Push shipped self-hosted for Android (#281) after a written spec and plan
-(#277, #278); VAPID keys are generated server-side and the public key is served to the
+(#277, #278); VAPID keys are generated server-side (`python -m server.sessions.push --keygen`
+prints the two `VIBERPIT_VAPID_*` env lines; the private key is a raw base64url P-256 scalar,
+the form pywebpush signs with — a PEM key fails every send) and the public key is served to the
 client to subscribe. Server-side webhook delivery happens at the `notify()` call site to
 avoid the browser insecure-context limitation. Notification channels, routing rules, and
 quiet hours are CRUD models exposed via `/api/notifications` and configured in the Settings

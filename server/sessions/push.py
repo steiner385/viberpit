@@ -456,31 +456,38 @@ async def _deliver_assistant_notice(
 
 
 def generate_vapid_keys() -> tuple[str, str]:
-    """Generate a VAPID keypair. Returns (private_key_pem, application_server_key_b64url).
+    """Generate a VAPID keypair. Returns (private_key_b64url, application_server_key_b64url).
 
-    The PEM private key is what pywebpush signs with; the application server key is the
-    unpadded-base64url uncompressed P-256 point the browser passes as applicationServerKey.
-    Run once: `python -m server.sessions.push --keygen`, paste the output into the env file.
+    The private key is the raw 32-byte P-256 scalar, unpadded base64url — the form
+    pywebpush signs with (``py_vapid.Vapid01.from_string`` takes raw or DER; a PEM key
+    is rejected, failing every send). The application server key is the
+    unpadded-base64url uncompressed P-256 point the browser passes as
+    applicationServerKey. Run once: `python -m server.sessions.push --keygen`, paste
+    the output into the env file.
     """
     priv = ec.generate_private_key(ec.SECP256R1())
-    pem = priv.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    ).decode()
+    scalar = priv.private_numbers().private_value.to_bytes(32, "big")
     point = priv.public_key().public_bytes(
         serialization.Encoding.X962,
         serialization.PublicFormat.UncompressedPoint,
     )
-    app_server_key = base64.urlsafe_b64encode(point).rstrip(b"=").decode()
-    return pem, app_server_key
+    return _b64url(scalar), _b64url(point)
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def keygen_env_lines() -> list[str]:
+    """What `--keygen` prints: a comment, then the two env lines, values bare."""
+    from server import hostpaths
+    priv, pub = generate_vapid_keys()
+    return [f"# Paste into {hostpaths.ENV_FILE}, then restart the services:",
+            f"VIBERPIT_VAPID_PRIVATE_KEY={priv}",
+            f"VIBERPIT_VAPID_PUBLIC_KEY={pub}"]
 
 
 if __name__ == "__main__":  # pragma: no cover
     import sys
-    from server import hostpaths
     if "--keygen" in sys.argv:
-        priv, pub = generate_vapid_keys()
-        print(f"# Paste into {hostpaths.ENV_FILE}, then restart the services:")
-        print(f"VIBERPIT_VAPID_PRIVATE_KEY={priv!r}")
-        print(f"VIBERPIT_VAPID_PUBLIC_KEY={pub}")
+        print("\n".join(keygen_env_lines()))

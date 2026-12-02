@@ -47,12 +47,10 @@ def test_structured_payload_roundtrips_through_webpush_encryption(monkeypatch):
     sub_info = {"endpoint": "https://push.example.invalid/up/abc",
                 "keys": {"p256dh": _b64u(public), "auth": _b64u(auth_secret)}}
 
-    # pywebpush's Vapid.from_string takes a base64url DER key (not the PEM that
-    # generate_vapid_keys emits), so sign with that form here.
-    vapid_der = ec.generate_private_key(ec.SECP256R1()).private_bytes(
-        serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption())
-    monkeypatch.setattr(push_mod.config, "VAPID_PRIVATE_KEY", _b64u(vapid_der))
+    # Sign with exactly what `--keygen` hands the operator, so a key format
+    # pywebpush cannot load fails here rather than on every send in production.
+    vapid_private, _vapid_public = push_mod.generate_vapid_keys()
+    monkeypatch.setattr(push_mod.config, "VAPID_PRIVATE_KEY", vapid_private)
     monkeypatch.setattr(push_mod.config, "VAPID_SUBJECT", "mailto:test@example.invalid")
 
     payload = push_mod._webpush_payload(

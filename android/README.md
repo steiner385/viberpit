@@ -51,7 +51,9 @@ use it only on a dev server, never on the edge.
 - **Distributor required.** Delivery is UnifiedPush; install a distributor such as ntfy and pick it
   in Android. With none installed, notifications only appear while the app is open.
 - **VAPID required.** The server must have `VIBERPIT_VAPID_PRIVATE_KEY`/`VIBERPIT_VAPID_PUBLIC_KEY`
-  set; the app reads the public key from `GET /api/push/config` and registers nothing without it.
+  set — generate them once with `python -m server.sessions.push --keygen` (raw base64url keys; a PEM
+  private key fails every send). The app reads the public key from `GET /api/push/config` and
+  registers nothing without it.
   The server rejects a push endpoint already bound to another device token (`409
   PUSH_ENDPOINT_TAKEN`). Revoking the device deletes its subscription; expired tokens are not pushed to.
 - **Channels** (one per kind, so sound/Do-Not-Disturb is set per type): `permission`, `needs_you`,
