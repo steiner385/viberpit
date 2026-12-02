@@ -44,8 +44,16 @@ export function negotiatedLevel(serverApiLevel: number, shellVersion: number): n
 export function registerWebMethods(nav: (path: string) => void): void {
   window.ViberPitWeb = {
     navigate: (path: string) => {
-      if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) return
-      nav(path)
+      try {
+        if (typeof path !== 'string' || !path.startsWith('/')) return
+        // Resolve like the browser would: `/\evil.example` and `/<TAB>/evil.example`
+        // both parse to another origin, which a startsWith check cannot see.
+        const url = new URL(path, window.location.origin)
+        if (url.origin !== window.location.origin) return
+        nav(url.pathname + url.search + url.hash)
+      } catch (err) {
+        console.warn('native navigate failed', err)
+      }
     },
   }
 }

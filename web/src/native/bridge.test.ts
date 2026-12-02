@@ -39,11 +39,19 @@ describe('registerWebMethods', () => {
     const nav = vi.fn()
     registerWebMethods(nav)
     const web = w.ViberPitWeb as { navigate: (p: string) => void }
-    web.navigate('https://evil.example/x')
-    web.navigate('//evil.example/x')
-    web.navigate('sessions/abc')
+    for (const bad of ['https://evil.example/x', '//evil.example/x', '/\\evil.example', '/\t/evil.example', 'sessions/abc']) {
+      web.navigate(bad)
+    }
     expect(nav).not.toHaveBeenCalled()
-    web.navigate('/sessions/abc')
-    expect(nav).toHaveBeenCalledWith('/sessions/abc')
+    web.navigate('/sessions/abc?x=1#y')
+    expect(nav).toHaveBeenCalledWith('/sessions/abc?x=1#y')
+  })
+  it('logs, never throws, when navigation fails', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    registerWebMethods(() => { throw new Error('boom') })
+    const web = w.ViberPitWeb as { navigate: (p: string) => void }
+    expect(() => web.navigate('/a')).not.toThrow()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
   })
 })

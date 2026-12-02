@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { api } from '@/api/client'
 import { useConfig } from '@/api/hooks'
 import type { MintedToken } from '@/api/displayTokens'
@@ -10,22 +10,27 @@ function deviceLabel(): string {
   return model ? `ViberPit Android (${model})` : 'ViberPit Android'
 }
 
+/** Module-level so a remount of the shell mid-mint cannot mint twice. */
+let attempted = false
+
+/** Test seam: forget that this page load already attempted the handshake. */
+export function resetHandshakeForTests(): void { attempted = false }
+
 /**
  * Hand the native shell a device-scoped token once per page load, when the
  * server supports it and the shell has none. Failures are logged, never thrown.
  */
 export function useDeviceTokenHandshake(): void {
   const { data: config } = useConfig()
-  const attempted = useRef(false)
   const native = config?.nativeApp
   const eligible = !!native?.deviceTokens
   const maxDays = native?.deviceTokenMaxDays
 
   useEffect(() => {
-    if (attempted.current || !eligible || maxDays === undefined) return
+    if (attempted || !eligible || maxDays === undefined) return
     const bridge = getNativeBridge()
     if (!bridge) return
-    attempted.current = true
+    attempted = true
     void (async () => {
       try {
         if (bridge.hasDeviceToken() !== 'false') return

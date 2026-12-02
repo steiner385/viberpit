@@ -8,12 +8,13 @@ vi.mock('@/api/hooks', () => ({ useConfig: () => config() }))
 const getBridge = vi.fn()
 vi.mock('./bridge', async (orig) => ({ ...(await orig<object>()), getNativeBridge: () => getBridge() }))
 
-import { useDeviceTokenHandshake } from './useDeviceTokenHandshake'
+import { resetHandshakeForTests, useDeviceTokenHandshake } from './useDeviceTokenHandshake'
 
 const bridge = (has: string) => ({ storeDeviceToken: vi.fn(), hasDeviceToken: () => has })
 const eligible = { data: { nativeApp: { apiLevel: 1, deviceTokens: true, deviceTokenMaxDays: 90 } } }
 
 beforeEach(() => {
+  resetHandshakeForTests()
   post.mockReset(); config.mockReset(); getBridge.mockReset()
   post.mockResolvedValue({ id: 'tid', token: 'ccas2:abc' })
 })
@@ -43,6 +44,17 @@ describe('useDeviceTokenHandshake', () => {
     renderHook(() => useDeviceTokenHandshake())
     await new Promise((r) => setTimeout(r, 10))
     expect(post).not.toHaveBeenCalled()
+  })
+
+  it('mints once across two mounts', async () => {
+    const b = bridge('false')
+    post.mockImplementation(() => new Promise((r) => setTimeout(() => r({ id: 'tid', token: 't' }), 20)))
+    getBridge.mockReturnValue(b); config.mockReturnValue(eligible)
+    const a = renderHook(() => useDeviceTokenHandshake())
+    a.unmount()
+    renderHook(() => useDeviceTokenHandshake())
+    await waitFor(() => expect(b.storeDeviceToken).toHaveBeenCalled())
+    expect(post).toHaveBeenCalledTimes(1)
   })
 
   it('swallows a 403 from mint', async () => {
