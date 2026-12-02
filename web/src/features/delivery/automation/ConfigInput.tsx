@@ -11,6 +11,7 @@ import { useState, type KeyboardEvent } from 'react'
 import type { ConfigField } from '@/api/automations'
 import { useGithubRepos } from '@/api/hooks'
 import { Badge } from '@/ui/Badge'
+import { Button } from '@/ui/Button'
 import { Checkbox } from '@/ui/Checkbox'
 import { Input } from '@/ui/Input'
 import { Select } from '@/ui/Select'
@@ -36,20 +37,49 @@ function RepoMultiselect({ field, value, onChange }: FieldValueProps) {
     return <p className="text-sm text-ink-muted">Loading repos…</p>
   }
 
+  const names = (repos.data ?? []).map((r) => r.nameWithOwner).sort((a, b) => a.localeCompare(b))
+  // A selected repo missing from the catalog was renamed or removed on GitHub;
+  // keep it listed (so it can be unticked) and flag it.
+  const stale = selected.filter((r) => !names.includes(r)).sort((a, b) => a.localeCompare(b))
+  const rows = [...names, ...stale]
+
   return (
-    <div className="space-y-1 max-h-40 overflow-y-auto border border-edge rounded-md p-2">
-      {(repos.data ?? []).map((repo) => (
-        <Checkbox
-          key={repo.nameWithOwner}
-          id={`${field.key}-${repo.nameWithOwner}`}
-          label={repo.nameWithOwner}
-          checked={selected.includes(repo.nameWithOwner)}
-          onChange={() => toggle(repo.nameWithOwner)}
-        />
-      ))}
-      {(repos.data ?? []).length === 0 && (
-        <p className="text-sm text-ink-muted">No repos available.</p>
-      )}
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 text-sm">
+        <Button type="button" size="sm" variant="secondary" onClick={() => onChange(field.key, names)}>
+          Select all
+        </Button>
+        <Button type="button" size="sm" variant="secondary" onClick={() => onChange(field.key, [])}>
+          Select none
+        </Button>
+        <span className="text-ink-muted" data-testid={`${field.key}-summary`}>
+          {selected.length === 0
+            ? `All repos (${names.length})`
+            : `${selected.length} of ${names.length} selected`}
+        </span>
+      </div>
+      <div className="flex flex-col gap-1 max-h-48 overflow-y-auto border border-edge rounded-md p-2">
+        {rows.map((name) => (
+          <div key={name} className="flex items-center gap-2">
+            <Checkbox
+              id={`${field.key}-${name}`}
+              label={name}
+              checked={selected.includes(name)}
+              onChange={() => toggle(name)}
+            />
+            {stale.includes(name) && (
+              <Badge tone="warning">not a managed repo / unavailable</Badge>
+            )}
+          </div>
+        ))}
+        {rows.length === 0 && (
+          <p className="text-sm text-ink-muted">No repos available.</p>
+        )}
+      </div>
+      <p className="text-xs text-ink-muted">
+        Leave empty to cover every managed repo, including repos added later. Selecting repos
+        limits this automation to just those.
+      </p>
     </div>
   )
 }
