@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- Android package id: `app.viberpit.android` (permanent once on the Play Store — owner confirms before Task 6 merges).
+- Android package id: `com.viberpit.android` (owner-confirmed 2026-12-02; permanent once published).
 - `minSdk 28`, `targetSdk 36`, `compileSdk 36`; JDK 17. Local SDK: `~/Android/Sdk` (platforms 34–36, emulator image `android-36;google_apis`).
 - Bridge protocol version: `1`. The JS global is `window.ViberPitAndroid`.
 - Native code may only call endpoints the web app also calls (spec §7). Every `device`-scope route is one the SPA already uses.
@@ -125,7 +125,7 @@ Reuses the `ccas2:` machinery (`server/assistant/token.py`, `AssistantToken`, `_
 
 **Interfaces:**
 - Produces: setting `android_cert_sha256: list[str]` (`VIBERPIT_ANDROID_CERT_SHA256`, comma-separated, default = the Play App Signing fingerprint constant `ANDROID_RELEASE_CERT_SHA256` in `server/api/well_known.py`; the constant is a placeholder `""` until the owner enrols, and an empty list yields `[]`).
-- Produces: `GET /.well-known/assetlinks.json` → `[{"relation": ["delegate_permission/common.get_login_creds", "delegate_permission/common.handle_all_urls"], "target": {"namespace": "android_app", "package_name": "app.viberpit.android", "sha256_cert_fingerprints": [...]}}]`, `Content-Type: application/json`, no auth. Empty fingerprint list → `[]`.
+- Produces: `GET /.well-known/assetlinks.json` → `[{"relation": ["delegate_permission/common.get_login_creds", "delegate_permission/common.handle_all_urls"], "target": {"namespace": "android_app", "package_name": "com.viberpit.android", "sha256_cert_fingerprints": [...]}}]`, `Content-Type: application/json`, no auth. Empty fingerprint list → `[]`.
 
 - [ ] **Step 1: Tests:** `test_assetlinks_unauthenticated_200`, `test_assetlinks_lists_configured_fingerprints` (two comma-separated values, whitespace trimmed, uppercased colon form preserved), `test_assetlinks_empty_when_unconfigured` (`[]`), `test_assetlinks_not_shadowed_by_spa` (with a built `web/dist` present the route still returns JSON — see memory "web/dist breaks server traversal tests" for the fixture pattern).
 - [ ] **Step 2:** Run — expect FAIL.
@@ -175,8 +175,8 @@ Reuses the `ccas2:` machinery (`server/assistant/token.py`, `AssistantToken`, `_
 
 **Files:**
 - Create: `android/settings.gradle.kts`, `android/build.gradle.kts`, `android/gradle/libs.versions.toml`, Gradle wrapper, `android/app/build.gradle.kts`, `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/res/xml/network_security_config.xml`
-- Create: `android/app/src/main/java/app/viberpit/android/server/ServerUrl.kt`, `ServerStore.kt`, `ServerProbe.kt`, `ui/ServerPickerScreen.kt`, `MainActivity.kt`
-- Test: `android/app/src/test/java/app/viberpit/android/server/ServerUrlTest.kt`, `ServerProbeTest.kt`, `ServerStoreTest.kt`
+- Create: `android/app/src/main/java/com/viberpit/android/server/ServerUrl.kt`, `ServerStore.kt`, `ServerProbe.kt`, `ui/ServerPickerScreen.kt`, `MainActivity.kt`
+- Test: `android/app/src/test/java/com/viberpit/android/server/ServerUrlTest.kt`, `ServerProbeTest.kt`, `ServerStoreTest.kt`
 
 **Interfaces:**
 - `ServerUrl.normalize(input: String, debug: Boolean): Result<String>` → an origin string (`scheme://host[:port]`, no path/trailing slash). Bare host → `https://`. `http://` allowed only for host in `100.64.0.0/10`, or `10.0.2.2`/`localhost` when `debug`. Failure messages are user-facing copy.
@@ -195,8 +195,8 @@ Reuses the `ccas2:` machinery (`server/assistant/token.py`, `AssistantToken`, `_
 ### Task 7: WebView host
 
 **Files:**
-- Create: `android/app/src/main/java/app/viberpit/android/web/WebHostActivity.kt` (or a Compose `AndroidView` host — builder's pick), `web/NavigationPolicy.kt`, `web/FileChooser.kt`
-- Test: `android/app/src/test/java/app/viberpit/android/web/NavigationPolicyTest.kt`
+- Create: `android/app/src/main/java/com/viberpit/android/web/WebHostActivity.kt` (or a Compose `AndroidView` host — builder's pick), `web/NavigationPolicy.kt`, `web/FileChooser.kt`
+- Test: `android/app/src/test/java/com/viberpit/android/web/NavigationPolicyTest.kt`
 
 **Interfaces:**
 - `NavigationPolicy.decide(serverOrigin: String, url: String): Decision` — `InWebView` iff same origin (scheme+host+port); `CustomTab` for other `http(s)`; `Deny` for `javascript:`, `file:`, `intent:` and anything else. Used by `shouldOverrideUrlLoading` **and** `onCreateWindow` (`target=_blank`).
@@ -214,8 +214,8 @@ Reuses the `ccas2:` machinery (`server/assistant/token.py`, `AssistantToken`, `_
 ### Task 8: Native bridge + device token store
 
 **Files:**
-- Create: `android/app/src/main/java/app/viberpit/android/bridge/NativeBridge.kt`, `bridge/BridgeContract.kt`, `auth/DeviceTokenStore.kt`, `auth/DeviceAuth.kt`
-- Test: `android/app/src/test/java/app/viberpit/android/bridge/BridgeContractTest.kt`, `auth/DeviceTokenStoreTest.kt`, `auth/DeviceAuthTest.kt`
+- Create: `android/app/src/main/java/com/viberpit/android/bridge/NativeBridge.kt`, `bridge/BridgeContract.kt`, `auth/DeviceTokenStore.kt`, `auth/DeviceAuth.kt`
+- Test: `android/app/src/test/java/com/viberpit/android/bridge/BridgeContractTest.kt`, `auth/DeviceTokenStoreTest.kt`, `auth/DeviceAuthTest.kt`
 
 **Interfaces:**
 - `NativeBridge(serverOrigin, tokenStore)` exposes the contract's `nativeMethods` as `@JavascriptInterface` methods: `bridgeVersion(): String` = `"1"`; `capabilities(): String` = `"[]"` in Plan 1 (later plans append `"notifications"`, `"voice"`, `"share"`); `storeDeviceToken(tokenId, token)`; `hasDeviceToken(): String` (`"true"`/`"false"`). Added via `addJavascriptInterface(bridge, "ViberPitAndroid")` **only** while the loaded page's origin equals the active server origin (re-checked in `onPageStarted`; removed otherwise). Each method also re-checks the current URL's origin and no-ops on mismatch.
