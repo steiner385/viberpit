@@ -7,6 +7,10 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Message
+import android.os.SystemClock
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
 import java.io.ByteArrayInputStream
 import android.view.Menu
 import android.view.MenuItem
@@ -37,6 +41,9 @@ class WebHostActivity : ComponentActivity() {
     private var origin: String? = null
     private var pendingMic: PermissionRequest? = null
     private var lastGoodUrl: String? = null
+    private val governor = RedirectGovernor()
+    private var halted = false
+    private lateinit var errorView: TextView
     private val fileChooser = FileChooser(this)
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -48,7 +55,16 @@ class WebHostActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         webView = WebView(this)
-        setContentView(webView)
+        errorView = TextView(this).apply {
+            text = "This server keeps redirecting away.\nUse the menu to switch server."
+            textSize = 18f
+            setPadding(48, 48, 48, 48)
+            visibility = View.GONE
+        }
+        setContentView(FrameLayout(this).apply {
+            addView(webView)
+            addView(errorView)
+        })
         configure(webView)
         onBackPressedDispatcher.addCallback(
             this,
@@ -139,13 +155,27 @@ class WebHostActivity : ComponentActivity() {
                 pendingMic?.deny() // a mic prompt belongs to the page that asked
                 pendingMic = null
                 val server = origin ?: return
+                if (halted) return
                 if (NavigationPolicy.isSameOrigin(server, url)) {
                     lastGoodUrl = url
                     return
                 }
                 v.stopLoading()
-                route(url, true)
-                v.loadUrl(NavigationPolicy.recoveryUrl(server, lastGoodUrl))
+                val step = governor.onBounce(SystemClock.elapsedRealtime())
+                if (step.openTab) route(url, true)
+                when (step.action) {
+                    RedirectGovernor.Action.RecoverLastGood ->
+                        v.loadUrl(NavigationPolicy.recoveryUrl(server, lastGoodUrl))
+                    RedirectGovernor.Action.Root -> {
+                        lastGoodUrl = null
+                        v.loadUrl(server)
+                    }
+                    RedirectGovernor.Action.Halt -> {
+                        halted = true
+                        v.visibility = View.GONE
+                        errorView.visibility = View.VISIBLE
+                    }
+                }
             }
         }
         view.webChromeClient = object : WebChromeClient() {
