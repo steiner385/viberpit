@@ -15,7 +15,7 @@ fun interface PushMessageSink {
     fun deliver(origin: String, json: String)
 
     companion object {
-        /** Set by the notification renderer (Plan 2 Task 5); until then a payload is dropped. */
+        /** [NotificationRenderer.install] sets it at process start (`ViberPitApplication`). */
         @Volatile var current: PushMessageSink = PushMessageSink { _, _ -> }
     }
 }

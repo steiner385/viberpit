@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
+        android:name=".ViberPitApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="@string/app_name"
@@ -22,8 +23,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Notification taps arrive here. Not exported, so only this app's PendingIntents can
+             hand WebHostActivity a deep-link path (it ignores the extras on any other component). -->
+        <activity-alias
+            android:name=".web.NotificationLink"
+            android:exported="false"
+            android:targetActivity=".web.WebHostActivity" />
         <activity
             android:name=".MainActivity"
+            android:exported="false" />
+        <!-- Approve / Deny / Reply from a notification; reached only through this app's PendingIntents. -->
+        <receiver
+            android:name=".push.ActionReceiver"
             android:exported="false" />
         <!-- UnifiedPush connector 3.x: the distributor's events reach this service (not exported). -->
         <service

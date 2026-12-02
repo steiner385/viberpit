@@ -2,6 +2,7 @@ package com.viberpit.android.web
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -134,6 +135,9 @@ class WebHostActivity : ComponentActivity() {
         )
         lifecycleScope.launch {
             val store = ServerStore.get(applicationContext)
+            // A notification from another saved server opens that server (setActive ignores unknown origins).
+            val link = notificationLink(intent)
+            link?.let { store.setActive(it.first) }
             val active = store.active.first()
             // Re-validate: a stored http origin must still pass the cleartext rules.
             val startup = HostStartup.decide(active?.origin, BuildConfig.DEBUG)
@@ -160,7 +164,7 @@ class WebHostActivity : ComponentActivity() {
             )
             registerPush(blessed)
             if (savedInstanceState == null) {
-                webView.loadUrl(blessed)
+                webView.loadUrl(link?.let { NavigationPolicy.deepLink(blessed, it.first, it.second) } ?: blessed)
             } else {
                 val history = webView.restoreState(savedInstanceState)
                 val urls = history?.let { h -> (0 until h.size).mapNotNull { h.getItemAtIndex(it).url } }
@@ -189,6 +193,34 @@ class WebHostActivity : ComponentActivity() {
             pushRegistrar.register(server)
             if (!halted && origin == server) webView.reload()
         }
+    }
+
+    /** A notification tap while this host is on top: open its page, or restart on its server. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val (linkOrigin, path) = notificationLink(intent) ?: return
+        val server = origin ?: return // onCreate is still opening a server; it read the link itself
+        if (NavigationPolicy.isSameOrigin(server, linkOrigin)) {
+            if (!halted) NavigationPolicy.deepLink(server, linkOrigin, path)?.let { webView.loadUrl(it) }
+            return
+        }
+        lifecycleScope.launch {
+            ServerStore.get(applicationContext).setActive(linkOrigin)
+            val fresh = Intent(intent).setFlags(0)
+            finish()
+            startActivity(fresh)
+        }
+    }
+
+    /**
+     * (origin, path) from a notification tap. Only honored on the non-exported [NOTIFICATION_LINK]
+     * alias, so another app cannot steer the WebView through the exported launcher entry.
+     */
+    private fun notificationLink(intent: Intent?): Pair<String, String?>? {
+        if (intent?.component?.className != NOTIFICATION_LINK) return null
+        val linkOrigin = intent.getStringExtra(EXTRA_ORIGIN) ?: return null
+        return linkOrigin to intent.getStringExtra(EXTRA_PATH)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -424,7 +456,19 @@ class WebHostActivity : ComponentActivity() {
         }
     }
 
-    private companion object {
-        const val MENU_SWITCH = 1
+    companion object {
+        private const val MENU_SWITCH = 1
+
+        /** The non-exported `<activity-alias>` notification taps target (see the manifest). */
+        const val NOTIFICATION_LINK = "com.viberpit.android.web.NotificationLink"
+        const val EXTRA_ORIGIN = "com.viberpit.android.extra.ORIGIN"
+        const val EXTRA_PATH = "com.viberpit.android.extra.PATH"
+
+        /** Opens [origin]'s SPA at [path] (validated with [NavigationPolicy.deepLink] before loading). */
+        fun notificationIntent(context: Context, origin: String, path: String?): Intent =
+            Intent().setClassName(context, NOTIFICATION_LINK)
+                .putExtra(EXTRA_ORIGIN, origin)
+                .putExtra(EXTRA_PATH, path)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 }
