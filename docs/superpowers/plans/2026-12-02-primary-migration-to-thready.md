@@ -192,7 +192,8 @@ Nothing here serves traffic or mints credentials.
 - [ ] 5. **Codex authority**: per `codex-credential-authority.md` — `ccswitch-auth` user, pinned
   binary, real version/schema probe passes; unit installed then
   held per the runbook § "Holding the Codex authority" (hold drop-in, no marker, `disable --now`).
-  Expected: `systemctl show -p ConditionResult` → `no`, `is-active` → `inactive`.
+  Expected: the runbook's hold check passes without starting anything (drop-in in `DropInPaths`,
+  condition line in `systemctl cat`, no marker, `disabled`, `inactive`).
 - [ ] 6. **CA**: copy `ca3.pem`/`ca3.key` to thready `/etc/viberpit/tls` (root, `0600` key); mint
   thready's server cert for `thready.tail0dd570.ts.net` and edge client cert (CN=edge) with
   onboarding Option A; verify against ca3 with the runbook's strict check. Copy

@@ -87,12 +87,28 @@ printf '[Unit]\nConditionPathExists=/etc/viberpit/codex-auth.ACTIVE\n' \
 systemctl daemon-reload
 ```
 
-- **Hold:** `rm -f /etc/viberpit/codex-auth.ACTIVE && systemctl disable --now viberpit-codex-auth.service`.
-  Check: `systemctl start viberpit-codex-auth.service` is a no-op,
-  `systemctl show -p ConditionResult --value viberpit-codex-auth.service` → `no`,
-  `systemctl is-active viberpit-codex-auth.service` → `inactive`.
-- **Release:** `touch /etc/viberpit/codex-auth.ACTIVE && systemctl enable --now viberpit-codex-auth.service`.
-  Check: `ConditionResult` → `yes`, `is-active` → `active`.
+- **Hold:** `rm -f /etc/viberpit/codex-auth.ACTIVE && systemctl disable --now viberpit-codex-auth.service`,
+  then run the **hold check** below.
+- **Release:** only after the other host passes the hold check:
+  `touch /etc/viberpit/codex-auth.ACTIVE && systemctl enable --now viberpit-codex-auth.service`.
+  Check: `systemctl is-active viberpit-codex-auth.service` → `active`.
+
+**Hold check** — starts nothing; every line must print `ok`. Never probe a hold with
+`systemctl start` (where the hold did not take, that starts a second authority), and do not read
+`ConditionResult`: it is `no` for any unit that has never started, with or without the drop-in.
+
+```bash
+U=viberpit-codex-auth.service
+systemctl show -p DropInPaths --value "$U" | tr ' ' '\n' \
+  | grep -qx /etc/systemd/system/viberpit-codex-auth.service.d/hold.conf && echo ok   # drop-in loaded
+systemctl cat "$U" | grep -qx 'ConditionPathExists=/etc/viberpit/codex-auth.ACTIVE' && echo ok
+test ! -e /etc/viberpit/codex-auth.ACTIVE && echo ok                                 # no marker
+[ "$(systemctl is-enabled "$U")" = disabled ] && echo ok
+[ "$(systemctl is-active "$U")" = inactive ] && echo ok
+```
+
+A missing `ok` on either of the first two lines means the drop-in is absent, misnamed or not
+reloaded (`systemctl daemon-reload`): fix that before going on.
 
 At most one host may have the marker at any moment.
 
@@ -186,9 +202,10 @@ Nothing in this stage serves traffic or mints credentials.
    existing `server-ca` (a fresh CA is trusted by no runner); copy the `codex-edge` client
    identity for the new edge; mint `codex-runner:<old primary>` if the allowlist or files lack it.
    On the old primary first: `touch /etc/viberpit/codex-auth.ACTIVE`, then install the hold
-   drop-in (§ "Holding the Codex authority"); its running authority is unaffected. On the new
-   primary: install the unit and the hold drop-in, then **hold** it. Expected on the new primary:
-   `ConditionResult` → `no`, `is-active` → `inactive`, no marker file.
+   drop-in (§ "Holding the Codex authority"); its running authority is unaffected. Confirm the
+   first two lines of the hold check print `ok` there (drop-in loaded) and it is still `active`.
+   On the new primary: install the unit and the hold drop-in **before** anything could start it,
+   then **hold** it. Expected on the new primary: all five lines of the hold check print `ok`.
 6. **Fleet CA.** Copy `ca3.pem`, `ca3.key`, `ca3.srl`, `ca.pem` and `ca-bundle.pem` to the new
    primary's `/etc/viberpit/tls` (root, key `0600`). Mint its server cert for
    `thready.tail0dd570.ts.net` (if its worker cert does not already cover it) and an edge client
@@ -237,8 +254,8 @@ remove the staging copies. Nothing live changed.
    reboot during the soak cannot restart them (a second Codex authority, or an edge writing into
    what becomes the reverse-replication standby):
    `systemctl disable --now viberpit.service viberpit-deploy-controller.service viberpit-health.timer`;
-   **hold** its Codex authority (§ "Holding the Codex authority"; expect `ConditionResult` → `no`,
-   `inactive`). Then stop its
+   **hold** its Codex authority (§ "Holding the Codex authority"; all five hold-check lines `ok`).
+   Then stop its
    `viberpit-daemon` (it returns as a worker in step 6). Then every worker's daemon and the new
    primary's worker daemon. Then `viberpit-mounts` on every host that has it.
 4. **Data, with every writer stopped.**
@@ -293,7 +310,7 @@ remove the staging copies. Nothing live changed.
    - **Every host:** `VIBERPIT_CODEX_AUTHORITY_ENDPOINT` (runner env and edge env) → the new
      primary's authority (`https://thready.tail0dd570.ts.net:8442`).
 6. **Start**, in order:
-   1. New primary: confirm the old primary's authority is held (no marker, `inactive`), then
+   1. New primary: confirm the old primary's authority passes the hold check, then
       **release** the new primary's; then the daemon, the edge, the deploy controller.
    2. Old primary: mounts, then daemon. Workers: mounts, then daemon. New primary: the archive
       mount.
@@ -317,7 +334,7 @@ Rollback after step 6 (the new primary has taken writes, so its data is now auth
 
 1. Pause and drain exactly as steps 1–2 (30-minute cap applies), `snapshot_deploy` on each daemon.
 2. Stop as step 3, but on the new primary: `systemctl disable --now` its edge, deploy controller and
-   health timer; **hold** its Codex authority; stop every daemon and mount.
+   health timer; **hold** its Codex authority (hold check all `ok`); stop every daemon and mount.
 3. Files: run the load-and-guard on both hosts, then final `rsync -aHAX --delete` (same `--numeric-ids` / `chown` rule as step 4) from the new
    primary's **live** `~/.claude-accounts`, `~/.claude`, `~/avd-golden` and
    `$AUTH_STATE` into the old primary's `*.pre-thready-*` directories and its
