@@ -260,11 +260,9 @@ async def test_every_failure_path_produces_a_credential_free_wire_error(tmp_path
         await authority.get_envelope(ACCOUNT)
     note(exc.value)
 
-    # LOGIN_BUSY
+    # A second login supersedes the first (#3607) — LOGIN_BUSY is no longer raised.
     await authority.login_start(ACCOUNT)
-    with pytest.raises(AuthorityError) as exc:
-        await authority.login_start(ACCOUNT)
-    note(exc.value)
+    await authority.login_start(ACCOUNT)
     blocking.set()
     await authority.login_cancel(ACCOUNT)
 
@@ -295,6 +293,9 @@ async def test_every_failure_path_produces_a_credential_free_wire_error(tmp_path
         AuthorityErrorCode.BAD_REQUEST,
         AuthorityErrorCode.NOT_AUTHORITY,
         AuthorityErrorCode.REVOKED,
+        # No longer raised (a new login supersedes, #3607); an older authority may
+        # still send it during a rolling deploy.
+        AuthorityErrorCode.LOGIN_BUSY,
     ):
         note(AuthorityError(code, f"denied while holding {TOKEN}"))
 
