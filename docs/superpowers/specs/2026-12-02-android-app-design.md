@@ -258,3 +258,92 @@ A builder check raised these; each is settled as below.
    fingerprint; the server also lists a debug fingerprint only when an env setting opts in, so
    sideloaded debug builds work for development. **Owner action before release:** a Play Console
    developer account and app-signing enrolment.
+
+## Spike findings (2026-12-02)
+
+Throwaway Kotlin WebView app (AGP 8.13.1, androidx.webkit 1.14.0, `targetSdk` 36) on an
+`android-36;google_apis;x86_64` emulator, loading a local dev edge (`VIBERPIT_DEV=1`, SQLite) through
+an nginx loopback proxy that stamps `Tailscale-User-Login` (the dev edge otherwise returns 401 to
+the emulator: there is no tailnet identity and passkeys cannot be enrolled locally, see 2.4). Gradle
+downloads from Google and Maven Central worked from this host. Each line is a measured fact or
+"not measured - why".
+
+**Step 1 - SPA, WebSocket, cookie (plain HTTP to `http://10.0.2.2:<port>`)**
+
+1. Measured: the SPA shell loads and renders (Sessions page) in the stock WebView (Chrome
+   133.0.6943.137 on the emulator image).
+2. Measured: with default settings the SPA's `/ws` upgrade is refused with 403 and every
+   `POST /api/*` write is refused with `ORIGIN_FORBIDDEN`, because `Origin: http://10.0.2.2:<port>`
+   is not on the allowlist (`server/auth/origin.py:origin_allowed`; a non-loopback hostname is
+   trusted only when it is a configured origin's host). With `VIBERPIT_ALLOWED_ORIGINS=http://10.0.2.2:<port>`
+   the WebSocket opens (`SPIKEWS open /ws`, reconnects included).
+3. Measured: the session cookie is `HttpOnly; SameSite=Strict; Secure` by default, and the WebView
+   does NOT store a `Secure` cookie received over plain HTTP from `10.0.2.2`:
+   `CookieManager.getCookie(origin)` returned `null` for the whole session. With
+   `VIBERPIT_DEV_INSECURE_COOKIE=1` it returned `viberpit_session=<signed id>`. So `CookieManager`
+   does expose the HttpOnly session cookie to native code, but only over HTTPS (or a plain-HTTP
+   dev setting that the lan/public exposure policy refuses).
+4. Measured: the same cookie over `http://localhost:<port>` (via `adb reverse`) loads under a
+   secure context (`isSecureContext=true`); the HTTP `10.0.2.2` origin is not secure.
+   Not measured: a `getCookie` read of a Secure cookie on `localhost` (that run used the insecure-cookie flag).
+
+**Step 2 - WebView WebAuthn**
+
+5. Measured: `WebViewFeature.WEB_AUTHENTICATION` is supported on WebView 133 and
+   `setWebAuthenticationSupport(..., WEB_AUTHENTICATION_SUPPORT_FOR_APP)` takes effect (getter
+   returned 1). Minimum WebView/webkit version: not bisected; 133 with androidx.webkit 1.14.0 works.
+6. Measured: on `http://10.0.2.2:<port>` `window.PublicKeyCredential` is `undefined`
+   (`isSecureContext=false`), so passkeys cannot work on a plain-HTTP non-localhost origin, and a
+   bare IP is not a valid RP ID anyway. Passkeys need an HTTPS hostname (or `localhost`).
+7. Measured: on `http://localhost:<port>` `navigator.credentials.create` reaches the Android
+   Credential Manager sheet (`com.android.credentialmanager`), which offered only "Create passkey on
+   another device" - the emulator has no Google account (0 accounts) and no passkey provider; setting
+   a PIN screen lock did not change that. The ceremony could not be completed.
+8. Not measured - why: the `clientDataJSON.origin` the WebView reports, because no credential was
+   created (item 7). From the Credential Manager documentation, a WebView ceremony reports the web
+   origin of the page (not `android:apk-key-hash:`, which is for native apps calling Credential
+   Manager directly). This is unverified here and must be re-measured on a physical device with a
+   Google account.
+9. Measured (server side): `server/auth/webauthn.py:expected_origins()` is exactly
+   `configured_origins()` (the Origin allowlist). It contains `http://localhost:<port>` when that
+   is allowlisted and does NOT contain any `android:apk-key-hash:` value, so a native-style origin
+   would be rejected; a web origin already in the allowlist is accepted.
+10. Measured: a dev edge on loopback cannot enrol a passkey at all: `register/begin` returns 403
+    `PASSKEY_ENROL_FORBIDDEN` (the human-sender gate treats a process on the edge host as an agent),
+    so the full enrol-then-login ceremony needs a real tailnet-fronted or public edge. Not measured
+    for that reason: end-to-end enrol and login.
+
+**Step 3 - TLS**
+
+11. Measured: a self-signed HTTPS dev edge does not load. `onReceivedSslError` fires with
+    `SSL_UNTRUSTED` (error 3); with the default handler cancelling, `CookieManager` is empty.
+12. Measured: an HTTPS `*.ts.net` URL (the dev host's own MagicDNS name, port 8443) loads without
+    any SSL error in the emulator, because the emulator NATs through a host that is on the tailnet, and
+    the edge issued a `Secure` session cookie that `CookieManager.getCookie` returned. Not
+    measured: a WebSocket over that URL, and a phone on a tailnet (the emulator is not a tailnet
+    device; it only reaches the tailnet through the host). Side effect to know about: that one
+    GET was served by the owner's real edge (static manifest only) and minted a 24 h app session
+    for the host's identity.
+
+**Calls made - confirmed or overturned**
+
+- Call 1 (passkeys need public verification; self-signed not trusted): confirmed for self-signed
+  (item 11) and for plain HTTP (item 6). `assetlinks.json` verification itself: not measured
+  (needs a public HTTPS host and a Google account); note the edge serves no `/.well-known/assetlinks.json`
+  route today (no match under `server/`), so Plan 2 must add it.
+- Call 2, 3, 4, 5: not exercised by this spike (notifications, voice safety, `/api/config`
+  capabilities, Play signing).
+- Design section 3 "shared via CookieManager": confirmed with the HTTPS caveat in item 3.
+
+**Items for Plan 2's author (server and app changes)**
+
+1. Origin allowlist: a self-hosted edge reached at a raw LAN IP or hostname must be in
+   `VIBERPIT_ALLOWED_ORIGINS`, or the WebView gets a 403 on the WebSocket and every write (item 2).
+   The app's "connect to server" step should surface that error rather than a blank page.
+2. The app must require an HTTPS server URL (tailnet `*.ts.net` or a public certificate): plain
+   HTTP loses the Secure cookie and has no WebAuthn (items 3, 6). Treat `http://` as a dev-only mode.
+3. Add `/.well-known/assetlinks.json` (none exists today) per section 3 and call 5.
+4. Passkeys inside the app: re-measure the origin and a full ceremony on a physical device with a
+   Google account before promising lan-tier passkey sign-in (items 7, 8). No server change is
+   proven necessary by this spike; if a real device reports an `android:apk-key-hash:` origin,
+   `expected_origins()` would need to admit it.
