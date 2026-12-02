@@ -56,7 +56,7 @@ def test_structured_payload_roundtrips_through_webpush_encryption(monkeypatch):
     payload = push_mod._webpush_payload(
         "Permission needed", "Run: pytest -q" + "x" * 400, "/sessions/s1",
         push_mod._structured_fields(
-            "permission_needed", "s1", {"permId": "p9", "toolName": "Bash"}))
+            "permission_needed", "s1", {"permId": "p9", "tool": "Bash", "dangerous": True}))
     session = _RecordingSession()
 
     # Exactly the call the server makes (_send_one), with the HTTP post recorded.
@@ -78,4 +78,9 @@ def test_structured_payload_roundtrips_through_webpush_encryption(monkeypatch):
     assert decoded["tag"] == "perm:p9"
     assert decoded["permId"] == "p9"
     assert decoded["url"] == "/sessions/s1"
-    assert len(decoded["body"]) <= push_mod.PUSH_BODY_MAX == 140
+    assert decoded["tool"] == "Bash"
+    assert decoded["dangerous"] is True
+    assert push_mod.PUSH_BODY_MAX == 140
+    assert len(decoded["body"]) == 140
+    assert decoded["body"].endswith("…")
+    assert decoded["body"].startswith("Run: pytest -q")
