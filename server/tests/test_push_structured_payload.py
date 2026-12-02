@@ -370,3 +370,70 @@ def test_reserved_keys_are_dropped_when_there_is_no_own_value():
     fields = _structured_fields("automation_error", None,
                                 {"sessionId": "other", "tag": "x"})
     assert "sessionId" not in fields and "tag" not in fields
+
+
+# --- Final fix wave: P2-R4 --------------------------------------------------
+
+
+async def _rules(*specs: tuple[str, str, str | None]) -> None:
+    """Add routing rules as ``(event_class, action, scope_account)``."""
+    from server.db import db_session
+    from server.db.models import NotificationRule
+    async with db_session() as s:
+        for i, (event_class, action, account) in enumerate(specs):
+            s.add(NotificationRule(enabled=True, event_class=event_class, action=action,
+                                   scope_account=account, priority=10 + i))
+        await s.commit()
+
+
+async def _card_then_wait(orch) -> None:
+    await _pend(orch, "Bash", {"command": "ls"})
+    await orch._maybe_push("s1", "waiting_input")
+    await _drain(orch)
+
+
+@pytest.mark.asyncio
+async def test_a_card_under_rules_that_only_route_needs_input_still_alerts(db, sink):
+    """P2-R4: ``permission_needed`` is a new class an existing rule set never names, so
+    it routes nowhere; the permission-only wait must then fall back to needs_input."""
+    await _rules(("needs_input", "push", None))
+    orch = _orch()
+    await _card_then_wait(orch)
+    assert _of_kind(sink, "permission_needed") == []
+    assert len(_of_kind(sink, "needs_input")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_card_under_a_permission_needed_rule_sends_only_that(db, sink):
+    await _rules(("permission_needed", "push", None), ("needs_input", "push", None))
+    orch = _orch()
+    await _card_then_wait(orch)
+    assert len(_of_kind(sink, "permission_needed")) == 1
+    assert _of_kind(sink, "needs_input") == []
+
+
+@pytest.mark.asyncio
+async def test_a_card_with_no_rules_sends_only_permission_needed(db, sink):
+    orch = _orch()
+    await _card_then_wait(orch)
+    assert len(_of_kind(sink, "permission_needed")) == 1
+    assert _of_kind(sink, "needs_input") == []
+
+
+@pytest.mark.asyncio
+async def test_a_card_whose_class_is_ignored_alerts_nothing(db, sink):
+    """P2-R2 stands: an explicit ignore on permission_needed is the user's choice."""
+    await _rules(("permission_needed", "ignore", None))
+    orch = _orch()
+    await _card_then_wait(orch)
+    assert sink == []
+
+
+@pytest.mark.asyncio
+async def test_a_permission_needed_rule_scoped_elsewhere_falls_back(db, sink):
+    """The check runs against the session's own scope, not just the class."""
+    await _rules(("permission_needed", "push", "acct-b"), ("needs_input", "push", None))
+    orch = _orch()
+    await _card_then_wait(orch)
+    assert _of_kind(sink, "permission_needed") == []
+    assert len(_of_kind(sink, "needs_input")) == 1

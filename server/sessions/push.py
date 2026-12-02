@@ -1,6 +1,8 @@
 """Fire-and-forget push to an external webhook (ntfy / generic). Never raises."""
 from __future__ import annotations
 import asyncio, json, logging, urllib.request, base64
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -251,40 +253,26 @@ async def notify_event(
     rule ignored it, quiet hours held it, or it went only to a webhook channel — so
     a caller that later clears the notification (:func:`notify_cleared`) clears
     only one that was shown."""
-    from datetime import datetime, timezone
-
-    from sqlalchemy import select
-
-    from server.db.models import AppSettings, NotificationChannel, NotificationRule
-    from server.sessions.notify_rules import (
-        Event, is_watch_rule, localize_now, plan, plan_watches, rule_view_from_row,
-    )
+    from server.sessions.notify_rules import Event, plan, plan_watches
 
     fields = _structured_fields(event_class, session_id, kind_fields)
     try:
-        async with db_session() as db:
-            rows = (await db.execute(select(NotificationRule))).scalars().all()
-            channels = {c.id: c for c in (await db.execute(
-                select(NotificationChannel))).scalars().all()}
-            rules = [rule_view_from_row(r, watch=is_watch_rule(r, channels)) for r in rows]
-            # owner_session_id lives on the RULE, not the channel (a watch's
-            # NotificationChannel(kind="assistant") is one per IDENTITY, shared by
-            # every watch that identity creates — see server/assistant/api.py's
-            # _get_or_create_assistant_channel). The decision only carries back
-            # rule_id, so the assistant-delivery branch below looks the owner
-            # session up from these already-loaded rows rather than re-querying.
-            owner_session_by_rule = {r.id: r.owner_session_id for r in rows}
-            settings = (await db.execute(select(AppSettings).where(
-                AppSettings.id == "singleton"))).scalar_one_or_none()
-            q_start = settings.quiet_hours_start if settings else None
-            q_end = settings.quiet_hours_end if settings else None
-            q_tz = settings.quiet_hours_timezone if settings else None
+        routing = await _load_routing()
+        rules = routing.rules
+        channels = routing.channels
+        # owner_session_id lives on the RULE, not the channel (a watch's
+        # NotificationChannel(kind="assistant") is one per IDENTITY, shared by
+        # every watch that identity creates — see server/assistant/api.py's
+        # _get_or_create_assistant_channel). The decision only carries back
+        # rule_id, so the assistant-delivery branch below looks the owner
+        # session up from these already-loaded rules rather than re-querying.
+        owner_session_by_rule = {r.id: r.owner_session_id for r in rules}
         ev = Event(event_class=event_class, title=title, body=body,
                    repo=repo, account=account, automation=automation, url=url,
                    session_id=session_id)
-        now_local = localize_now(datetime.now(timezone.utc), q_tz)
-        decision = plan(ev, rules, q_start, q_end, now_local)
-        watch_decisions = plan_watches(ev, rules, q_start, q_end, now_local)
+        decision = plan(ev, rules, routing.quiet_start, routing.quiet_end, routing.now_local)
+        watch_decisions = plan_watches(ev, rules, routing.quiet_start, routing.quiet_end,
+                                       routing.now_local)
     except Exception:
         log.warning("notify_event.routing_failed", exc_info=True)
         await notify(title, body, url=url, fields=fields)  # fail open to legacy fanout
@@ -308,6 +296,62 @@ async def notify_event(
             fields=fields)
         pushed = True
     return pushed
+
+
+@dataclass(frozen=True)
+class _Routing:
+    """Everything the pure routing engine (``notify_rules.plan``) reads from the DB."""
+    rules: list
+    channels: dict
+    quiet_start: str | None
+    quiet_end: str | None
+    now_local: datetime
+
+
+async def _load_routing() -> _Routing:
+    """Load rules, channels and the quiet-hours window — the one loader shared by
+    :func:`notify_event` and :func:`routes_event_class`. Raises on a DB error; each
+    caller fails open its own way."""
+    from sqlalchemy import select
+
+    from server.db.models import AppSettings, NotificationChannel, NotificationRule
+    from server.sessions.notify_rules import is_watch_rule, localize_now, rule_view_from_row
+
+    async with db_session() as db:
+        rows = (await db.execute(select(NotificationRule))).scalars().all()
+        channels = {c.id: c for c in (await db.execute(
+            select(NotificationChannel))).scalars().all()}
+        rules = [rule_view_from_row(r, watch=is_watch_rule(r, channels)) for r in rows]
+        settings = (await db.execute(select(AppSettings).where(
+            AppSettings.id == "singleton"))).scalar_one_or_none()
+    q_tz = settings.quiet_hours_timezone if settings else None
+    return _Routing(
+        rules=rules, channels=channels,
+        quiet_start=settings.quiet_hours_start if settings else None,
+        quiet_end=settings.quiet_hours_end if settings else None,
+        now_local=localize_now(datetime.now(timezone.utc), q_tz))
+
+
+async def routes_event_class(event_class: str, *, repo: str | None = None,
+                             account: str | None = None, automation: str | None = None,
+                             session_id: str | None = None) -> bool:
+    """Whether the user's routing rules *handle* ``event_class`` in this scope: no
+    rules configured (the legacy fanout), or some rule matches it — push, channel or
+    an explicit ignore (P2-R4). False when rules exist but none names the class: a
+    class the rules never mention is unrouted, not ignored. Quiet hours do not count
+    (a held alert is still routed). False on a routing error, so a caller falls back
+    to an alert it controls rather than going silent."""
+    from server.sessions.notify_rules import Event, plan
+    try:
+        routing = await _load_routing()
+    except Exception:
+        log.warning("notify_event.routing_failed", exc_info=True)
+        return False
+    ev = Event(event_class=event_class, title="", body="", repo=repo, account=account,
+               automation=automation, session_id=session_id)
+    decision = plan(ev, routing.rules, routing.quiet_start, routing.quiet_end,
+                    routing.now_local)
+    return decision.action != "ignore" or decision.rule_id is not None
 
 
 async def _deliver_routed(decision, channels: dict, title: str, body: str,

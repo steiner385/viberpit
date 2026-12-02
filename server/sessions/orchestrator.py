@@ -11265,32 +11265,40 @@ class SessionOrchestrator:
         # the turn-end `handed_back` that follows carries the same ask and does not
         # re-fire; the next turn clears both the ask and the latch.
         ask: str | None = getattr(rec, "hand_back_reason", None) if rec is not None else None
-        if not ask and self._is_permission_only_wait(session_id, status):
+        if (not ask and self._is_permission_only_wait(session_id, status)
+                and await push_mod.routes_event_class(
+                    "permission_needed", **self._push_scope(rec, session_id))):
             # P2-R1: the card's own `permission_needed` push is this wait's alert (and
             # its clear dismisses it); a `needs_input` too would be a second, uncleared
             # notification. Not latched, so a later needs-you status still fires.
+            # P2-R4: only while the rules route that class here (none configured, or
+            # one matches — an explicit ignore included, P2-R2). Rules that never
+            # name it would leave the card silent, so the wait falls through to
+            # needs_input below.
             pass
         elif is_push_worthy(status) or ask:
             if session_id not in self._pushed:
                 self._pushed.add(session_id)
                 name = rec.name if rec else session_id
                 detail = status if is_push_worthy(status) else f"asked you — {ask}"
-                # Every scope a NotificationRule can carry (`notify_rules.scope_matches`):
-                # `account` is the record's field name (a stale `account_name` read here
-                # left every account-scoped rule unmatched), `automation` is the origin
-                # so a rule can single out — or leave out — maintenance sessions, and
-                # `session_id` lets a kind="session" watch match its own needs-you.
                 await push_mod.notify_event(
                     "needs_input", f"{brand.NAME} — needs you", f"{name}: {detail}",
-                    repo=getattr(rec, "repo", None),
-                    account=getattr(rec, "account", None),
-                    automation=getattr(rec, "origin", None),
-                    session_id=session_id,
+                    **self._push_scope(rec, session_id),
                     url=f"/session/{session_id}", orch=self,
                     kind_fields={"handBack": bool(ask) or status == "handed_back"})
         else:
             self._pushed.discard(session_id)
         await self._maybe_notify_session_finished(session_id, status)
+
+    @staticmethod
+    def _push_scope(rec, session_id: str) -> dict:
+        """Every scope a NotificationRule can carry (`notify_rules.scope_matches`):
+        `account` is the record's field name (a stale `account_name` read here left
+        every account-scoped rule unmatched), `automation` is the origin so a rule can
+        single out — or leave out — maintenance sessions, and `session_id` lets a
+        kind="session" watch match its own needs-you."""
+        return {"repo": getattr(rec, "repo", None), "account": getattr(rec, "account", None),
+                "automation": getattr(rec, "origin", None), "session_id": session_id}
 
     def _is_permission_only_wait(self, session_id: str, status: str) -> bool:
         """``waiting_input`` is what a pending permission card derives
@@ -11332,8 +11340,7 @@ class SessionOrchestrator:
         return await push_mod.notify_event(
             "permission_needed", f"{brand.NAME} — permission needed",
             f"{name}: wants to use {tool}",
-            repo=getattr(rec, "repo", None), account=getattr(rec, "account", None),
-            automation=getattr(rec, "origin", None), session_id=session_id,
+            **self._push_scope(rec, session_id),
             url=f"/session/{session_id}", fanout_when_unconfigured=True, orch=self,
             kind_fields={"permId": perm_id, "tool": tool,
                          "dangerous": tool in PermissionRegistry.DANGEROUS})
