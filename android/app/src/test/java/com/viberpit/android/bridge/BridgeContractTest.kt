@@ -4,6 +4,9 @@ import com.viberpit.android.auth.AesGcmTokenCipher
 import com.viberpit.android.auth.DeviceToken
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TestTokenStores
+import com.viberpit.android.push.PushRecord
+import com.viberpit.android.push.PushRecordStore
+import com.viberpit.android.push.PushState
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -53,6 +56,28 @@ class BridgeContractTest {
         val b = bridge()
         assertEquals(JSONObject().put("id", 1).put("result", "1").toString(), call(b, 1, "bridgeVersion").toString())
         assertEquals("[]", call(b, "c", "capabilities").getString("result"))
+    }
+
+    @Test fun capabilitiesListNotificationsOnlyWhilePushIsActive() {
+        val records = PushRecordStore.create(File(tmp.root, "p-${UUID.randomUUID()}.preferences_pb"))
+        val b = NativeBridge(server, store(), records)
+        assertEquals("[]", call(b, 1, "capabilities").getString("result"))
+        runBlocking { records.put(server, PushRecord("https://ntfy.example/up", PushState.Active)) }
+        assertEquals("[\"notifications\"]", call(b, 2, "capabilities").getString("result"))
+        runBlocking { records.put(server, PushRecord(null, PushState.NeedsSignIn)) }
+        assertEquals("[]", call(b, 3, "capabilities").getString("result"))
+        // Another server's registration is not this one's.
+        runBlocking { records.put("https://other.example", PushRecord("https://ntfy.example/x", PushState.Active)) }
+        assertEquals("[]", call(b, 4, "capabilities").getString("result"))
+    }
+
+    @Test fun storingATokenTriggersPushRegistration() {
+        var stored = 0
+        val b = NativeBridge(server, store(), onTokenStored = { stored++ })
+        call(b, 1, "storeDeviceToken", "tok-1", "ccas2:abc")
+        assertEquals(1, stored)
+        call(b, 2, "storeDeviceToken", "", "bad")
+        assertEquals(1, stored)
     }
 
     @Test fun storeThenHasDeviceToken() {

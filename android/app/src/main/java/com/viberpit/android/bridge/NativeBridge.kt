@@ -3,6 +3,8 @@ package com.viberpit.android.bridge
 import com.viberpit.android.auth.DeviceToken
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TokenLookup
+import com.viberpit.android.push.PushRecordStore
+import com.viberpit.android.push.PushState
 import com.viberpit.android.web.NavigationPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +21,9 @@ import org.json.JSONObject
 class NativeBridge(
     private val serverOrigin: String,
     private val tokenStore: DeviceTokenStore,
+    private val pushRecords: PushRecordStore? = null,
+    /** Runs after a token is stored: the handshake just (re-)minted one, so push can register. */
+    private val onTokenStored: () -> Unit = {},
 ) {
     /**
      * Defence in depth on top of the listener's origin rule: only the server origin's main frame.
@@ -53,7 +58,7 @@ class NativeBridge(
 
     private suspend fun invoke(method: String, args: JSONArray): Any = when (method) {
         "bridgeVersion" -> BridgeContract.VERSION.toString()
-        "capabilities" -> JSONArray(BridgeContract.CAPABILITIES).toString()
+        "capabilities" -> JSONArray(capabilities()).toString()
         "hasDeviceToken" -> when (withContext(Dispatchers.IO) { tokenStore.lookup(serverOrigin) }) {
             is TokenLookup.Present -> "true"
             TokenLookup.Absent -> "false"
@@ -65,9 +70,15 @@ class NativeBridge(
             val id = headerSafe(args.opt(0), MAX_ID)
             val token = headerSafe(args.opt(1), MAX_TOKEN)
             withContext(Dispatchers.IO) { tokenStore.put(serverOrigin, DeviceToken(id, token)) }
+            onTokenStored()
             JSONObject.NULL
         }
         else -> throw BadArgument("unknown method")
+    }
+
+    private suspend fun capabilities(): List<String> {
+        val push = pushRecords?.let { withContext(Dispatchers.IO) { it.get(serverOrigin) } }
+        return if (push?.state == PushState.Active) listOf(BridgeContract.CAPABILITY_NOTIFICATIONS) else emptyList()
     }
 
     private class BadArgument(message: String) : Exception(message)

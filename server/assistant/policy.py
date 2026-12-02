@@ -345,6 +345,10 @@ DEVICE_ROUTE_ALLOW: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("POST", _S + r"/prompt"),
         ("GET", r"/api/config"),
         ("GET", r"/api/auth/me"),
+        # Push registration for the device's own notifications (Android plan 2, Task 2).
+        ("GET", r"/api/push/config"),
+        ("POST", r"/api/push/subscribe"),
+        ("DELETE", r"/api/push/subscribe"),
     ]
 )
 

@@ -6,6 +6,7 @@ from sqlalchemy import select as sa_select
 
 from viberpit.engines import AgentEngine
 from server.auth.middleware import current_identity
+from server import config
 from server.config import get_settings
 from server.db import db_session
 from server.db.models import Host
@@ -103,7 +104,7 @@ NATIVE_APP_API_LEVEL = 1
 async def get_config(request: Request, _identity: str = Depends(current_identity)) -> dict:
     settings = get_settings()
     display = getattr(request.state, "scope", None) == "display"
-    return {
+    body: dict = {
         # A host filesystem path: not for an unattended display (#1408).
         "repoRoot": None if display else settings.repo_root,
         "adoptionEnabled": settings.enable_adoption,
@@ -123,10 +124,15 @@ async def get_config(request: Request, _identity: str = Depends(current_identity
         # selector and every engine-conditional control from THIS, so a runner that
         # cannot start Codex is never offered as a Codex choice.
         "engines": await _engine_offers(),
-        # What the native Android shell may use; later plans add keys here.
-        "nativeApp": {
+    }
+    if not display:
+        # What the native Android shell may use; later plans add keys here. Never sent to
+        # a display (kiosk) session: it is not a device and cannot mint one.
+        body["nativeApp"] = {
             "apiLevel": NATIVE_APP_API_LEVEL,
             "deviceTokens": bool(settings.device_tokens_enabled),
             "deviceTokenMaxDays": settings.assistant_token_max_days,
-        },
-    }
+            # Web Push delivery needs the VAPID key; notification actions are always on.
+            "push": {"webpush": bool(config.VAPID_PRIVATE_KEY), "actions": True},
+        }
+    return body

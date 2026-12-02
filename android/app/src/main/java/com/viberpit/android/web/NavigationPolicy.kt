@@ -63,6 +63,23 @@ object NavigationPolicy {
     fun historyStaysOnOrigin(serverOrigin: String, urls: List<String>): Boolean =
         urls.all { isSameOrigin(serverOrigin, it) }
 
+    /**
+     * The page a notification tap opens: [path] (the payload's `url`, a path or an absolute URL)
+     * resolved against [serverOrigin]. Null — load the root instead — when the notification came
+     * from another server ([linkOrigin]), or the result leaves the server's origin (`//evil.com`,
+     * `https://…@evil.com`, `javascript:`, a different port or scheme) or does not parse.
+     */
+    fun deepLink(serverOrigin: String, linkOrigin: String?, path: String?): String? {
+        if (path.isNullOrBlank()) return null
+        if (linkOrigin != null && !isSameOrigin(serverOrigin, linkOrigin)) return null
+        val resolved = try {
+            URI("$serverOrigin/").resolve(path.trim()).toString()
+        } catch (_: Exception) {
+            return null
+        }
+        return resolved.takeIf { isSameOrigin(serverOrigin, it) }
+    }
+
     private data class Origin(val scheme: String, val host: String, val port: Int)
 
     private fun parse(raw: String): Origin? {

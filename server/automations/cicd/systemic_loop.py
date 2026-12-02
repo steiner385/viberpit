@@ -60,7 +60,7 @@ class SystemicRedLoop:
                  remove_label: Callable[[str, int, str], Awaitable[bool]],
                  close_issue: Callable[[str, int], Awaitable[bool]],
                  issue_snapshot: Callable[[str, int], Awaitable[dict | None]],
-                 notify: Callable[..., Awaitable[None]],
+                 notify: Callable[..., Awaitable[object]],
                  spawn_fix: Callable[[str, str, str], Awaitable[tuple[str, bool] | None]],
                  failed_hourly_counts: Callable[[str], Awaitable[tuple[int, list[int], float, int]]],
                  alarms_in_alarm: Callable[[dict], Awaitable[list[dict] | None]],

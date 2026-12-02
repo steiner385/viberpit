@@ -92,4 +92,35 @@ class NavigationPolicyTest {
         assertEquals(PageStart.Stop, start("https://evil.com/", halted = false, origin = null))
         assertEquals(PageStart.Stop, start("$https/", halted = false, origin = null))
     }
+
+    @Test fun deepLinkResolvesAPathOnTheServer() {
+        assertEquals("$https/sessions/s1", NavigationPolicy.deepLink(https, https, "/sessions/s1"))
+        assertEquals("$https/sessions/s1?x=1#f", NavigationPolicy.deepLink(https, https, "/sessions/s1?x=1#f"))
+        assertEquals("$https/sessions/s1", NavigationPolicy.deepLink(https, https, "$https/sessions/s1"))
+    }
+
+    @Test fun deepLinkRejectsCrossOrigin() {
+        for (path in listOf(
+            "https://evil.com/sessions/s1",
+            "//evil.com/sessions/s1",
+            "https://edge.tail1234.ts.net@evil.com/",
+            "http://edge.tail1234.ts.net/sessions/s1",
+            "https://edge.tail1234.ts.net:8443/",
+            "javascript:alert(1)",
+            "intent://x#Intent;end",
+            "file:///etc/passwd",
+            "/bad path with ^ chars",
+        )) {
+            assertEquals(path, null, NavigationPolicy.deepLink(https, https, path))
+        }
+    }
+
+    @Test fun deepLinkRejectsAnotherServersNotification() {
+        assertEquals(null, NavigationPolicy.deepLink(https, "https://other.tail1234.ts.net", "/sessions/s1"))
+    }
+
+    @Test fun deepLinkWithoutAPathIsNull() {
+        assertEquals(null, NavigationPolicy.deepLink(https, https, null))
+        assertEquals(null, NavigationPolicy.deepLink(https, https, "  "))
+    }
 }

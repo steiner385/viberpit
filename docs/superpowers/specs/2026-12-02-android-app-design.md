@@ -165,13 +165,20 @@ only place where web and native meet, so it is where parity is defined and teste
 - **Native rendering:** one Android notification channel per `kind`, so the user sets sound and
   Do-Not-Disturb behaviour per type. Notifications group per session. `MessagingStyle` with a
   reply action, which also makes them work in **Android Auto**.
-- **Actions:** permission → Approve / Deny (and Approve always, mirroring
-  `POST /api/sessions/{id}/permissions/{perm_id}/always`); hand-back → inline text Reply (posts to
+- **Actions:** permission → Approve / Deny (**Approve always is deferred**: it would mirror
+  `POST /api/sessions/{id}/permissions/{perm_id}/always`, which the device token cannot reach, so
+  Plan 2 ships Approve / Deny only — always-allow stays in the app); hand-back → inline text Reply (posts to
   `/prompt`); decision → open in app (decisions have options; too rich for a shade action).
-- **Live progress:** a working session the user is following shows an ongoing notification
-  updated from the live connection while the app holds it (not from push).
+- **Live progress:** moved to Plan 3 (needs the foreground service that holds the live connection);
+  not shipped with Plan 2.
 - **No distributor installed:** the app explains UnifiedPush and links to ntfy on the Play Store.
   Without one, notifications only arrive while the app is open.
+
+**Status: shipped (Plan 2).** Structured payload + `permission_needed` + `clear` pushes; web
+service worker Approve/Deny and clear; Android UnifiedPush registration, per-kind channels and
+Approve/Deny/Reply actions. Known server-side gap: a Reply on a stale `needs_input` notification
+(the session has already moved on) still posts its text as a new prompt; the server does not
+check that the notification is current.
 
 ### 5. Hands-free voice loop
 

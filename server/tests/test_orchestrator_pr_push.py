@@ -65,7 +65,7 @@ async def test_pr_push_fires_once_on_transition_into_failing(monkeypatch, tmp_pa
     await _init_pr_doctor_db(tmp_path)
     calls = []
 
-    async def fake_notify(title, body, *, url=None):
+    async def fake_notify(title, body, *, url=None, fields=None):
         calls.append((title, body, url))
 
     monkeypatch.setattr(orch_mod.push_mod, "notify", fake_notify)
@@ -97,7 +97,7 @@ async def test_pr_push_re_fires_after_recovery(monkeypatch, tmp_path):
     await _init_pr_doctor_db(tmp_path)
     calls = []
 
-    async def fake_notify(title, body, *, url=None):
+    async def fake_notify(title, body, *, url=None, fields=None):
         calls.append((title, body))
 
     monkeypatch.setattr(orch_mod.push_mod, "notify", fake_notify)
@@ -131,7 +131,7 @@ async def test_pr_push_no_match_no_crash(monkeypatch, tmp_path):
     await _init_pr_doctor_db(tmp_path)
     calls = []
 
-    async def fake_notify(title, body, *, url=None):
+    async def fake_notify(title, body, *, url=None, fields=None):
         calls.append((title, body))
 
     monkeypatch.setattr(orch_mod.push_mod, "notify", fake_notify)
@@ -178,7 +178,7 @@ async def test_no_push_when_the_red_is_only_a_superseded_run(monkeypatch, tmp_pa
     await _init_pr_doctor_db(tmp_path)
     calls = []
 
-    async def fake_notify(title, body, *, url=None):
+    async def fake_notify(title, body, *, url=None, fields=None):
         calls.append((title, body))
 
     monkeypatch.setattr(orch_mod.push_mod, "notify", fake_notify)

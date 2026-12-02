@@ -168,7 +168,7 @@ def _count_pushes(monkeypatch) -> list[dict]:
     async def fake_sink(payload, **_kw):
         sent.append(payload)
 
-    async def fake_notify(title, body, *, url=None):
+    async def fake_notify(title, body, *, url=None, fields=None):
         sent.append({"title": title, "body": body, "via": "default"})
 
     monkeypatch.setattr(push_mod, "_webpush_sink", fake_sink)

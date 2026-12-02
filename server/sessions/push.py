@@ -1,6 +1,8 @@
 """Fire-and-forget push to an external webhook (ntfy / generic). Never raises."""
 from __future__ import annotations
 import asyncio, json, logging, urllib.request, base64
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -68,12 +70,13 @@ def _send_one(subscription_info: dict, data: str, *, sender) -> int:
 
 
 async def _webpush_sink(payload: dict, *, sender=webpush) -> None:
-    """Send `payload` to every stored subscription. Prune 404/410. Never raises."""
+    """Send `payload` to every deliverable subscription (browser rows and live device
+    tokens — never a revoked, expired or missing one). Prune 404/410. Never raises."""
     if not config.VAPID_PRIVATE_KEY:
         return
     data = json.dumps(payload)
     async with db_session() as db:
-        subs = await push_store.list_subscriptions(db)
+        subs = await push_store.list_deliverable_subscriptions(db)
         dead: list[str] = []
         for s in subs:
             sub_info = {"endpoint": s.endpoint,
@@ -93,21 +96,105 @@ async def _webpush_sink(payload: dict, *, sender=webpush) -> None:
             await db.commit()
 
 
-async def notify(title: str, body: str, *, url: str | None = None) -> None:
-    """Fan a notification out to all sinks (webhook + web-push). Fire-and-forget; never raises."""
+#: The longest body a push payload carries (Android Plan 2 global constraint): a
+#: bounded summary, never a dump. Applied to every Web Push payload.
+PUSH_BODY_MAX = 140
+
+
+def _bounded_body(body: str) -> str:
+    return body if len(body) <= PUSH_BODY_MAX else body[:PUSH_BODY_MAX - 1] + "…"
+
+
+def notification_tag(event_class: str, session_id: str | None,
+                     kind_fields: dict | None = None) -> str | None:
+    """The deterministic ``tag`` of a notification — the ONE place the formats live, so
+    a later push (an update, or :func:`notify_cleared`) can name the same notification.
+    None when the event has nothing stable to key on: the client then falls back to
+    its generic tag, as every push did before tags existed."""
+    fields = kind_fields or {}
+    if event_class == "permission_needed" and fields.get("permId"):
+        return permission_tag(str(fields["permId"]))
+    if event_class == "decision_needed":
+        if fields.get("proposalId"):
+            return f"decision:{fields['proposalId']}"
+        if fields.get("product"):
+            return f"decision:product:{fields['product']}"
+        return None
+    if not session_id:
+        return None
+    if event_class == "needs_input":
+        return f"session:{session_id}:needs"
+    if event_class == "session_ended":
+        return f"session:{session_id}:done"
+    if event_class == "pr_broke":
+        return f"pr:{session_id}"
+    return None
+
+
+def permission_tag(perm_id: str) -> str:
+    return f"perm:{perm_id}"
+
+
+#: Payload keys only :func:`_structured_fields` sets: a ``kind_fields`` entry of the
+#: same name is dropped, so a caller can never retag or re-kind a notification
+#: (``kind: "clear"`` would turn an alert into a dismissal on the client).
+_RESERVED_FIELDS = frozenset({"kind", "sessionId", "tag"})
+
+
+def _structured_fields(event_class: str, session_id: str | None,
+                       kind_fields: dict | None) -> dict:
+    """The structured keys a push payload carries beyond title/body/url (Android Plan
+    2): ``kind`` (= the event class), ``sessionId``, ``tag`` and the per-kind
+    ``kind_fields``. The web service worker ignores the keys it does not use."""
+    fields: dict = {"handBack": False} if event_class == "needs_input" else {}
+    fields.update({k: v for k, v in (kind_fields or {}).items()
+                   if k not in _RESERVED_FIELDS})
+    fields["kind"] = event_class
+    if session_id:
+        fields["sessionId"] = session_id
+    tag = notification_tag(event_class, session_id, kind_fields)
+    if tag:
+        fields["tag"] = tag
+    return fields
+
+
+def _webpush_payload(title: str, body: str, url: str | None,
+                     fields: dict | None) -> dict:
+    """The one Web Push payload shape: the structured ``fields`` plus title, a bounded
+    body and the in-app deep-link. title/body/url always win over a same-named field."""
+    payload = {**(fields or {}), "title": title, "body": _bounded_body(body)}
+    if url:
+        payload["url"] = url
+    return payload
+
+
+async def notify(title: str, body: str, *, url: str | None = None,
+                 fields: dict | None = None) -> None:
+    """Fan a notification out to all sinks (webhook + web-push). Fire-and-forget; never raises.
+
+    ``fields`` are the structured push keys (:func:`_structured_fields`); the
+    webhook keeps its plain {title, body, url} shape."""
     try:
         # ``url`` is the in-app deep-link, not the webhook endpoint — pass it as
         # the payload link so the webhook target stays config.PUSH_WEBHOOK_URL.
         await push(title, body, link=url)
     except Exception:
         log.warning("notify.webhook_failed", exc_info=True)
-    payload = {"title": title, "body": body}
-    if url:
-        payload["url"] = url
     try:
-        await _webpush_sink(payload)
+        await _webpush_sink(_webpush_payload(title, body, url, fields))
     except Exception:
         log.warning("notify.webpush_failed", exc_info=True)
+
+
+async def notify_cleared(tag: str) -> None:
+    """Tell every subscription to drop the notification with ``tag`` (a permission
+    card answered, here or on another device). Bypasses the notification rules: a
+    clear is never noise, and a rule that let the original through must not be able
+    to strand it. Fire-and-forget; never raises."""
+    try:
+        await _webpush_sink({"kind": "clear", "tag": tag})
+    except Exception:
+        log.warning("notify_cleared.webpush_failed", exc_info=True)
 
 
 def _deliver_channel(url: str, headers: dict | None, payload: dict, opener) -> None:
@@ -132,7 +219,8 @@ async def notify_event(
     critical: bool = False,
     fanout_when_unconfigured: bool = True,
     orch: "SessionOrchestrator | None" = None,
-) -> None:
+    kind_fields: dict | None = None,
+) -> bool:
     """Route a *classified* event through the user's notification rules (#602).
 
     ``fanout_when_unconfigured`` controls the no-rules-configured case: True
@@ -151,53 +239,50 @@ async def notify_event(
     notify_event call similarly finds no assistant record for an identity whose
     thread lives on the primary and just fails open the same way.
 
+    ``kind_fields`` are the per-kind structured push keys (Android Plan 2:
+    ``permId``/``tool``/``dangerous``, ``proposalId``, ``handBack``), merged with
+    ``kind``/``sessionId``/``tag`` into every Web Push payload this event sends.
+    Never put a secret or a tool input here: the payload leaves the host.
+
     Loads rules/channels/quiet-hours from the DB, evaluates the pure routing
     engine, and delivers to web-push or a webhook channel accordingly. Fails
     OPEN to the legacy fanout (:func:`notify`) on any routing error, so a bug in
-    the rules layer can never silence an alert. Fire-and-forget; never raises."""
-    from datetime import datetime, timezone
+    the rules layer can never silence an alert. Fire-and-forget; never raises.
 
-    from sqlalchemy import select
+    Returns whether a Web Push was sent (attempted) for the event — False when a
+    rule ignored it, quiet hours held it, or it went only to a webhook channel — so
+    a caller that later clears the notification (:func:`notify_cleared`) clears
+    only one that was shown."""
+    from server.sessions.notify_rules import Event, plan, plan_watches
 
-    from server.db.models import AppSettings, NotificationChannel, NotificationRule
-    from server.sessions.notify_rules import (
-        Event, is_watch_rule, localize_now, plan, plan_watches, rule_view_from_row,
-    )
-
+    fields = _structured_fields(event_class, session_id, kind_fields)
     try:
-        async with db_session() as db:
-            rows = (await db.execute(select(NotificationRule))).scalars().all()
-            channels = {c.id: c for c in (await db.execute(
-                select(NotificationChannel))).scalars().all()}
-            rules = [rule_view_from_row(r, watch=is_watch_rule(r, channels)) for r in rows]
-            # owner_session_id lives on the RULE, not the channel (a watch's
-            # NotificationChannel(kind="assistant") is one per IDENTITY, shared by
-            # every watch that identity creates — see server/assistant/api.py's
-            # _get_or_create_assistant_channel). The decision only carries back
-            # rule_id, so the assistant-delivery branch below looks the owner
-            # session up from these already-loaded rows rather than re-querying.
-            owner_session_by_rule = {r.id: r.owner_session_id for r in rows}
-            settings = (await db.execute(select(AppSettings).where(
-                AppSettings.id == "singleton"))).scalar_one_or_none()
-            q_start = settings.quiet_hours_start if settings else None
-            q_end = settings.quiet_hours_end if settings else None
-            q_tz = settings.quiet_hours_timezone if settings else None
+        routing = await _load_routing()
+        rules = routing.rules
+        channels = routing.channels
+        # owner_session_id lives on the RULE, not the channel (a watch's
+        # NotificationChannel(kind="assistant") is one per IDENTITY, shared by
+        # every watch that identity creates — see server/assistant/api.py's
+        # _get_or_create_assistant_channel). The decision only carries back
+        # rule_id, so the assistant-delivery branch below looks the owner
+        # session up from these already-loaded rules rather than re-querying.
+        owner_session_by_rule = {r.id: r.owner_session_id for r in rules}
         ev = Event(event_class=event_class, title=title, body=body,
                    repo=repo, account=account, automation=automation, url=url,
                    session_id=session_id)
-        now_local = localize_now(datetime.now(timezone.utc), q_tz)
-        decision = plan(ev, rules, q_start, q_end, now_local)
-        watch_decisions = plan_watches(ev, rules, q_start, q_end, now_local)
+        decision = plan(ev, rules, routing.quiet_start, routing.quiet_end, routing.now_local)
+        watch_decisions = plan_watches(ev, rules, routing.quiet_start, routing.quiet_end,
+                                       routing.now_local)
     except Exception:
         log.warning("notify_event.routing_failed", exc_info=True)
-        await notify(title, body, url=url)  # fail open to legacy fanout
-        return
+        await notify(title, body, url=url, fields=fields)  # fail open to legacy fanout
+        return True
 
     # Watches are additive (#3181): routing delivers as if no watch existed, then
     # every armed matching watch gets its drawer notice. One web push per event, not
     # one per sink — a watch only pushes when routing did not already.
     pushed = await _deliver_routed(decision, channels, title, body, url,
-                                   fanout_when_unconfigured)
+                                   fanout_when_unconfigured, fields)
     for wd in watch_decisions:
         if not wd.deliver:
             continue
@@ -207,23 +292,82 @@ async def notify_event(
         owner_session_id = (owner_session_by_rule.get(wd.rule_id)
                             if wd.rule_id is not None else None)
         await _deliver_assistant_notice(
-            wd, event_class, title, body, url, orch, owner_session_id, push=not pushed)
+            wd, event_class, title, body, url, orch, owner_session_id, push=not pushed,
+            fields=fields)
         pushed = True
+    return pushed
+
+
+@dataclass(frozen=True)
+class _Routing:
+    """Everything the pure routing engine (``notify_rules.plan``) reads from the DB."""
+    rules: list
+    channels: dict
+    quiet_start: str | None
+    quiet_end: str | None
+    now_local: datetime
+
+
+async def _load_routing() -> _Routing:
+    """Load rules, channels and the quiet-hours window — the one loader shared by
+    :func:`notify_event` and :func:`routes_event_class`. Raises on a DB error; each
+    caller fails open its own way."""
+    from sqlalchemy import select
+
+    from server.db.models import AppSettings, NotificationChannel, NotificationRule
+    from server.sessions.notify_rules import is_watch_rule, localize_now, rule_view_from_row
+
+    async with db_session() as db:
+        rows = (await db.execute(select(NotificationRule))).scalars().all()
+        channels = {c.id: c for c in (await db.execute(
+            select(NotificationChannel))).scalars().all()}
+        rules = [rule_view_from_row(r, watch=is_watch_rule(r, channels)) for r in rows]
+        settings = (await db.execute(select(AppSettings).where(
+            AppSettings.id == "singleton"))).scalar_one_or_none()
+    q_tz = settings.quiet_hours_timezone if settings else None
+    return _Routing(
+        rules=rules, channels=channels,
+        quiet_start=settings.quiet_hours_start if settings else None,
+        quiet_end=settings.quiet_hours_end if settings else None,
+        now_local=localize_now(datetime.now(timezone.utc), q_tz))
+
+
+async def routes_event_class(event_class: str, *, repo: str | None = None,
+                             account: str | None = None, automation: str | None = None,
+                             session_id: str | None = None) -> bool:
+    """Whether the user's routing rules *handle* ``event_class`` in this scope: no
+    rules configured (the legacy fanout), or some rule matches it — push, channel or
+    an explicit ignore (P2-R4). False when rules exist but none names the class: a
+    class the rules never mention is unrouted, not ignored. Quiet hours do not count
+    (a held alert is still routed). False on a routing error, so a caller falls back
+    to an alert it controls rather than going silent."""
+    from server.sessions.notify_rules import Event, plan
+    try:
+        routing = await _load_routing()
+    except Exception:
+        log.warning("notify_event.routing_failed", exc_info=True)
+        return False
+    ev = Event(event_class=event_class, title="", body="", repo=repo, account=account,
+               automation=automation, session_id=session_id)
+    decision = plan(ev, routing.rules, routing.quiet_start, routing.quiet_end,
+                    routing.now_local)
+    return decision.action != "ignore" or decision.rule_id is not None
 
 
 async def _deliver_routed(decision, channels: dict, title: str, body: str,
-                          url: str | None, fanout_when_unconfigured: bool) -> bool:
+                          url: str | None, fanout_when_unconfigured: bool,
+                          fields: dict | None = None) -> bool:
     """Deliver the routing half of notify_event. Returns whether a web push was
     attempted, so the watch half does not push the same event a second time."""
     if not decision.deliver:
         return False
     if decision.action == "default":
         if fanout_when_unconfigured:
-            await notify(title, body, url=url)  # no rules configured → legacy fanout
+            await notify(title, body, url=url, fields=fields)  # no rules → legacy fanout
             return True
         return False
     if decision.action == "push":
-        await _push_payload(title, body, url)
+        await _push_payload(title, body, url, fields)
         return True
     if decision.action == "channel" and decision.channel_id:
         chan = channels.get(decision.channel_id)
@@ -240,12 +384,10 @@ async def _deliver_routed(decision, channels: dict, title: str, body: str,
     return False
 
 
-async def _push_payload(title: str, body: str, url: str | None) -> None:
-    payload = {"title": title, "body": body}
-    if url:
-        payload["url"] = url
+async def _push_payload(title: str, body: str, url: str | None,
+                        fields: dict | None = None) -> None:
     try:
-        await _webpush_sink(payload)
+        await _webpush_sink(_webpush_payload(title, body, url, fields))
     except Exception:
         log.warning("notify_event.webpush_failed", exc_info=True)
 
@@ -270,7 +412,7 @@ async def _assistant_identity(owner_session_id: str,
 async def _deliver_assistant_notice(
     decision, event_class: str, title: str, body: str, url: str | None,
     orch: "SessionOrchestrator | None", owner_session_id: str | None,
-    *, push: bool = True,
+    *, push: bool = True, fields: dict | None = None,
 ) -> None:
     """Deliver one fired watch (Task 8.4, spec v2 §4.7 Pack N): web push unless
     the event already pushed (``push=False``; the spec's "Web push is sent
@@ -279,7 +421,7 @@ async def _deliver_assistant_notice(
     Never raises — every step is independently best-effort, matching the rest of
     this module."""
     if push:
-        await _push_payload(title, body, url)
+        await _push_payload(title, body, url, fields)
 
     if owner_session_id is not None:
         try:
@@ -314,31 +456,38 @@ async def _deliver_assistant_notice(
 
 
 def generate_vapid_keys() -> tuple[str, str]:
-    """Generate a VAPID keypair. Returns (private_key_pem, application_server_key_b64url).
+    """Generate a VAPID keypair. Returns (private_key_b64url, application_server_key_b64url).
 
-    The PEM private key is what pywebpush signs with; the application server key is the
-    unpadded-base64url uncompressed P-256 point the browser passes as applicationServerKey.
-    Run once: `python -m server.sessions.push --keygen`, paste the output into the env file.
+    The private key is the raw 32-byte P-256 scalar, unpadded base64url — the form
+    pywebpush signs with (``py_vapid.Vapid01.from_string`` takes raw or DER; a PEM key
+    is rejected, failing every send). The application server key is the
+    unpadded-base64url uncompressed P-256 point the browser passes as
+    applicationServerKey. Run once: `python -m server.sessions.push --keygen`, paste
+    the output into the env file.
     """
     priv = ec.generate_private_key(ec.SECP256R1())
-    pem = priv.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    ).decode()
+    scalar = priv.private_numbers().private_value.to_bytes(32, "big")
     point = priv.public_key().public_bytes(
         serialization.Encoding.X962,
         serialization.PublicFormat.UncompressedPoint,
     )
-    app_server_key = base64.urlsafe_b64encode(point).rstrip(b"=").decode()
-    return pem, app_server_key
+    return _b64url(scalar), _b64url(point)
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def keygen_env_lines() -> list[str]:
+    """What `--keygen` prints: a comment, then the two env lines, values bare."""
+    from server import hostpaths
+    priv, pub = generate_vapid_keys()
+    return [f"# Paste into {hostpaths.ENV_FILE}, then restart the services:",
+            f"VIBERPIT_VAPID_PRIVATE_KEY={priv}",
+            f"VIBERPIT_VAPID_PUBLIC_KEY={pub}"]
 
 
 if __name__ == "__main__":  # pragma: no cover
     import sys
-    from server import hostpaths
     if "--keygen" in sys.argv:
-        priv, pub = generate_vapid_keys()
-        print(f"# Paste into {hostpaths.ENV_FILE}, then restart the services:")
-        print(f"VIBERPIT_VAPID_PRIVATE_KEY={priv!r}")
-        print(f"VIBERPIT_VAPID_PUBLIC_KEY={pub}")
+        print("\n".join(keygen_env_lines()))

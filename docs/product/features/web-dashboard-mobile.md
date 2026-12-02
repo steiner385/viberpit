@@ -532,3 +532,12 @@ edge; off, the endpoint answers "no suggestion" and the UI stays silent.
   #330/#339 (Android keyboard/soft-keyboard), #524 (safe-area insets), #498 (mobile "more"
   toggle in DispatchBar), #566 (session-card badge/action layout), #1471 (`AppShell` unification,
   the four modes above, `components/` retired).
+
+## Web notifications are actionable and clearable
+
+A permission card pushes as `permission_needed` with Approve and Deny actions on the service
+worker notification (`web/public/sw.js`); the action answers the card without opening the app. When
+the card is answered anywhere (another tab, the phone), the server sends a `clear` push for the
+notification's tag and the notification is dismissed; tapping Approve/Deny on one already answered
+shows "Already answered". The payload is the same structured one the Android app consumes
+(`kind`, `sessionId`, `tag`, per-kind fields; body at most 140 characters).

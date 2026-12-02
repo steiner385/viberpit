@@ -91,7 +91,7 @@ def _build_orch(pr: PullRequestInfo, *, has_driver: bool = False):
         sent.append(text)
         return "sent"
 
-    async def fake_notify(title, body, *, url=None):
+    async def fake_notify(title, body, *, url=None, fields=None):
         pushed.append(title)
 
     orch.send_prompt = fake_send  # type: ignore[method-assign, assignment]

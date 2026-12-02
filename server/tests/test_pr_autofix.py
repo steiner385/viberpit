@@ -118,7 +118,7 @@ def orch_with_failing_pr(monkeypatch):
     orch.send_prompt = fake_send  # type: ignore[method-assign]
 
     # Patch push_mod.notify to avoid network
-    async def fake_notify(title, body, *, url=None):
+    async def fake_notify(title, body, *, url=None, fields=None):
         pass
 
     monkeypatch.setattr(orch_mod.push_mod, "notify", fake_notify)
@@ -150,7 +150,7 @@ def orch_with_pr(monkeypatch):
         return orch, sent
 
     # Patch push_mod.notify to avoid network
-    async def fake_notify(title, body, *, url=None):
+    async def fake_notify(title, body, *, url=None, fields=None):
         pass
 
     monkeypatch.setattr(orch_mod.push_mod, "notify", fake_notify)
@@ -173,7 +173,7 @@ def orch_with_failing_pr_no_driver(monkeypatch):
 
     orch.send_prompt = fake_send  # type: ignore[method-assign]
 
-    async def fake_notify(title, body, *, url=None):
+    async def fake_notify(title, body, *, url=None, fields=None):
         pushed.append(title)
 
     monkeypatch.setattr(orch_mod.push_mod, "notify", fake_notify)

@@ -275,7 +275,7 @@ def test_device_and_assistant_allowlists_are_separate():
     assert not device_route_allowed("GET", f"/api/sessions/{_SID}/prompt")
     assert not device_route_allowed("POST", "/api/sessions/batch/prompt")
     assert device_route_allowed("POST", f"/api/sessions/{_SID}/prompt?x=1")
-    assert len(DEVICE_ROUTE_ALLOW) == 4
+    assert len(DEVICE_ROUTE_ALLOW) == 7
     for table in (DISPLAY_ROUTE_ALLOW, OPERATOR_ROUTE_ALLOW):
         assert table is not DEVICE_ROUTE_ALLOW
 

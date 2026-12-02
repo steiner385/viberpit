@@ -541,6 +541,9 @@ class PushSubscription(Base):
     # Nullable so init_db backfills existing rows without a migration.
     identity: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The `device`-scope token (AssistantToken.id) that made this subscription, or NULL
+    # for a browser. Revoking that token deletes its rows (Android plan 2, Task 2).
+    device_token_id: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class Attachment(Base):

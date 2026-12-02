@@ -7,10 +7,13 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.viberpit.android.auth.DeviceTokenStore
+import com.viberpit.android.push.PushRegistrar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONException
@@ -23,6 +26,8 @@ data class SavedServer(val origin: String, val label: String)
 class ServerStore private constructor(
     internal val dataStore: DataStore<Preferences>,
     private val tokens: DeviceTokenStore,
+    /** Unregisters the server's push; runs while its token still exists, so the DELETE can authenticate. */
+    private val unregisterPush: suspend (String) -> Unit,
 ) {
     val servers: Flow<List<SavedServer>> = dataStore.data.map { decode(it[SERVERS]) }
 
@@ -43,14 +48,27 @@ class ServerStore private constructor(
         }
     }
 
-    /** Forgets the server and its device token (revoke it server-side from Settings › Devices). */
+    /**
+     * Forgets the server, its push registration and its device token (revoke the token
+     * server-side from Settings › Devices). Push is unregistered before the token is cleared: its
+     * DELETE needs the token. Best effort — an unreachable server never keeps a removed one.
+     */
     suspend fun remove(origin: String) {
         dataStore.edit { prefs ->
             prefs[SERVERS] = encode(decode(prefs[SERVERS]).filterNot { it.origin == origin })
             if (prefs[ACTIVE] == origin) prefs.remove(ACTIVE)
         }
+        try {
+            unregisterPush(origin)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Swallowed: the token below is cleared regardless.
+        }
         tokens.clear(origin)
     }
+
+    suspend fun isSaved(origin: String): Boolean = servers.first().any { it.origin == origin }
 
     /** Ignored when [origin] is not a saved server. */
     suspend fun setActive(origin: String) {
@@ -74,16 +92,22 @@ class ServerStore private constructor(
             instance ?: create(
                 File(context.applicationContext.filesDir, "datastore/servers.preferences_pb"),
                 DeviceTokenStore.get(context),
+                PushRegistrar.forContext(context)::unregister,
             ).also { instance = it }
         }
 
         /** One store per file; callers own uniqueness (tests use a fresh file each). */
-        internal fun create(file: File, tokens: DeviceTokenStore): ServerStore = ServerStore(
+        internal fun create(
+            file: File,
+            tokens: DeviceTokenStore,
+            unregisterPush: suspend (String) -> Unit = {},
+        ): ServerStore = ServerStore(
             PreferenceDataStoreFactory.create(
                 scope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
                 produceFile = { file },
             ),
             tokens,
+            unregisterPush,
         )
 
         private fun encode(list: List<SavedServer>): String = JSONArray(

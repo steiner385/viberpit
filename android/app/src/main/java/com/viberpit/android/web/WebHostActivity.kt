@@ -2,14 +2,17 @@ package com.viberpit.android.web
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.ByteArrayInputStream
 import android.view.Menu
@@ -26,6 +29,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
@@ -36,7 +44,14 @@ import com.viberpit.android.auth.DeviceAuth
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.bridge.BridgeContract
 import com.viberpit.android.bridge.NativeBridge
+import com.viberpit.android.push.PushRecordStore
+import com.viberpit.android.push.PushRegistrar
+import com.viberpit.android.push.PushState
+import com.viberpit.android.push.UnifiedPushConnector
 import com.viberpit.android.server.ServerStore
+import com.viberpit.android.ui.PushStatusBanner
+import com.viberpit.android.ui.openNtfyListing
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -51,6 +66,18 @@ class WebHostActivity : ComponentActivity() {
     private lateinit var errorView: TextView
     private val fileChooser = FileChooser(this)
     private val revalidation = RevalidationThrottle()
+    private val pushRecords by lazy { PushRecordStore.get(applicationContext) }
+    private val pushRegistrar by lazy {
+        // This activity as the connector's context: the distributor choice may show the OS picker.
+        PushRegistrar(DeviceTokenStore.get(applicationContext), pushRecords, UnifiedPushConnector(this))
+    }
+    private var pushState by mutableStateOf<PushState?>(null)
+    private var dismissedPushState by mutableStateOf<PushState?>(null)
+    private var pushJob: Job? = null // one registration at a time: the distributor picker must not stack
+    private var pushReloaded = false // a push 401 reloads the page at most once per window
+
+    // Android 13+: asked once per install, the first time a registration goes Active.
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val request = pendingMic ?: return@registerForActivityResult
@@ -67,9 +94,34 @@ class WebHostActivity : ComponentActivity() {
             setPadding(48, 48, 48, 48)
             visibility = View.GONE
         }
-        setContentView(FrameLayout(this).apply {
-            addView(webView)
-            addView(errorView)
+        val banner = ComposeView(this).apply {
+            setContent {
+                MaterialTheme {
+                    val state = pushState
+                    if (state != dismissedPushState) {
+                        PushStatusBanner(
+                            state = state,
+                            onGetNtfy = { openNtfyListing(this@WebHostActivity) },
+                            onTryAgain = {
+                                dismissedPushState = null
+                                origin?.let { registerPush(it) }
+                            },
+                            onDismiss = { dismissedPushState = state },
+                        )
+                    }
+                }
+            }
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(banner, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(
+                FrameLayout(this@WebHostActivity).apply {
+                    addView(webView)
+                    addView(errorView)
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+            )
         })
         configure(webView)
         onBackPressedDispatcher.addCallback(
@@ -83,6 +135,9 @@ class WebHostActivity : ComponentActivity() {
         )
         lifecycleScope.launch {
             val store = ServerStore.get(applicationContext)
+            // A notification from another saved server opens that server (setActive ignores unknown origins).
+            val link = notificationLink(intent)
+            link?.let { store.setActive(it.first) }
             val active = store.active.first()
             // Re-validate: a stored http origin must still pass the cleartext rules.
             val startup = HostStartup.decide(active?.origin, BuildConfig.DEBUG)
@@ -102,9 +157,14 @@ class WebHostActivity : ComponentActivity() {
             // Before the first load: a token revoked server-side is dropped here, so this load's
             // web handshake sees hasDeviceToken() == "false" and mints a fresh one.
             DeviceAuth(tokens).revalidate(blessed)
-            attachBridge(NativeBridge(blessed, tokens), blessed)
+            observePush(blessed)
+            attachBridge(
+                NativeBridge(blessed, tokens, pushRecords, onTokenStored = { registerPush(blessed) }),
+                blessed,
+            )
+            registerPush(blessed)
             if (savedInstanceState == null) {
-                webView.loadUrl(blessed)
+                webView.loadUrl(link?.let { NavigationPolicy.deepLink(blessed, it.first, it.second) } ?: blessed)
             } else {
                 val history = webView.restoreState(savedInstanceState)
                 val urls = history?.let { h -> (0 until h.size).mapNotNull { h.getItemAtIndex(it).url } }
@@ -121,10 +181,35 @@ class WebHostActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         val server = origin ?: return // onCreate has not opened a server yet; it revalidates itself
+        // "Install ntfy, then come back": only that state retries on resume. A declined picker
+        // (an Error) waits for the next launch, so cancelling it never re-opens it on every resume.
+        if (!halted && pushState == PushState.NoDistributor) registerPush(server)
         if (halted || !revalidation.shouldRun(SystemClock.elapsedRealtime())) return
         lifecycleScope.launch {
             val cleared = DeviceAuth(DeviceTokenStore.get(applicationContext)).revalidate(server)
-            if (cleared && !halted && origin == server) webView.reload()
+            if (!cleared) return@launch
+            // The token is gone: reset this server's push record, or capabilities() keeps claiming
+            // "notifications" and the web hides its own toggle. No picker, no server call.
+            pushRegistrar.register(server)
+            if (!halted && origin == server) webView.reload()
+        }
+    }
+
+    /** A notification tap while this host is on top: open its page, or restart on its server. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val (linkOrigin, path) = notificationLink(intent) ?: return
+        val server = origin ?: return // onCreate is still opening a server; it read the link itself
+        if (NavigationPolicy.isSameOrigin(server, linkOrigin)) {
+            if (!halted) NavigationPolicy.deepLink(server, linkOrigin, path)?.let { webView.loadUrl(it) }
+            return
+        }
+        lifecycleScope.launch {
+            ServerStore.get(applicationContext).setActive(linkOrigin)
+            val fresh = Intent(intent).setFlags(0)
+            finish()
+            startActivity(fresh)
         }
     }
 
@@ -309,6 +394,41 @@ class WebHostActivity : ComponentActivity() {
         }
     }
 
+    /** Mirrors [server]'s stored push state into the banner; asks for POST_NOTIFICATIONS on the first Active. */
+    private fun observePush(server: String) {
+        lifecycleScope.launch {
+            pushRecords.state(server).collect { state ->
+                pushState = state
+                if (state == PushState.Active && needsNotificationPermission() && pushRecords.claimNotificationPrompt()) {
+                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
+    }
+
+    private fun needsNotificationPermission(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Registers [server]'s push (before the handshake mints a token there is nothing to
+     * authenticate with; [NativeBridge] calls back when it does). A push 401 cleared the token:
+     * reload so this page's handshake mints a fresh one.
+     */
+    private fun registerPush(server: String) {
+        if (pushJob?.isActive == true) return
+        pushJob = lifecycleScope.launch {
+            // Also runs with no token: register() then resets a stale Active record (a 401 from
+            // revalidate cleared the token) and otherwise writes nothing.
+            val hadToken = DeviceTokenStore.get(applicationContext).get(server) != null
+            val state = pushRegistrar.register(server)
+            if (hadToken && state == PushState.NeedsSignIn && !pushReloaded && !halted && origin == server) {
+                pushReloaded = true
+                webView.reload()
+            }
+        }
+    }
+
     private fun grantMic(request: PermissionRequest) =
         request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
 
@@ -326,7 +446,34 @@ class WebHostActivity : ComponentActivity() {
         }
     }
 
-    private companion object {
-        const val MENU_SWITCH = 1
+    companion object {
+        private const val MENU_SWITCH = 1
+
+        /** The non-exported `<activity-alias>` notification taps target (see the manifest). */
+        const val NOTIFICATION_LINK = "com.viberpit.android.web.NotificationLink"
+        const val EXTRA_ORIGIN = "com.viberpit.android.extra.ORIGIN"
+        const val EXTRA_PATH = "com.viberpit.android.extra.PATH"
+
+        /**
+         * Opens [origin]'s SPA at [path] (validated with [NavigationPolicy.deepLink] before loading).
+         * The activity is `singleTop`, so a tap while it is on top arrives in onNewIntent.
+         */
+        fun notificationIntent(context: Context, origin: String, path: String?): Intent =
+            Intent().setClassName(context, NOTIFICATION_LINK)
+                .putExtra(EXTRA_ORIGIN, origin)
+                .putExtra(EXTRA_PATH, path)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
+        /**
+         * (origin, path) from a notification tap. Only honored on the non-exported
+         * [NOTIFICATION_LINK] alias, so another app cannot steer the WebView through the exported
+         * launcher entry; and not on a relaunch from Recents, which replays the old tap's extras.
+         */
+        fun notificationLink(intent: Intent?): Pair<String, String?>? {
+            if (intent?.component?.className != NOTIFICATION_LINK) return null
+            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+            val linkOrigin = intent.getStringExtra(EXTRA_ORIGIN) ?: return null
+            return linkOrigin to intent.getStringExtra(EXTRA_PATH)
+        }
     }
 }
