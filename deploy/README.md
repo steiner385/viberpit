@@ -73,12 +73,20 @@ console — `github.host_gh_unauthenticated` in the journal. See
 [gh credential without a keyring](../docs/runbooks/gh-credential-without-a-keyring.md) (#2052).
 
 `VIBERPIT_PUBLIC_ORIGIN` (edge only, optional) is the edge's public https origin, e.g.
-`https://dobby.tail0dd570.ts.net` — the redirect base for one-tap MCP OAuth sign-in. It must be
+`https://dobby.tail0dd570.ts.net:8443` — the redirect base for one-tap MCP OAuth sign-in. It must be
 `https://host[:port]` with no path, query or fragment (a bare trailing `/` is dropped); an invalid
 value disables one-tap and logs an error (the daemon reads the same env file, so it never fails
 startup). Unset, one-tap
 is off and every MCP server signs in by paste-back; `GET /api/config` reports
 `oneTapEnabled`. The origin is never taken from request headers. `VIBERPIT_` spelling only.
+**The port must be the one the edge is actually served on** (dobby: `:8443`, `tailscale serve`;
+see "HTTPS" below). A no-port origin on a host where ViberPit does not own `:443` registers an OAuth
+callback URL that lands on whatever else listens there — on dobby an unrelated nginx vhost answered
+it 502 for a month (#3336) — and trusts that port's owner with writes (#3325). The edge logs
+`origin.public_origin_port_mismatch` (WARNING, once) the first time a browser write arrives on
+another port of the public hostname; after fixing the value, restart `viberpit.service` only (the
+daemon is untouched) — the cached one-tap client is keyed by redirect URI, so the next Sign in
+re-registers with the provider.
 
 **Origin allowlist (edge).** Identity is the Tailscale header, so the edge refuses any WebSocket
 upgrade (close 1008) and any POST/PUT/PATCH/DELETE (403 `ORIGIN_FORBIDDEN`) whose `Origin` is not
@@ -180,11 +188,27 @@ could otherwise turn the flag on for itself. The same holds for every setting: a
 edge or daemon (`INVOCATION_ID` set) never reads `.env` at all (#3073), so put service config in
 `/etc/viberpit/viberpit.env`, not in a checkout's `.env`.
 
-## HTTPS via nginx + tailscale cert (required once per host)
+## HTTPS on the tailnet (required once per host)
 
-The edge server binds to `127.0.0.1:8787` (loopback). To expose it over HTTPS on the
-Tailscale network — required for browser secure-context APIs such as microphone access —
-run this once on the host (nginx must already be installed):
+The edge server binds to `127.0.0.1:8787` (loopback). Exposing it over HTTPS on the
+Tailscale network is required for browser secure-context APIs such as microphone access.
+There are two ways; whichever you pick, `VIBERPIT_PUBLIC_ORIGIN` must name **that** host:port.
+
+### `tailscale serve` on `:8443` (what dobby runs)
+
+```bash
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:8787
+tailscale serve status        # https://dobby.tail0dd570.ts.net:8443 → http://127.0.0.1:8787
+```
+
+Tailscale terminates TLS with its own cert and stamps `Tailscale-User-Login`, so no nginx, no
+cert file and no renew timer are needed. Set `VIBERPIT_PUBLIC_ORIGIN=https://dobby.tail0dd570.ts.net:8443`
+and access ViberPit there. Nothing of ViberPit's listens on `:443` in this layout, so a no-port
+origin is wrong (above).
+
+### nginx + tailscale cert on `:443`
+
+Run this once on the host (nginx must already be installed):
 
 ```bash
 sudo tailscale cert \
@@ -199,7 +223,8 @@ sudo cp deploy/viberpit-cert-renew.{service,timer} /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now viberpit-cert-renew.timer
 ```
 
-Access ViberPit at `https://dobby.tail0dd570.ts.net/`. Tailscale provisions the TLS
+Access ViberPit at `https://dobby.tail0dd570.ts.net/` and set
+`VIBERPIT_PUBLIC_ORIGIN=https://dobby.tail0dd570.ts.net`. Tailscale provisions the TLS
 certificate; `viberpit-cert-renew.timer` renews it weekly and reloads nginx automatically.
 
 To verify the nginx vhost is active:

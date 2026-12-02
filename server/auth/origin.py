@@ -136,17 +136,32 @@ def _header(headers: list[tuple[bytes, bytes]], name: bytes) -> str | None:
 _warned_mismatch: set[str] = set()
 
 
-def _warn_public_origin_port_mismatch(origin: str, request_hosts: set[str]) -> None:
-    """Warn once when ``VIBERPIT_PUBLIC_ORIGIN`` is trusted outright but no request host
-    carries its port: the edge is probably served on another port, so whatever owns the
-    configured port is trusted with writes (#3325). Never changes the verdict."""
+def _warn_public_origin_port_mismatch(origin: str, request_hosts: set[str],
+                                      allowed: frozenset[str]) -> None:
+    """Warn once when ``VIBERPIT_PUBLIC_ORIGIN`` names a port the edge is evidently not
+    served on, so whatever owns that port is trusted with writes and the one-tap OAuth
+    callback (``{public origin}/api/mcp/oauth/callback``) lands there (#3325, #3336).
+    Two shapes of an ALLOWED request reveal it; neither changes the verdict:
+
+    * the Origin IS the public origin (trusted outright) but no request host carries its
+      port — the request came in on another port of the same name;
+    * the Origin was admitted as same-origin on the public hostname at a port the public
+      origin does not name and the allowlist does not list — a browser on
+      ``tailscale serve`` :8443 while the origin says :443 never sends the configured
+      origin at all, so only this shape ever fires on such a host.
+    """
     public = normalize_origin(get_settings().public_origin)
-    if public is None or normalize_origin(origin) != public or public in _warned_mismatch:
+    norm = normalize_origin(origin)
+    if public is None or norm is None or public in _warned_mismatch:
         return
     netloc = _netloc(public)
     default = "443" if public.startswith("https://") else "80"
     seen = {h for h in request_hosts if h.rsplit(":", 1)[0] not in _LOOPBACK_HOSTNAMES}
-    if seen and not any(h == netloc or h == f"{netloc}:{default}" for h in seen):
+    if norm == public:
+        mismatch = bool(seen) and not any(h == netloc or h == f"{netloc}:{default}" for h in seen)
+    else:
+        mismatch = (norm not in allowed and _hostname(_netloc(norm)) == _hostname(netloc))
+    if mismatch:
         _warned_mismatch.add(public)
         log.warning("origin.public_origin_port_mismatch configured=%s request_hosts=%s: "
                     "set VIBERPIT_PUBLIC_ORIGIN to the host:port the edge is served on",
@@ -165,8 +180,9 @@ def scope_refusal(scope) -> str | None:
             return f"no Origin but Sec-Fetch-Site={site}"
         return None
     hosts = _host_values(headers)
-    if origin_allowed(origin, hosts):
-        _warn_public_origin_port_mismatch(origin, hosts)
+    allowed = configured_origins()
+    if origin_allowed(origin, hosts, allowed):
+        _warn_public_origin_port_mismatch(origin, hosts, allowed)
         return None
     return f"Origin {origin!r} is not allowed"
 

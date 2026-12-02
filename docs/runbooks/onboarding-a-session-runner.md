@@ -533,9 +533,9 @@ curl --connect-timeout 5 --max-time 20 --fail-with-body --silent --show-error \
 ```
 
 Use the configured HTTPS edge origin (the default above is documented in
-[`deploy/README.md`](../../deploy/README.md#https-via-nginx--tailscale-cert-required-once-per-host));
-port 8787 is loopback-only. A TLS error needs the edge certificate-renewal procedure in that
-runbook, not `curl -k`. Alternatively, use the session permission control through an already
+[`deploy/README.md`](../../deploy/README.md#https-on-the-tailnet-required-once-per-host));
+port 8787 is loopback-only. A TLS error on the nginx layout needs the edge certificate-renewal
+procedure in that runbook, not `curl -k`. Alternatively, use the session permission control through an already
 working, authenticated ViberPit UI.
 
 A successful HTTP response is not the acceptance test: confirm an actual local approval/retry.
