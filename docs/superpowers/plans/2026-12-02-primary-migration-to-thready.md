@@ -26,7 +26,8 @@ PostgreSQL 16 logical replication, rsync, Tailscale Services, the daemon drain/s
   `tail0dd570.ts.net`.
 - Only the `ccswitch` database moves. dobby's Postgres cluster and its ~90 other databases stay.
 - Never two live credential authorities: thready's `viberpit-codex-auth` stays disabled **and
-  masked** until B3 step 6; dobby's primary daemon is stopped before thready's starts.
+  held** (hold drop-in `ConditionPathExists=/etc/viberpit/codex-auth.ACTIVE`; `systemctl mask`
+  fails on a unit file in `/etc`) until B3 step 6; dobby's primary daemon is stopped before thready's starts.
 - Never force-stop a turn. Drain not ready in 30 min → abort before stopping anything and reschedule.
 - Secrets are copied host-to-host with `sudo install -m600`, never printed, logged or committed.
 - New env keys use the `VIBERPIT_` prefix; no new `ccswitch`/`CCSWITCH_` spellings (brand ratchet).
@@ -190,8 +191,8 @@ Nothing here serves traffic or mints credentials.
   Same `VIBERPIT_MASTER_KEY` and session secret.
 - [ ] 5. **Codex authority**: per `codex-credential-authority.md` — `ccswitch-auth` user, pinned
   binary, real version/schema probe passes; unit installed then
-  `systemctl disable --now` + `systemctl mask viberpit-codex-auth.service`. Expected:
-  `systemctl is-enabled` → `masked`.
+  held per the runbook § "Holding the Codex authority" (hold drop-in, no marker, `disable --now`).
+  Expected: `systemctl show -p ConditionResult` → `no`, `is-active` → `inactive`.
 - [ ] 6. **CA**: copy `ca3.pem`/`ca3.key` to thready `/etc/viberpit/tls` (root, `0600` key); mint
   thready's server cert for `thready.tail0dd570.ts.net` and edge client cert (CN=edge) with
   onboarding Option A; verify against ca3 with the runbook's strict check. Copy
@@ -244,7 +245,7 @@ Nothing here serves traffic or mints credentials.
     `VIBERPIT_MOUNT_PATH_SOURCES=/mnt/hdd-storage=tony@100.102.11.121`,
     `VIBERPIT_MOUNT_OPTIONAL_PATHS=/mnt/hdd-storage`; `VIBERPIT_DB_URL` → thready.
   - Codex runner/edge env on every host → thready authority endpoint.
-- [ ] 6. **Start**: thready `systemctl unmask --now viberpit-codex-auth`, then daemon, edge,
+- [ ] 6. **Start**: thready: release `viberpit-codex-auth` (marker + `enable --now`), then daemon, edge,
   controller; dobby mounts + daemon; rocky mounts + daemon; thready archive mount. Fleet registry:
   `PUT /api/fleet/hosts/<host>` for endpoint/`ssh_host`/`repoPath` changes. `restore_deploy` on
   each daemon; inspect every failed/replayed result; `resume_recovery_status`.

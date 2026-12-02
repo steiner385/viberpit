@@ -31,14 +31,38 @@ Hostnames, paths and IPs in commands below are for this migration; substitute yo
 
 Several identities keep their pre-rename names (deliberately not renamed, see
 `.brand-ratchet.toml` entry `not-renamed`). This runbook names them through shell variables, each
-derived from the live system rather than retyped (evaluate them on the old primary, where every
-unit and env file already exists, and reuse the values on the new one):
+derived from the live system rather than retyped.
+
+**Capture them once, in stage 2 before step 5, on the old primary**, while its Codex authority
+unit is live and not held. A masked or uninstalled unit reports empty `User=`/`StateDirectory=`,
+and an empty `AUTH_STATE` would turn the later `rsync --delete` into a mirror of all of `/var/lib`. Never
+re-derive them later. As root:
 
 ```bash
-PGDB=$(sudo sed -n 's|^VIBERPIT_DB_URL=.*/||p' /etc/viberpit/viberpit.env)   # Postgres db; the role has the same name
-AUTH_USER=$(systemctl show -p User --value viberpit-codex-auth.service)        # Codex authority Unix user
+install -d -m 0700 /root/primary-migration
+PGDB=$(sed -n 's|^VIBERPIT_DB_URL=.*/||p' /etc/viberpit/viberpit.env)   # Postgres db; the role has the same name
+AUTH_USER=$(systemctl show -p User --value viberpit-codex-auth.service)  # Codex authority Unix user
 AUTH_STATE=/var/lib/$(systemctl show -p StateDirectory --value viberpit-codex-auth.service)  # its 0700 state dir
+printf 'PGDB=%q\nAUTH_USER=%q\nAUTH_STATE=%q\n' "$PGDB" "$AUTH_USER" "$AUTH_STATE" \
+  > /root/primary-migration/legacy-names.env
+chmod 0600 /root/primary-migration/legacy-names.env
 ```
+
+Copy that file root-to-root to the same path on the new primary. **Every later block that uses one
+of these names starts with this load-and-guard** (as root, on whichever host runs the block); run it
+first on the old primary right after capture. Proceed only when it prints `names OK`:
+
+```bash
+source /root/primary-migration/legacy-names.env
+: "${PGDB:?}" "${AUTH_USER:?}" "${AUTH_STATE:?}"
+case "$AUTH_STATE" in */|/var/lib/*/*) echo "REFUSE AUTH_STATE=$AUTH_STATE" ;;
+  /var/lib/?*) case "$PGDB" in ''|*[!A-Za-z0-9_]*) echo "REFUSE PGDB=$PGDB" ;;
+                 *) id -u "$AUTH_USER" >/dev/null && echo "names OK" ;; esac ;;
+  *) echo "REFUSE AUTH_STATE=$AUTH_STATE" ;; esac
+```
+
+(`id -u` fails on the new primary until stage 2 step 5 creates the user; only blocks after that
+step need the guard there.)
 
 - `$CODEX_CA_DIR`: the live Codex authority CA directory named in
   [codex-credential-authority.md](codex-credential-authority.md) § 2 ("Where the live fleet's
@@ -47,6 +71,30 @@ AUTH_STATE=/var/lib/$(systemctl show -p StateDirectory --value viberpit-codex-au
   CA table of [onboarding](onboarding-a-session-runner.md) Step 3.
 - `$ARCHIVE_DIR`: the session archive directory on `/mnt/hdd-storage` (`VIBERPIT_ARCHIVE_HOME` /
   Settings → archive home).
+
+## Holding the Codex authority
+
+`systemctl mask` cannot be used: it fails when the unit file is a regular file in
+`/etc/systemd/system` (as installed here), and `mask --force` would delete that file. Instead every
+authority host gets a reversible **hold** drop-in, so the unit will not start, even at boot, unless
+a marker file exists:
+
+```bash
+# Install once per host (stage 2 step 5), then daemon-reload:
+install -d /etc/systemd/system/viberpit-codex-auth.service.d
+printf '[Unit]\nConditionPathExists=/etc/viberpit/codex-auth.ACTIVE\n' \
+  > /etc/systemd/system/viberpit-codex-auth.service.d/hold.conf
+systemctl daemon-reload
+```
+
+- **Hold:** `rm -f /etc/viberpit/codex-auth.ACTIVE && systemctl disable --now viberpit-codex-auth.service`.
+  Check: `systemctl start viberpit-codex-auth.service` is a no-op,
+  `systemctl show -p ConditionResult --value viberpit-codex-auth.service` → `no`,
+  `systemctl is-active viberpit-codex-auth.service` → `inactive`.
+- **Release:** `touch /etc/viberpit/codex-auth.ACTIVE && systemctl enable --now viberpit-codex-auth.service`.
+  Check: `ConditionResult` → `yes`, `is-active` → `active`.
+
+At most one host may have the marker at any moment.
 
 ## Ground rules
 
@@ -57,8 +105,8 @@ AUTH_STATE=/var/lib/$(systemctl show -p StateDirectory --value viberpit-codex-au
   `~/.local/state/viberpit-cutover/` on the host they concern.
 - Secrets move host-to-host as root, `0600`; never print, paste or commit them.
 - **Never two credential authorities.** At no moment may both hosts mint Claude envelopes or both
-  run `viberpit-codex-auth`. The new primary's Codex authority stays **masked** until stage 3
-  step 6.
+  run `viberpit-codex-auth`. The new primary's Codex authority stays **held** (see "Holding the Codex authority") until
+  stage 3 step 6.
 - Never force-stop a turn to meet the window: **drain cap 30 minutes → abort** and reschedule.
 - Nothing is deleted on the old primary until the soak ends and the owner approves.
 
@@ -131,15 +179,16 @@ Nothing in this stage serves traffic or mints credentials.
    Then `grep -n 'dobby\|100.102.11.121' /etc/viberpit/*.env` must print nothing. Keep the same `VIBERPIT_MASTER_KEY` and session secret, so tokens and
    cookies stay valid. Keep the dedicated-env drop-in pattern for the daemon (onboarding runbook
    § "Env collision").
-5. **Codex authority, masked.** Per [codex-credential-authority.md](codex-credential-authority.md):
+5. **Codex authority, held.** Per [codex-credential-authority.md](codex-credential-authority.md):
    the `$AUTH_USER` user, the pinned Codex binary, the real version/schema probe passing.
    Copy the live authority CA directory (`$CODEX_CA_DIR`, root `0700`) and
    `/etc/viberpit/codex-auth.env`; mint a **server cert for the new primary's name** from the
    existing `server-ca` (a fresh CA is trusted by no runner); copy the `codex-edge` client
    identity for the new edge; mint `codex-runner:<old primary>` if the allowlist or files lack it.
-   Install the unit, then `systemctl disable --now viberpit-codex-auth.service` and
-   `systemctl mask viberpit-codex-auth.service`. Expected: `systemctl is-enabled
-   viberpit-codex-auth.service` → `masked`.
+   On the old primary first: `touch /etc/viberpit/codex-auth.ACTIVE`, then install the hold
+   drop-in (§ "Holding the Codex authority"); its running authority is unaffected. On the new
+   primary: install the unit and the hold drop-in, then **hold** it. Expected on the new primary:
+   `ConditionResult` → `no`, `is-active` → `inactive`, no marker file.
 6. **Fleet CA.** Copy `ca3.pem`, `ca3.key`, `ca3.srl`, `ca.pem` and `ca-bundle.pem` to the new
    primary's `/etc/viberpit/tls` (root, key `0600`). Mint its server cert for
    `thready.tail0dd570.ts.net` (if its worker cert does not already cover it) and an edge client
@@ -188,8 +237,8 @@ remove the staging copies. Nothing live changed.
    reboot during the soak cannot restart them (a second Codex authority, or an edge writing into
    what becomes the reverse-replication standby):
    `systemctl disable --now viberpit.service viberpit-deploy-controller.service viberpit-health.timer`;
-   `systemctl disable --now viberpit-codex-auth.service && systemctl mask viberpit-codex-auth.service`
-   (expect `systemctl is-enabled viberpit-codex-auth.service` → `masked`). Then stop its
+   **hold** its Codex authority (§ "Holding the Codex authority"; expect `ConditionResult` → `no`,
+   `inactive`). Then stop its
    `viberpit-daemon` (it returns as a worker in step 6). Then every worker's daemon and the new
    primary's worker daemon. Then `viberpit-mounts` on every host that has it.
 4. **Data, with every writer stopped.**
@@ -206,7 +255,7 @@ remove the staging copies. Nothing live changed.
      about sequences). Then, on the new primary only, probe an integer-key table:
      `INSERT INTO ci_test_result (repo) VALUES ('migration-probe') RETURNING id;` succeeds with an
      id above the old maximum, then delete that row.
-   - Files: first compare owners on both hosts: `id -u tony`, `id -g tony`, `id -u $AUTH_USER`,
+   - Files: run the load-and-guard (§ "Legacy names used below") on both hosts. Compare owners on both hosts: `id -u tony`, `id -g tony`, `id -u $AUTH_USER`,
      `id -g $AUTH_USER`. `$AUTH_USER` was created fresh on the new primary, so its ids likely
      differ. Then final `rsync -aHAX --delete` old → new **live** paths for `~/.claude-accounts`,
      `~/.claude`, `~/avd-golden` and `$AUTH_STATE`: add `--numeric-ids` only for a
@@ -218,8 +267,8 @@ remove the staging copies. Nothing live changed.
      `~/.claude-accounts/shared/CLAUDE.md`, and the `~/.claude` git repo is intact.
 
    **GO / NO-GO (owner):** counts and sequences match, the probe passed, rsync exited 0, owners
-   correct. **NO-GO** → on the old primary `systemctl unmask viberpit-codex-auth.service`,
-   `systemctl enable --now` its edge, deploy controller, health timer, Codex authority and daemon;
+   correct. **NO-GO** → on the old primary **release** its Codex authority, then
+   `systemctl enable --now` its daemon, edge, deploy controller and health timer;
    restart mounts and daemons elsewhere; re-enable the timers paused in step 1; done. Until the new primary takes its first
    write, the old primary's data is still authoritative.
 
@@ -244,8 +293,8 @@ remove the staging copies. Nothing live changed.
    - **Every host:** `VIBERPIT_CODEX_AUTHORITY_ENDPOINT` (runner env and edge env) → the new
      primary's authority (`https://thready.tail0dd570.ts.net:8442`).
 6. **Start**, in order:
-   1. New primary: `systemctl unmask viberpit-codex-auth.service` then `systemctl enable --now`
-      it; then the daemon, the edge, the deploy controller.
+   1. New primary: confirm the old primary's authority is held (no marker, `inactive`), then
+      **release** the new primary's; then the daemon, the edge, the deploy controller.
    2. Old primary: mounts, then daemon. Workers: mounts, then daemon. New primary: the archive
       mount.
    3. Fleet registry: `PUT /api/fleet/hosts/<host>` for every changed endpoint, `sshHost` or
@@ -268,9 +317,8 @@ Rollback after step 6 (the new primary has taken writes, so its data is now auth
 
 1. Pause and drain exactly as steps 1–2 (30-minute cap applies), `snapshot_deploy` on each daemon.
 2. Stop as step 3, but on the new primary: `systemctl disable --now` its edge, deploy controller and
-   health timer; `systemctl disable --now` + `mask` its Codex authority; stop every daemon and
-   mount.
-3. Files: final `rsync -aHAX --delete` (same `--numeric-ids` / `chown` rule as step 4) from the new
+   health timer; **hold** its Codex authority; stop every daemon and mount.
+3. Files: run the load-and-guard on both hosts, then final `rsync -aHAX --delete` (same `--numeric-ids` / `chown` rule as step 4) from the new
    primary's **live** `~/.claude-accounts`, `~/.claude`, `~/avd-golden` and
    `$AUTH_STATE` into the old primary's `*.pre-thready-*` directories and its
    Codex state dir. The nightly copies are stale: the new primary may have rotated refresh tokens
@@ -283,8 +331,7 @@ Rollback after step 6 (the new primary has taken writes, so its data is now auth
    old unit starts.
 5. Undo the step 5 drop-ins on every host; unmount and move the old primary's `*.pre-thready-*`
    directories back into place.
-6. On the old primary: `systemctl unmask viberpit-codex-auth.service`, `systemctl enable --now` it,
-   then its daemon (role primary), edge, deploy controller and health timer. Then workers' mounts
+6. On the old primary: **release** its Codex authority (the new primary's is held), then its daemon (role primary), edge, deploy controller and health timer. Then workers' mounts
    and daemons. `restore_deploy` + `resume_recovery_status` as in step 6; point `svc:viberpit`
    back at the old primary's `:8787` (or restore its `:8443` serve).
 
