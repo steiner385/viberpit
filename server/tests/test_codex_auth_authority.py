@@ -872,27 +872,32 @@ async def test_login_and_refresh_never_mutate_one_authority_home_concurrently(tm
 
 
 @pytest.mark.asyncio
-async def test_a_second_login_while_one_is_running_is_login_busy(tmp_path):
+async def test_a_second_login_supersedes_the_pending_one_without_hanging(tmp_path):
+    """#3607: a retry used to queue on the per-account lock the first login held."""
     clock = FakeClock()
     release = asyncio.Event()
+    started: list[int] = []
 
     async def login_runner(account: str, home: Path) -> None:
+        started.append(len(started))
+        if len(started) == 1:
+            await asyncio.Event().wait()  # the stuck earlier attempt
         await release.wait()
         write_auth_json(home, make_access_token(exp=int(clock.now + 3600)))
 
     authority = make_authority(make_store(tmp_path), clock=clock, login_runner=login_runner)
     await install_sync(authority, record())
     await authority.login_start(ACCOUNT)
+    await asyncio.sleep(0)  # let the first runner take the account lock
 
-    with pytest.raises(AuthorityError) as excinfo:
-        await authority.login_start(ACCOUNT)
-    assert excinfo.value.code is AuthorityErrorCode.LOGIN_BUSY
+    snapshot = await asyncio.wait_for(authority.login_start(ACCOUNT), 2.0)
+    assert snapshot.state == LOGIN_PENDING
 
     release.set()
     assert (await finish_login(authority, ACCOUNT)).state == LOGIN_AUTHORIZED
+    assert len(started) == 2
     # Terminal, so a re-login is allowed again.
     await authority.login_start(ACCOUNT)
-    release.set()
     assert (await finish_login(authority, ACCOUNT)).state == LOGIN_AUTHORIZED
 
 

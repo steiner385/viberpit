@@ -115,7 +115,8 @@ class AuthorityErrorCode(StrEnum):
     #: No usable credential cache for the account — it has never logged in, or
     #: ``codex logout`` cleared it.
     LOGIN_REQUIRED = "login_required"
-    #: A login is already running for this account.
+    #: A login is already running for this account. No longer raised (a new login
+    #: supersedes it, #3607); kept so an older authority's frame still parses.
     LOGIN_BUSY = "login_busy"
     #: The refresh attempt itself failed (upstream refused, cache never updated).
     REFRESH_FAILED = "refresh_failed"
