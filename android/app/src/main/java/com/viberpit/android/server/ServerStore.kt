@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONException
@@ -66,6 +67,8 @@ class ServerStore private constructor(
         }
         tokens.clear(origin)
     }
+
+    suspend fun isSaved(origin: String): Boolean = servers.first().any { it.origin == origin }
 
     /** Ignored when [origin] is not a saved server. */
     suspend fun setActive(origin: String) {

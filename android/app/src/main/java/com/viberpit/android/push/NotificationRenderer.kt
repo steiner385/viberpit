@@ -21,7 +21,11 @@ import kotlinx.coroutines.launch
  *
  * [sdkInt] is injectable so the API 28–30 branch is testable on a newer Robolectric SDK.
  */
-class NotificationRenderer(context: Context, private val sdkInt: Int = Build.VERSION.SDK_INT) {
+class NotificationRenderer(
+    context: Context,
+    private val sdkInt: Int = Build.VERSION.SDK_INT,
+    private val targets: ReplyTargets = ReplyTargets(context),
+) {
     private val context = context.applicationContext
     private val manager = this.context.getSystemService(NotificationManager::class.java)
 
@@ -77,28 +81,38 @@ class NotificationRenderer(context: Context, private val sdkInt: Int = Build.VER
             val approveIntent = if (p.dangerous && sdkInt < Build.VERSION_CODES.S) {
                 openIntent(origin, p.url, tag)
             } else {
-                broadcast(ActionReceiver.ACTION_APPROVE, origin, sessionId, permId, tag, p.url, mutable = false)
+                broadcast(ActionReceiver.ACTION_APPROVE, origin, sessionId, permId, tag, p.url)
             }
             builder.addAction(
                 NotificationCompat.Action.Builder(R.drawable.ic_notification, "Approve", approveIntent)
                     .setAuthenticationRequired(p.dangerous && sdkInt >= Build.VERSION_CODES.S)
                     .build(),
             )
-            builder.addAction(
-                NotificationCompat.Action.Builder(
-                    R.drawable.ic_notification,
-                    "Deny",
-                    broadcast(ActionReceiver.ACTION_DENY, origin, sessionId, permId, tag, p.url, mutable = false),
-                ).setAuthenticationRequired(false).build(),
-            )
+            val deny = NotificationCompat.Action.Builder(
+                R.drawable.ic_notification,
+                "Deny",
+                broadcast(ActionReceiver.ACTION_DENY, origin, sessionId, permId, tag, p.url),
+            ).setAuthenticationRequired(false).build()
+            builder.addAction(deny)
+            // A watch or other bridged device fires actions without the phone's unlock: on a
+            // dangerous card it gets Deny only.
+            if (p.dangerous) builder.extend(NotificationCompat.WearableExtender().addAction(deny))
         }
         return builder.build()
     }
 
     private fun replyAction(origin: String, p: PushPayload, tag: String): NotificationCompat.Action {
         val input = RemoteInput.Builder(ActionReceiver.KEY_REPLY_TEXT).setLabel("Reply").build()
-        // Mutable: the system writes the RemoteInput text into the intent.
-        val intent = broadcast(ActionReceiver.ACTION_REPLY, origin, p.sessionId!!, null, tag, p.url, mutable = true)
+        // Mutable (the system writes the RemoteInput text into it), so it carries no extras that
+        // say where the reply goes: only a nonce in the data URI, resolved by [ReplyTargets].
+        val data = targets.put(ReplyTargets.Target(origin, p.sessionId!!, tag, p.url))
+        val mutability = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val intent = PendingIntent.getBroadcast(
+            context,
+            0,
+            Intent(context, ActionReceiver::class.java).setAction(ActionReceiver.ACTION_REPLY).setData(data),
+            PendingIntent.FLAG_UPDATE_CURRENT or mutability,
+        )
         return NotificationCompat.Action.Builder(R.drawable.ic_notification, "Reply", intent)
             .addRemoteInput(input)
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
@@ -106,15 +120,14 @@ class NotificationRenderer(context: Context, private val sdkInt: Int = Build.VER
             .build()
     }
 
-    /** An explicit broadcast to [ActionReceiver]; the data URI keeps one PendingIntent per tag. */
+    /** An immutable explicit broadcast to [ActionReceiver]; the data URI keeps one PendingIntent per tag. */
     private fun broadcast(
         action: String,
         origin: String,
         sessionId: String,
-        permId: String?,
+        permId: String,
         tag: String,
         url: String?,
-        mutable: Boolean,
     ): PendingIntent {
         val intent = Intent(context, ActionReceiver::class.java)
             .setAction(action)
@@ -122,16 +135,14 @@ class NotificationRenderer(context: Context, private val sdkInt: Int = Build.VER
             .putExtra(ActionReceiver.EXTRA_ORIGIN, origin)
             .putExtra(ActionReceiver.EXTRA_SESSION_ID, sessionId)
             .putExtra(ActionReceiver.EXTRA_TAG, tag)
-        permId?.let { intent.putExtra(ActionReceiver.EXTRA_PERM_ID, it) }
+            .putExtra(ActionReceiver.EXTRA_PERM_ID, permId)
         url?.let { intent.putExtra(ActionReceiver.EXTRA_URL, it) }
-        val mutability = if (mutable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_MUTABLE
-        } else if (mutable) {
-            0
-        } else {
-            PendingIntent.FLAG_IMMUTABLE
-        }
-        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or mutability)
+        return PendingIntent.getBroadcast(
+            context,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     /** Opens the app at [path] on [origin] (validated again by [WebHostActivity] before it loads). */

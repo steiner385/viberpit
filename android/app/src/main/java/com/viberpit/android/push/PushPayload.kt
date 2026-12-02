@@ -63,8 +63,8 @@ class PushPayload(
                 body = o.text("body").orEmpty(),
                 url = o.text("url"),
                 tag = tag,
-                sessionId = o.text("sessionId"),
-                permId = o.text("permId"),
+                sessionId = o.id("sessionId"),
+                permId = o.id("permId"),
                 tool = o.text("tool"),
                 dangerous = o.opt("dangerous") == true,
                 proposalId = o.text("proposalId"),
@@ -72,6 +72,14 @@ class PushPayload(
                 handBack = o.opt("handBack") == true,
             )
         }
+
+        /**
+         * An id used as a URL path segment: non-empty and not `.` / `..`, which OkHttp's
+         * `addPathSegment` would treat as path navigation (`/permissions/..` → another endpoint).
+         */
+        fun isSafeId(id: String?): Boolean = !id.isNullOrEmpty() && id != "." && id != ".."
+
+        private fun JSONObject.id(key: String): String? = text(key)?.takeIf { isSafeId(it) }
 
         /** A non-blank string field, else null (absent, JSON null, or another type). */
         private fun JSONObject.text(key: String): String? = (opt(key) as? String)?.takeIf { it.isNotBlank() }

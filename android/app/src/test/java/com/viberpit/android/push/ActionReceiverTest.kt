@@ -12,6 +12,7 @@ import com.viberpit.android.auth.DeviceToken
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TestTokenStores
 import com.viberpit.android.auth.TokenLookup
+import com.viberpit.android.server.ServerStore
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -41,6 +42,8 @@ class ActionReceiverTest {
     private lateinit var server: MockWebServer
     private lateinit var origin: String
     private lateinit var tokens: DeviceTokenStore
+    private lateinit var servers: ServerStore
+    private val targets get() = ReplyTargets(context)
     private val http = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).followRedirects(false).build()
 
     @Before fun start() {
@@ -49,12 +52,16 @@ class ActionReceiverTest {
         server.start()
         origin = server.url("/").toString().trimEnd('/')
         tokens = TestTokenStores.create(tmp.newFile("tokens.preferences_pb").also { it.delete() })
-        runBlocking { tokens.put(origin, DeviceToken("dt1", "ccas2:secret")) }
+        servers = ServerStore.create(tmp.newFile("servers.preferences_pb").also { it.delete() }, tokens)
+        runBlocking {
+            tokens.put(origin, DeviceToken("dt1", "ccas2:secret"))
+            servers.add(origin, "dev")
+        }
     }
 
     @After fun stop() = server.shutdown()
 
-    private fun client(store: DeviceTokenStore = tokens) = ActionClient(store, http)
+    private fun client(store: DeviceTokenStore = tokens) = ActionClient(store, servers, http)
 
     private val approve get() = ActionRequest.approve(origin, "s 1", "p/1", "perm:p/1", "/sessions/s1")
     private val deny get() = ActionRequest.deny(origin, "s1", "p1", "perm:p1", "/sessions/s1")
@@ -144,29 +151,99 @@ class ActionReceiverTest {
         assertEquals("Couldn't reach the server — tap to open", ActionOutcome.Unreachable.copy)
     }
 
-    @Test fun requestRoundTripsThroughTheNotificationIntent() {
+    private fun renderReply(): Intent {
         NotificationRenderer(context).render(
             origin,
             PushPayload.parse(
                 """{"title":"t","body":"b","url":"/sessions/s1","kind":"needs_input","sessionId":"s1","tag":"session:s1:needs","handBack":true}""",
             )!!,
         )
-        val n = shadowOf(manager).allNotifications.single()
-        val replyAction = n.actions.single()
-        val intent = Intent(shadowOf(replyAction.actionIntent).savedIntent)
+        val replyAction = shadowOf(manager).allNotifications.single().actions.single()
+        return Intent(shadowOf(replyAction.actionIntent).savedIntent)
+    }
+
+    private fun withText(intent: Intent, text: String) = intent.also {
         RemoteInput.addResultsToIntent(
             arrayOf(RemoteInput.Builder(ActionReceiver.KEY_REPLY_TEXT).build()),
-            intent,
-            Bundle().apply { putCharSequence(ActionReceiver.KEY_REPLY_TEXT, "  ship it ") },
+            it,
+            Bundle().apply { putCharSequence(ActionReceiver.KEY_REPLY_TEXT, text) },
         )
-        val request = ActionRequest.fromIntent(intent)!!
+    }
+
+    @Test fun replyRoundTripsThroughTheNotificationIntent() {
+        val intent = renderReply()
+        // The mutable Reply intent carries no identifying extras, only a nonce in its data URI.
+        assertNull(intent.getStringExtra(ActionReceiver.EXTRA_ORIGIN))
+        assertNull(intent.getStringExtra(ActionReceiver.EXTRA_SESSION_ID))
+        val request = ActionRequest.fromIntent(withText(intent, "  ship it "), targets)!!
         assertEquals(ActionRequest.reply(origin, "s1", "ship it", "session:s1:needs", "/sessions/s1"), request)
         assertTrue(!request.toString().contains("ship it"))
+        // Single use: the same nonce never sends twice.
+        assertNull(ActionRequest.fromIntent(intent, targets))
+    }
 
-        // A Reply with no text, or an intent missing its ids, is not a request.
-        val empty = Intent(shadowOf(replyAction.actionIntent).savedIntent)
-        assertNull(ActionRequest.fromIntent(empty))
-        assertNull(ActionRequest.fromIntent(Intent(ActionReceiver.ACTION_APPROVE)))
+    @Test fun tamperedReplyExtrasAreIgnored() {
+        // Whoever fires a mutable PendingIntent can fill in extras; they must not steer the prompt.
+        val intent = withText(renderReply(), "ship it")
+            .putExtra(ActionReceiver.EXTRA_ORIGIN, "https://evil.example")
+            .putExtra(ActionReceiver.EXTRA_SESSION_ID, "other-session")
+            .putExtra(ActionReceiver.EXTRA_TAG, "perm:other")
+            .putExtra(ActionReceiver.EXTRA_URL, "https://evil.example/x")
+        assertEquals(
+            ActionRequest.reply(origin, "s1", "ship it", "session:s1:needs", "/sessions/s1"),
+            ActionRequest.fromIntent(intent, targets),
+        )
+    }
+
+    @Test fun replyWithUnknownNonceIsNotARequest() {
+        val forged = withText(
+            Intent(ActionReceiver.ACTION_REPLY)
+                .setData(android.net.Uri.parse("viberpit-notification://reply/not-a-real-nonce"))
+                .putExtra(ActionReceiver.EXTRA_ORIGIN, origin)
+                .putExtra(ActionReceiver.EXTRA_SESSION_ID, "s1")
+                .putExtra(ActionReceiver.EXTRA_TAG, "session:s1:needs"),
+            "hi",
+        )
+        assertNull(ActionRequest.fromIntent(forged, targets))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun blankReplyIsNotARequestAndKeepsTheTarget() {
+        val intent = renderReply()
+        assertNull(ActionRequest.fromIntent(withText(Intent(intent), "   "), targets))
+        assertNull(ActionRequest.fromIntent(Intent(intent), targets))
+        // The target was not consumed: a real reply still goes through.
+        assertEquals("s1", ActionRequest.fromIntent(withText(intent, "ok"), targets)!!.sessionId)
+    }
+
+    @Test fun approveIntentNeedsSafeIds() {
+        fun approve(sessionId: String, permId: String) = Intent(ActionReceiver.ACTION_APPROVE)
+            .putExtra(ActionReceiver.EXTRA_ORIGIN, origin)
+            .putExtra(ActionReceiver.EXTRA_SESSION_ID, sessionId)
+            .putExtra(ActionReceiver.EXTRA_PERM_ID, permId)
+            .putExtra(ActionReceiver.EXTRA_TAG, "perm:p1")
+        assertEquals("p1", ActionRequest.fromIntent(approve("s1", "p1"), targets)!!.permId)
+        for ((sid, pid) in listOf("." to "p1", ".." to "p1", "" to "p1", "s1" to ".", "s1" to "..", "s1" to "")) {
+            assertNull("$sid/$pid", ActionRequest.fromIntent(approve(sid, pid), targets))
+        }
+        assertNull(ActionRequest.fromIntent(Intent(ActionReceiver.ACTION_APPROVE), targets))
+    }
+
+    @Test fun originThatIsNotASavedServerNeverSends() = runBlocking {
+        servers.remove(origin)
+        tokens.put(origin, DeviceToken("dt1", "ccas2:secret")) // a token alone is not enough
+        assertEquals(ActionOutcome.Failed, client().perform(approve))
+        assertEquals(ActionOutcome.Failed, client().perform(reply))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun replyFailuresHaveTheirOwnCopy() = runBlocking {
+        answer(404)
+        assertEquals(ActionOutcome.SessionNotFound, client().perform(reply))
+        answer(409)
+        assertEquals(ActionOutcome.SendFailed, client().perform(reply))
+        assertEquals("Session not found — open ViberPit", ActionOutcome.SessionNotFound.copy)
+        assertEquals("Couldn't send — open ViberPit", ActionOutcome.SendFailed.copy)
     }
 
     @Test fun handleShowsTheOutcomeInPlace() = runBlocking {
@@ -179,7 +256,7 @@ class ActionReceiverTest {
         )
         val approveIntent = shadowOf(shadowOf(manager).allNotifications.single().actions.first().actionIntent).savedIntent
         answer(404)
-        ActionReceiver.handle(ActionRequest.fromIntent(approveIntent)!!, client(), renderer)
+        ActionReceiver.handle(ActionRequest.fromIntent(approveIntent, targets)!!, client(), renderer)
         val shown = shadowOf(manager).activeNotifications.single { it.tag == "perm:p1" }.notification
         assertEquals("Already answered", shown.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
     }

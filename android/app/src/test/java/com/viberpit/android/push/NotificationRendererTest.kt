@@ -103,11 +103,22 @@ class NotificationRendererTest {
         assertTrue(shadowOf(action(n, "Deny").actionIntent).isBroadcast)
     }
 
+    @Test fun wearablesGetOnlyDenyOnADangerousCard() {
+        NotificationRenderer(context).render(origin, permission(dangerous = true))
+        val wear = NotificationCompat.WearableExtender(posted().single())
+        assertEquals(listOf("Deny"), wear.actions.map { it.title.toString() })
+
+        manager.cancelAll()
+        NotificationRenderer(context).render(origin, permission(dangerous = false))
+        // No override: a bridged device shows the phone's Approve and Deny.
+        assertTrue(NotificationCompat.WearableExtender(posted().single()).actions.isEmpty())
+    }
+
     @Test fun dangerousApproveOnApi28To30OpensTheSession() {
         NotificationRenderer(context, sdkInt = 30).render(origin, permission(dangerous = true))
         val n = posted().single()
         val approve = shadowOf(action(n, "Approve").actionIntent)
-        assertTrue(approve.isActivityIntent)
+        assertTrue(approve.isActivity)
         assertEquals(WebHostActivity.NOTIFICATION_LINK, approve.savedIntent.component?.className)
         assertEquals("/sessions/s1", approve.savedIntent.getStringExtra(WebHostActivity.EXTRA_PATH))
         assertEquals(origin, approve.savedIntent.getStringExtra(WebHostActivity.EXTRA_ORIGIN))
@@ -146,7 +157,7 @@ class NotificationRendererTest {
         assertEquals("decision", n.channelId)
         assertTrue(n.actions.isNullOrEmpty())
         val tap = shadowOf(n.contentIntent)
-        assertTrue(tap.isActivityIntent)
+        assertTrue(tap.isActivity)
         assertEquals("/decisions/d1", tap.savedIntent.getStringExtra(WebHostActivity.EXTRA_PATH))
         assertEquals(origin, tap.savedIntent.getStringExtra(WebHostActivity.EXTRA_ORIGIN))
     }
@@ -201,7 +212,7 @@ class NotificationRendererTest {
         assertEquals("Sign in to ViberPit to answer", n.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         assertEquals("needs_you", n.channelId)
         val tap: PendingIntent = n.contentIntent
-        assertTrue(shadowOf(tap).isActivityIntent)
+        assertTrue(shadowOf(tap).isActivity)
         assertEquals(origin, shadowOf(tap).savedIntent.getStringExtra(WebHostActivity.EXTRA_ORIGIN))
         assertNull(n.actions)
     }

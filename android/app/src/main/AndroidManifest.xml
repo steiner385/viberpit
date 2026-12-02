@@ -17,6 +17,7 @@
             android:name=".web.WebHostActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@android:style/Theme.Material.Light.DarkActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

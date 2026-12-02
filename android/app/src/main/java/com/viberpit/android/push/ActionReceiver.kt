@@ -3,10 +3,14 @@ package com.viberpit.android.push
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.util.Base64
 import androidx.core.app.RemoteInput
+import androidx.core.content.edit
 import com.viberpit.android.auth.DeviceAuth
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TokenLookup
+import com.viberpit.android.server.ServerStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -19,8 +23,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
@@ -53,24 +59,86 @@ data class ActionRequest(
         fun reply(origin: String, sessionId: String, text: String, tag: String, url: String?) =
             ActionRequest(Type.Reply, origin, sessionId, null, text, tag, url)
 
-        /** Null for anything that is not a complete action (a Reply needs non-blank text). */
-        fun fromIntent(intent: Intent): ActionRequest? {
+        /**
+         * Null for anything that is not a complete action. Approve/Deny come from immutable
+         * PendingIntents, so their extras are this app's own. A Reply's PendingIntent is mutable
+         * (RemoteInput writes into it) and whoever fires it can fill in extras, so a Reply reads
+         * only the RemoteInput text from it; where it goes comes from [targets] by the nonce in its
+         * data URI (which fill-in cannot replace). Needs non-blank text; consumes the nonce.
+         */
+        fun fromIntent(intent: Intent, targets: ReplyTargets): ActionRequest? {
+            if (intent.action == ActionReceiver.ACTION_REPLY) {
+                val text = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(ActionReceiver.KEY_REPLY_TEXT)?.toString()?.trim()
+                if (text.isNullOrEmpty()) return null
+                val target = targets.take(intent.data) ?: return null
+                return reply(target.origin, target.sessionId, text, target.tag, target.url)
+            }
             val origin = intent.getStringExtra(ActionReceiver.EXTRA_ORIGIN) ?: return null
-            val sessionId = intent.getStringExtra(ActionReceiver.EXTRA_SESSION_ID) ?: return null
+            val sessionId = intent.getStringExtra(ActionReceiver.EXTRA_SESSION_ID)?.takeIf { PushPayload.isSafeId(it) } ?: return null
+            val permId = intent.getStringExtra(ActionReceiver.EXTRA_PERM_ID)?.takeIf { PushPayload.isSafeId(it) } ?: return null
             val tag = intent.getStringExtra(ActionReceiver.EXTRA_TAG) ?: return null
             val url = intent.getStringExtra(ActionReceiver.EXTRA_URL)
-            val permId = intent.getStringExtra(ActionReceiver.EXTRA_PERM_ID)
             return when (intent.action) {
-                ActionReceiver.ACTION_APPROVE -> approve(origin, sessionId, permId ?: return null, tag, url)
-                ActionReceiver.ACTION_DENY -> deny(origin, sessionId, permId ?: return null, tag, url)
-                ActionReceiver.ACTION_REPLY -> {
-                    val text = RemoteInput.getResultsFromIntent(intent)
-                        ?.getCharSequence(ActionReceiver.KEY_REPLY_TEXT)?.toString()?.trim()
-                    if (text.isNullOrEmpty()) null else reply(origin, sessionId, text, tag, url)
-                }
+                ActionReceiver.ACTION_APPROVE -> approve(origin, sessionId, permId, tag, url)
+                ActionReceiver.ACTION_DENY -> deny(origin, sessionId, permId, tag, url)
                 else -> null
             }
         }
+    }
+}
+
+/**
+ * Where each Reply goes, app-private (SharedPreferences, so it outlives the process like the
+ * notification does) and keyed by an unguessable nonce that only the Reply PendingIntent's data
+ * URI carries. Single use; entries older than a week are pruned.
+ */
+class ReplyTargets(context: Context) {
+    data class Target(val origin: String, val sessionId: String, val tag: String, val url: String?)
+
+    private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    /** Stores [target]; returns the data URI for its PendingIntent. */
+    fun put(target: Target, now: Long = System.currentTimeMillis()): Uri {
+        val nonce = ByteArray(16).also { random.nextBytes(it) }
+            .let { Base64.encodeToString(it, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP) }
+        val json = JSONObject()
+            .put("origin", target.origin).put("sessionId", target.sessionId).put("tag", target.tag)
+            .put("at", now)
+        target.url?.let { json.put("url", it) }
+        val stale = prefs.all.filter { (_, raw) ->
+            val at = (raw as? String)?.let { runCatching { JSONObject(it).getLong("at") }.getOrNull() }
+            at == null || now - at > MAX_AGE_MS
+        }.keys
+        // commit, not apply: the notification is posted next and its Reply may outlive this process.
+        prefs.edit(commit = true) {
+            stale.forEach { remove(it) }
+            putString(nonce, json.toString())
+        }
+        return Uri.Builder().scheme(SCHEME).authority(AUTHORITY).appendPath(nonce).build()
+    }
+
+    /** The target for [data] (a URI from [put]), removed so the nonce never sends twice. */
+    @Synchronized
+    fun take(data: Uri?): Target? {
+        if (data?.scheme != SCHEME || data.authority != AUTHORITY) return null
+        val nonce = data.pathSegments.singleOrNull() ?: return null
+        val raw = prefs.getString(nonce, null) ?: return null
+        prefs.edit(commit = true) { remove(nonce) }
+        return try {
+            val o = JSONObject(raw)
+            Target(o.getString("origin"), o.getString("sessionId"), o.getString("tag"), o.optString("url").ifEmpty { null })
+        } catch (_: JSONException) {
+            null
+        }
+    }
+
+    private companion object {
+        const val FILE = "notification_reply_targets"
+        const val SCHEME = "viberpit-notification"
+        const val AUTHORITY = "reply"
+        const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+        val random = SecureRandom()
     }
 }
 
@@ -85,7 +153,13 @@ enum class ActionOutcome(val copy: String, val success: Boolean) {
     SignIn("Sign in to ViberPit to answer", false),
     Unreachable("Couldn't reach the server — tap to open", false),
 
-    /** Any other refusal (403 another identity, 5xx) or an unreadable sign-in; same copy as sw.js. */
+    /** Reply 404: the session is gone. */
+    SessionNotFound("Session not found — open ViberPit", false),
+
+    /** Reply 409: the session exists but would not take the prompt (can't resume, refused). */
+    SendFailed("Couldn't send — open ViberPit", false),
+
+    /** Any other refusal (403 another identity, 5xx), an unreadable sign-in or an unsaved server; sw.js copy. */
     Failed("Couldn't answer — open ViberPit", false),
 }
 
@@ -101,11 +175,14 @@ fun interface ActionPerformer {
  */
 class ActionClient(
     private val tokens: DeviceTokenStore,
+    private val servers: ServerStore,
     private val client: OkHttpClient = defaultClient,
 ) : ActionPerformer {
     private val auth = DeviceAuth(tokens, client)
 
     override suspend fun perform(request: ActionRequest): ActionOutcome {
+        // Only a server the user saved; a removed one (or anything else) never gets a request.
+        if (!servers.isSaved(request.origin)) return ActionOutcome.Failed
         when (tokens.lookup(request.origin)) {
             TokenLookup.Absent -> return ActionOutcome.SignIn
             // Never call without the bearer: the 401 would clear a token that is only unreadable now.
@@ -134,12 +211,16 @@ class ActionClient(
                 auth.onUnauthorized(request.origin)
                 ActionOutcome.SignIn
             }
+            request.type == ActionRequest.Type.Reply && code == 404 -> ActionOutcome.SessionNotFound
+            request.type == ActionRequest.Type.Reply && code == 409 -> ActionOutcome.SendFailed
             code == 404 || code == 409 -> ActionOutcome.AlreadyAnswered
             else -> ActionOutcome.Failed
         }
     }
 
     private fun build(request: ActionRequest): Request {
+        require(PushPayload.isSafeId(request.sessionId))
+        if (request.type != ActionRequest.Type.Reply) require(PushPayload.isSafeId(request.permId))
         val sessions = request.origin.toHttpUrl().newBuilder()
             .addPathSegment("api").addPathSegment("sessions").addPathSegment(request.sessionId)
         val (url, body) = when (request.type) {
@@ -183,14 +264,14 @@ private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont 
  */
 class ActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val request = ActionRequest.fromIntent(intent) ?: return
+        val app = context.applicationContext
+        val request = ActionRequest.fromIntent(intent, ReplyTargets(app)) ?: return
         // A second tap while the first is in flight is dropped (the server would say "already answered").
         if (!inFlight.add(request.tag)) return
-        val app = context.applicationContext
         val pending: PendingResult? = goAsync()
         PushRegistrar.scope.launch {
             try {
-                handle(request, ActionClient(DeviceTokenStore.get(app)), NotificationRenderer(app))
+                handle(request, ActionClient(DeviceTokenStore.get(app), ServerStore.get(app)), NotificationRenderer(app))
             } finally {
                 inFlight.remove(request.tag)
                 pending?.finish()

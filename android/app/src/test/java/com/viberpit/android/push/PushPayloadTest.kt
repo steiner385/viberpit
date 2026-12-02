@@ -76,6 +76,19 @@ class PushPayloadTest {
         assertFalse(p.canAnswerPermission) // no permId: no Approve/Deny
     }
 
+    @Test fun pathNavigatingIdsAreDropped() {
+        for (bad in listOf(".", "..")) {
+            val p = parse("""{"title":"t","kind":"permission_needed","sessionId":"$bad","permId":"$bad","tag":"perm:x"}""")
+            assertNull(p.sessionId)
+            assertNull(p.permId)
+            assertFalse(p.canAnswerPermission)
+        }
+        assertNull(parse("""{"title":"t","kind":"needs_input","sessionId":"..","handBack":true}""").sessionId)
+        assertFalse(PushPayload.isSafeId(""))
+        assertTrue(PushPayload.isSafeId("s1"))
+        assertTrue(PushPayload.isSafeId("a.b"))
+    }
+
     @Test fun malformedReturnsNull() {
         for (raw in listOf("", "not json", "[1,2]", "null", "{\"title\":", "42")) {
             assertNull(raw, PushPayload.parse(raw))

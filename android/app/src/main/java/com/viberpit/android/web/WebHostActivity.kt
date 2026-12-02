@@ -213,16 +213,6 @@ class WebHostActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * (origin, path) from a notification tap. Only honored on the non-exported [NOTIFICATION_LINK]
-     * alias, so another app cannot steer the WebView through the exported launcher entry.
-     */
-    private fun notificationLink(intent: Intent?): Pair<String, String?>? {
-        if (intent?.component?.className != NOTIFICATION_LINK) return null
-        val linkOrigin = intent.getStringExtra(EXTRA_ORIGIN) ?: return null
-        return linkOrigin to intent.getStringExtra(EXTRA_PATH)
-    }
-
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         webView.saveState(outState)
@@ -464,11 +454,26 @@ class WebHostActivity : ComponentActivity() {
         const val EXTRA_ORIGIN = "com.viberpit.android.extra.ORIGIN"
         const val EXTRA_PATH = "com.viberpit.android.extra.PATH"
 
-        /** Opens [origin]'s SPA at [path] (validated with [NavigationPolicy.deepLink] before loading). */
+        /**
+         * Opens [origin]'s SPA at [path] (validated with [NavigationPolicy.deepLink] before loading).
+         * The activity is `singleTop`, so a tap while it is on top arrives in onNewIntent.
+         */
         fun notificationIntent(context: Context, origin: String, path: String?): Intent =
             Intent().setClassName(context, NOTIFICATION_LINK)
                 .putExtra(EXTRA_ORIGIN, origin)
                 .putExtra(EXTRA_PATH, path)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
+        /**
+         * (origin, path) from a notification tap. Only honored on the non-exported
+         * [NOTIFICATION_LINK] alias, so another app cannot steer the WebView through the exported
+         * launcher entry; and not on a relaunch from Recents, which replays the old tap's extras.
+         */
+        fun notificationLink(intent: Intent?): Pair<String, String?>? {
+            if (intent?.component?.className != NOTIFICATION_LINK) return null
+            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+            val linkOrigin = intent.getStringExtra(EXTRA_ORIGIN) ?: return null
+            return linkOrigin to intent.getStringExtra(EXTRA_PATH)
+        }
     }
 }
