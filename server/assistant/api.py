@@ -276,10 +276,13 @@ async def create_token(body: TokenCreateBody, request: Request,
     but the explicit check keeps that true even if a future allowlist edit forgets it."""
     if getattr(request.state, "via", None):
         return _err("ASSISTANT_RECURSION", "an assistant token cannot mint another token", 403)
-    if body.scope not in ("read", "act", "display"):
-        return _err("INVALID_SCOPE", "scope must be 'read', 'act' or 'display'", 422)
+    if body.scope not in ("read", "act", "display", "device"):
+        return _err("INVALID_SCOPE",
+                    "scope must be 'read', 'act', 'display' or 'device'", 422)
     if getattr(request.state, "scope", None) == "display":
         return _err("DISPLAY_SCOPE_FORBIDDEN", "a display session cannot mint tokens", 403)
+    if body.scope == "device" and not get_settings().device_tokens_enabled:
+        return _err("DEVICE_TOKENS_DISABLED", "device tokens are disabled on this server", 403)
     max_days = get_settings().assistant_token_max_days
     if not (0 < body.ttlDays <= max_days):
         return _err("INVALID_TTL", f"ttlDays must be between 1 and {max_days}", 422)

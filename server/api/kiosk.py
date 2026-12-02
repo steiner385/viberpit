@@ -47,7 +47,7 @@ def _refuse(code: str, message: str, http: int) -> JSONResponse:
 async def exchange(request: Request, db=Depends(get_db)):
     body = await request.body()
     token = (parse_qs(body[:_MAX_BODY].decode("utf-8", "replace")).get("token") or [""])[0]
-    claims = await _validate_user_token(token, display=True) if token else None
+    claims = await _validate_user_token(token, family="display") if token else None
     if claims is None:
         await record_audit(db, "kiosk.exchange.deny", "display:unknown", {})
         await db.commit()
