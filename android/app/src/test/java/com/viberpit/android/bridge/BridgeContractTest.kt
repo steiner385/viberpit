@@ -1,0 +1,121 @@
+package com.viberpit.android.bridge
+
+import com.viberpit.android.auth.AesGcmTokenCipher
+import com.viberpit.android.auth.DeviceToken
+import com.viberpit.android.auth.DeviceTokenStore
+import com.viberpit.android.auth.TestTokenStores
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.UUID
+
+/** The Kotlin half of the contract check; `web/src/native/contract.test.ts` is the other half. */
+class BridgeContractTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val server = "https://edge.tail1234.ts.net"
+
+    private val contract: JSONObject by lazy {
+        val stream = checkNotNull(javaClass.classLoader?.getResourceAsStream("bridge-contract.json")) {
+            "bridge-contract.json missing from the test classpath (copyBridgeContract task)"
+        }
+        JSONObject(stream.bufferedReader().use { it.readText() })
+    }
+
+    private fun store() = TestTokenStores.create(File(tmp.root, "t-${UUID.randomUUID()}.preferences_pb"))
+
+    private fun bridge(store: DeviceTokenStore = store()) = NativeBridge(server, store)
+
+    private fun call(b: NativeBridge, id: Any, method: String, vararg args: Any?): JSONObject {
+        val msg = JSONObject().put("id", id).put("method", method).put("args", org.json.JSONArray(args.toList()))
+        return JSONObject(checkNotNull(runBlocking { b.handle(msg.toString()) }))
+    }
+
+    @Test fun transportAndVersionMatchContract() {
+        assertEquals(contract.getString("transport"), BridgeContract.TRANSPORT)
+        assertEquals(contract.getInt("version"), BridgeContract.VERSION)
+    }
+
+    @Test fun handledMethodsMatchContractNamesAndArity() {
+        val methods = contract.getJSONObject("nativeMethods")
+        val expected = methods.keys().asSequence().associateWith { methods.getJSONArray(it).length() }
+        assertEquals(expected, NativeBridge.METHOD_ARITY)
+    }
+
+    @Test fun bridgeVersionAndCapabilities() {
+        val b = bridge()
+        assertEquals(JSONObject().put("id", 1).put("result", "1").toString(), call(b, 1, "bridgeVersion").toString())
+        assertEquals("[]", call(b, "c", "capabilities").getString("result"))
+    }
+
+    @Test fun storeThenHasDeviceToken() {
+        val store = store()
+        val b = bridge(store)
+        assertEquals("false", call(b, 1, "hasDeviceToken").getString("result"))
+        val stored = call(b, 2, "storeDeviceToken", "tok-1", "ccas2:abc.def")
+        assertEquals(2, stored.getInt("id"))
+        assertTrue(stored.has("result"))
+        assertEquals("true", call(b, 3, "hasDeviceToken").getString("result"))
+        assertEquals(DeviceToken("tok-1", "ccas2:abc.def"), runBlocking { store.get(server) })
+    }
+
+    @Test fun hasDeviceTokenIsAnErrorWhileTheKeystoreIsUnavailable() {
+        // Not "false": the web handshake mints on "false", so a flaky Keystore would pile up rows.
+        val key = TestTokenStores.softwareKey()
+        val cipher = TestTokenStores.FlakyCipher(AesGcmTokenCipher { key })
+        val store = DeviceTokenStore.create(File(tmp.root, "t-${UUID.randomUUID()}.preferences_pb"), cipher)
+        val b = bridge(store)
+        call(b, 1, "storeDeviceToken", "tok-1", "ccas2:abc")
+        cipher.failWith = java.security.KeyStoreException("busy")
+        val reply = call(b, 2, "hasDeviceToken")
+        assertEquals("native storage unavailable", reply.getString("error"))
+        assertFalse(reply.has("result"))
+        cipher.failWith = null
+        assertEquals("true", call(b, 3, "hasDeviceToken").getString("result"))
+    }
+
+    @Test fun badCallsGetAnErrorNotAResult() {
+        val store = store()
+        val b = bridge(store)
+        for ((method, args) in listOf(
+            "nope" to arrayOf<Any?>(),
+            "hasDeviceToken" to arrayOf<Any?>("extra"),
+            "storeDeviceToken" to arrayOf<Any?>("only-one"),
+            "storeDeviceToken" to arrayOf<Any?>("", "ccas2:x"),
+            "storeDeviceToken" to arrayOf<Any?>("id", "ccas2:x\r\nX-Evil: 1"),
+            "storeDeviceToken" to arrayOf<Any?>("id\n2", "ccas2:x"),
+            "storeDeviceToken" to arrayOf<Any?>("id", "ccas2:" + "a".repeat(5000)),
+            "storeDeviceToken" to arrayOf<Any?>(1, 2),
+        )) {
+            val reply = call(b, 9, method, *args)
+            assertEquals(9, reply.getInt("id"))
+            assertTrue("$method ${args.toList()}", reply.has("error"))
+            assertFalse(reply.has("result"))
+        }
+        assertNull(runBlocking { store.get(server) })
+    }
+
+    @Test fun malformedMessagesGetNoReply() {
+        val b = bridge()
+        for (raw in listOf(null, "", "not json", "[]", "{}", """{"method":"bridgeVersion","args":[]}""")) {
+            assertNull(raw, runBlocking { b.handle(raw) })
+        }
+    }
+
+    @Test fun acceptsOnlyTheServerOriginsMainFrame() {
+        val b = bridge()
+        assertTrue(b.accepts(server, isMainFrame = true))
+        assertTrue(b.accepts("$server/", isMainFrame = true))
+        assertFalse(b.accepts(server, isMainFrame = false))
+        assertFalse(b.accepts("https://evil.example", isMainFrame = true))
+        assertFalse(b.accepts("https://edge.tail1234.ts.net:8443", isMainFrame = true))
+        assertFalse(b.accepts("null", isMainFrame = true))
+    }
+}

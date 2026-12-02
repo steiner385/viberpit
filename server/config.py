@@ -343,6 +343,11 @@ try:
             default=300.0, alias="VIBERPIT_CODEX_MODEL_CACHE_S")
         codex_quota_cache_s: float = Field(
             default=60.0, alias="VIBERPIT_CODEX_QUOTA_CACHE_S")
+        # Android app signing-cert SHA-256 fingerprints (comma list) published in
+        # /.well-known/assetlinks.json. Unset → the release default
+        # (server/api/well_known.py); set but empty → publish none.
+        android_cert_sha256: str | None = Field(
+            default=None, alias="VIBERPIT_ANDROID_CERT_SHA256")
         # Server-side dictation (server/stt): off by default; needs the `stt` extra.
         enable_stt: bool = Field(default=False, alias="VIBERPIT_ENABLE_STT")
         stt_model: str = Field(default="base.en", alias="VIBERPIT_STT_MODEL")
@@ -581,6 +586,10 @@ try:
             default=False, alias="VIBERPIT_ASSISTANT_EXTERNAL_TOKENS")
         assistant_token_max_days: int = Field(
             default=90, alias="VIBERPIT_ASSISTANT_TOKEN_MAX_DAYS")
+        # Device tokens for the native Android shell (advertised via /api/config
+        # `nativeApp`); off hides the capability so the app falls back to web sign-in.
+        device_tokens_enabled: bool = Field(
+            default=True, alias="VIBERPIT_DEVICE_TOKENS_ENABLED")
         # Proactive watches (v2 spec §4.7, Task 8.3): a per-identity cap on live
         # `NotificationRule` rows created via `watch()`, so a runaway loop can't spam
         # the notification table. Counted against the identity's `assistant` channel.
@@ -620,6 +629,11 @@ try:
         def reauth_extension_id_items(self) -> list[str] | None:
             """None = use the core default list; [] = disabled; else the configured ids."""
             return opt_csv_items(self.reauth_extension_ids)
+
+        @property
+        def android_cert_sha256_items(self) -> list[str] | None:
+            """None = use the release default; [] = publish none; else the configured prints."""
+            return opt_csv_items(self.android_cert_sha256)
 
         @property
         def reauth_cookie_host_items(self) -> list[str] | None:
@@ -825,6 +839,9 @@ except ImportError:  # pragma: no cover — fallback if pydantic-settings unavai
         codex_quota_cache_s: float = dataclasses.field(
             default_factory=lambda: float(os.environ.get("VIBERPIT_CODEX_QUOTA_CACHE_S", "60.0"))
         )
+        android_cert_sha256: str | None = dataclasses.field(
+            default_factory=lambda: os.environ.get("VIBERPIT_ANDROID_CERT_SHA256")
+        )
         enable_stt: bool = dataclasses.field(
             default_factory=lambda: os.environ.get("VIBERPIT_ENABLE_STT", "false").lower() in ("1","true","yes","on")
         )
@@ -991,6 +1008,9 @@ except ImportError:  # pragma: no cover — fallback if pydantic-settings unavai
         assistant_token_max_days: int = dataclasses.field(
             default_factory=lambda: int(os.environ.get("VIBERPIT_ASSISTANT_TOKEN_MAX_DAYS", "90"))
         )
+        device_tokens_enabled: bool = dataclasses.field(
+            default_factory=lambda: os.environ.get("VIBERPIT_DEVICE_TOKENS_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+        )
         assistant_watch_max_per_identity: int = dataclasses.field(
             default_factory=lambda: int(os.environ.get("VIBERPIT_ASSISTANT_WATCH_MAX_PER_IDENTITY", "20"))
         )
@@ -1012,6 +1032,11 @@ except ImportError:  # pragma: no cover — fallback if pydantic-settings unavai
         @property
         def reauth_extension_id_items(self) -> list[str] | None:
             return opt_csv_items(self.reauth_extension_ids)
+
+        @property
+        def android_cert_sha256_items(self) -> list[str] | None:
+            """None = use the release default; [] = publish none; else the configured prints."""
+            return opt_csv_items(self.android_cert_sha256)
 
         @property
         def reauth_cookie_host_items(self) -> list[str] | None:

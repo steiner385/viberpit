@@ -21,7 +21,7 @@ import os
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import HTTPException, Request, WebSocket, status
 from itsdangerous import BadSignature, TimestampSigner
@@ -53,7 +53,9 @@ def _spawn_bg(coro) -> None:
     task.add_done_callback(_bg_tasks.discard)
 
 # Paths that bypass identity enforcement (unauthenticated probes).
-_EXEMPT_PATHS = frozenset({"/healthz"})
+# `assetlinks.json` is fetched by Google's Digital Asset Links verifier (no identity) to
+# let the Android app use this origin's passkeys; it publishes only public fingerprints.
+_EXEMPT_PATHS = frozenset({"/healthz", "/.well-known/assetlinks.json"})
 
 # Cookie name. The pre-rebrand spelling was read alongside it for the Phase 2b
 # compat window (#1368) and retired in Phase 7 (#1378) once no app session minted
@@ -205,7 +207,18 @@ async def _bump_last_used_at(token_id: str) -> None:
         log.debug("assistant external token last_used_at bump failed", exc_info=True)
 
 
-async def _validate_user_token(token: str, *, display: bool = False) -> "UserClaims | None":
+# Which `ccas2:` scopes belong to which token family. A family is accepted only at its own
+# entry point, so a scope can never cross over: `bearer` (read/act — the external MCP/CLI
+# client, behind `assistant_external_tokens`), `display` (kiosk, exchange-only) and
+# `device` (the Android shell, behind `device_tokens_enabled`). An unknown scope belongs
+# to no family and is refused everywhere.
+UserTokenFamily = Literal["bearer", "display", "device"]
+_SCOPE_FAMILY: dict[str, UserTokenFamily] = {
+    "read": "bearer", "act": "bearer", "display": "display", "device": "device"}
+
+
+async def _validate_user_token(token: str, *,
+                               family: UserTokenFamily = "bearer") -> "UserClaims | None":
     """Verify a `ccas2:…` token's signature AND its DB row (revocation, per-token
     expiry) — the full check both the HTTP dispatch below and the WS upgrade
     (`require_ws_identity`, Task 9.7) need, since `BaseHTTPMiddleware` never runs on a
@@ -214,20 +227,25 @@ async def _validate_user_token(token: str, *, display: bool = False) -> "UserCla
     distinguishing why — callers that need a specific 401 message check
     `settings.assistant_external_tokens` themselves before calling this.
 
-    ``display`` picks which family is valid: a ``scope="display"`` (kiosk) token is
-    EXCHANGE-ONLY — redeemed at ``POST /api/kiosk/session`` for a read-only cookie
-    session — so as a bearer it is refused (``display=False``), and the exchange alone
-    passes ``display=True``, which refuses every other scope the same way. Display
-    tokens do not depend on the external-assistant-token flag.
+    ``family`` picks which scopes are valid (``_SCOPE_FAMILY``): a ``scope="display"``
+    (kiosk) token is EXCHANGE-ONLY — redeemed at ``POST /api/kiosk/session`` for a
+    read-only cookie session — so only the exchange passes ``family="display"``; a
+    ``scope="device"`` token is valid only under ``family="device"``
+    (``_dispatch_device_token``); every other caller gets the ``bearer`` default, which
+    refuses both. Each family has its own kill switch: ``bearer`` needs
+    ``assistant_external_tokens``, ``device`` needs ``device_tokens_enabled``, and
+    ``display`` neither.
     """
     settings = get_settings()
-    if not display and not settings.assistant_external_tokens:
+    if family == "bearer" and not settings.assistant_external_tokens:
+        return None
+    if family == "device" and not settings.device_tokens_enabled:
         return None
 
     from server.assistant.token import verify_user_token  # noqa: PLC0415
     claims: "UserClaims | None" = verify_user_token(
         token, max_age_s=settings.assistant_token_max_days * 86400)
-    if claims is None or (claims.scope == "display") != display:
+    if claims is None or _SCOPE_FAMILY.get(claims.scope) != family:
         return None
 
     from server.db import db_session as _token_db_session  # noqa: PLC0415
@@ -376,7 +394,15 @@ async def _dispatch_user_token(request: Request, call_next, token: str):
     only ever fail it too), so failure paths terminate the request rather than
     falling through.
     """
+    from server.assistant.token import verify_user_token  # noqa: PLC0415
     settings = get_settings()
+    # Signature-only peek at the scope, to pick the family's own flag and allowlist. Not
+    # an authorization decision: `_validate_user_token` re-verifies the signature and
+    # checks the DB row before anything is admitted.
+    peek = verify_user_token(token, max_age_s=settings.assistant_token_max_days * 86400)
+    if peek is not None and peek.scope == "device":
+        return await _dispatch_device_token(request, call_next, token)
+
     if not settings.assistant_external_tokens:
         return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"error": {
             "code": "UNAUTHORIZED", "message": "external assistant tokens are disabled"}})
@@ -400,6 +426,37 @@ async def _dispatch_user_token(request: Request, call_next, token: str):
     request.state.auth_method = "bearer"
     request.state.via = "mcp-external"
     request.state.assistant_scope = claims.scope
+    request.state.app_session_id = None
+    return await call_next(request)
+
+
+async def _dispatch_device_token(request: Request, call_next, token: str):
+    """Handle a `Bearer ccas2:…` request whose scope is ``device`` (the native Android
+    shell's background token, Android plan 1 Task 3).
+
+    Same signature + DB-row trust boundary as the other ``ccas2:`` families, but gated on
+    its own flag (``device_tokens_enabled``, not ``assistant_external_tokens``) and its own
+    closed route list (``DEVICE_ROUTE_ALLOW``) — never ``route_allowed``. Its requests
+    act as the minting identity and are attributed ``via="android-device"``, a token-borne
+    ``via`` that ``human_via`` does not count as a person.
+    """
+    if not get_settings().device_tokens_enabled:
+        return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"error": {
+            "code": "UNAUTHORIZED", "message": "device tokens are disabled"}})
+    claims = await _validate_user_token(token, family="device")
+    if claims is None:
+        return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"error": {
+            "code": "UNAUTHORIZED", "message": "invalid or expired token"}})
+
+    from server.assistant.policy import device_route_allowed  # noqa: PLC0415
+    if not device_route_allowed(request.method, request.url.path):
+        return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"error": {
+            "code": "DEVICE_ROUTE_FORBIDDEN",
+            "message": "a device token may not call this route"}})
+
+    request.state.identity = claims.identity
+    request.state.auth_method = "bearer"
+    request.state.via = "android-device"
     request.state.app_session_id = None
     return await call_next(request)
 
@@ -748,6 +805,8 @@ async def require_ws_identity(websocket: WebSocket) -> str:
         raise HTTPException(status_code=403, detail="WebSocket: display scope is read-only")
     auth_header = websocket.headers.get("authorization", "")
     if auth_header.startswith("Bearer " + USER_PREFIX):
+        # The default `bearer` family already refuses a display or device token here;
+        # Plan 1 has no device WebSocket use, so `scope != "act"` keeps that explicit.
         claims = await _validate_user_token(auth_header[len("Bearer "):])
         if claims is None or claims.scope != "act":
             await websocket.close(code=1008)

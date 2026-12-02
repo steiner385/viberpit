@@ -95,6 +95,10 @@ def _edge_blocker(engine: AgentEngine) -> str | None:
     return None if authority_configured() else "authority_unconfigured"
 
 
+# Highest bridge protocol version the SPA speaks; web's constant must equal it.
+NATIVE_APP_API_LEVEL = 1
+
+
 @router.get("")
 async def get_config(request: Request, _identity: str = Depends(current_identity)) -> dict:
     settings = get_settings()
@@ -119,4 +123,10 @@ async def get_config(request: Request, _identity: str = Depends(current_identity
         # selector and every engine-conditional control from THIS, so a runner that
         # cannot start Codex is never offered as a Codex choice.
         "engines": await _engine_offers(),
+        # What the native Android shell may use; later plans add keys here.
+        "nativeApp": {
+            "apiLevel": NATIVE_APP_API_LEVEL,
+            "deviceTokens": bool(settings.device_tokens_enabled),
+            "deviceTokenMaxDays": settings.assistant_token_max_days,
+        },
     }

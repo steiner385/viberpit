@@ -329,29 +329,36 @@ class CredentialAuthority:
     # -- device login ------------------------------------------------------
 
     async def login_start(self, account: str) -> LoginSnapshot:
-        """Begin (or refuse to duplicate) a device login for *account*.
+        """Begin a device login for *account*, superseding any still running.
 
         Note the ``require_enabled=False``: an operator adding an account is
         allowed to log it in before it is enabled for sessions, and re-authing a
         disabled account is how you fix one. Only *issuance* requires enabled.
+
+        This must NOT take the per-account lock: ``_run_login`` holds it for the
+        whole device flow, so a retry made while an earlier attempt was still
+        pending would queue behind it until the caller's own deadline (#3607).
+        A pending login is cancelled and replaced instead — the operator clicking
+        re-auth again means the earlier code is abandoned. The loop (rather than
+        one cancel) covers a concurrent start that slips in while we reap; there
+        is no ``await`` between the final check and publishing the new state, so
+        the swap itself is atomic on the event loop.
         """
         self._authorized(account, require_enabled=False)
-        lock = await self._lock_for(account)
-        async with lock:
-            existing = self._logins.get(account)
-            if existing is not None and not existing.snapshot.terminal:
-                raise AuthorityError(
-                    AuthorityErrorCode.LOGIN_BUSY,
-                    "a device login is already running for this account",
-                    account=account,
-                )
-            home = self._store.ensure_home(account)
-            state = _Login(snapshot=LoginSnapshot(state=LOGIN_PENDING))
-            self._logins[account] = state
-            state.task = asyncio.create_task(
-                self._run_login(account, home), name=f"codex-auth-login-{account}"
+        while (existing := self._logins.get(account)) is not None and not (
+            existing.snapshot.terminal
+        ):
+            log_event(
+                logger, logging.INFO, "codex.auth.login_superseded", account=account
             )
-            return state.snapshot
+            await self.login_cancel(account)
+        home = self._store.ensure_home(account)
+        state = _Login(snapshot=LoginSnapshot(state=LOGIN_PENDING))
+        self._logins[account] = state
+        state.task = asyncio.create_task(
+            self._run_login(account, home), name=f"codex-auth-login-{account}"
+        )
+        return state.snapshot
 
     def login_status(self, account: str) -> LoginSnapshot:
         state = self._logins.get(account)
@@ -389,12 +396,20 @@ class CredentialAuthority:
                 self._set_login(account, LoginSnapshot(state=LOGIN_FAILED, error="cancelled"))
                 raise
             except TimeoutError:
+                log_event(
+                    logger, logging.INFO, "codex.auth.login_failed",
+                    account=account, error="device login timed out",
+                )
                 self._set_login(
                     account,
                     LoginSnapshot(state=LOGIN_FAILED, error="device login timed out"),
                 )
                 return
             except Exception as exc:  # noqa: BLE001 -- one typed login failure
+                log_event(
+                    logger, logging.INFO, "codex.auth.login_failed",
+                    account=account, error=redaction.scrub_exception(exc),
+                )
                 self._set_login(
                     account,
                     LoginSnapshot(

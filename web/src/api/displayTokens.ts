@@ -8,7 +8,7 @@ import { api } from './client'
  */
 export interface AssistantTokenRow {
   id: string
-  scope: 'read' | 'act' | 'display'
+  scope: 'read' | 'act' | 'display' | 'device'
   label: string | null
   createdAt: string
   expiresAt: string
@@ -27,6 +27,15 @@ export function useDisplayTokens() {
     queryKey: TOKENS_KEY,
     queryFn: () => api.get<AssistantTokenRow[]>('/assistant/tokens'),
     select: (rows) => rows.filter((r) => r.scope === 'display' && r.revokedAt === null),
+  })
+}
+
+/** Unrevoked Android-app device tokens (minted by the app's handshake, never by this UI). */
+export function useDeviceTokens() {
+  return useQuery({
+    queryKey: TOKENS_KEY,
+    queryFn: () => api.get<AssistantTokenRow[]>('/assistant/tokens'),
+    select: (rows) => rows.filter((r) => r.scope === 'device' && r.revokedAt === null),
   })
 }
 

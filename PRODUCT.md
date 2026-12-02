@@ -22,7 +22,7 @@ hat is asking rather than around accounts or permission levels
 
 Situations: at the desk on a wide screen; on a phone or tablet anywhere on the Tailscale network,
 often one-handed; and a wall-mounted **kiosk** display that nobody touches (`?kiosk=1`, read-only,
-ten-foot type scale). Mobile is still the web app — there is no native app and none is planned.
+ten-foot type scale). On a phone the product is still the web app; the Android app (`android/`) is a thin native shell that hosts the chosen server's web UI in a WebView and adds what a browser can't (device-token sign-in via the Keystore, then push, voice and share in later plans). Parity is automatic because it renders the same SPA.
 
 **Routine jobs** (confirmed): (1) *answer what needs me* — permission cards, decisions, holds,
 hand-backs — so agents keep moving; (2) *start and steer sessions* — write prompts, dispatch work,

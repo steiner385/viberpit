@@ -96,7 +96,11 @@ interrupts/answers on reconnect.
 
 **Non-goals** — Public internet exposure (the server binds loopback and is fronted by
 `tailscale serve`; public hosting/passkey auth is a later phase). Multi-user/multi-tenant
-UI. Native mobile apps — this is a responsive web app.
+UI. A *re-implemented* native client — mobile stays the responsive web app. The one native
+surface is the Android shell (`android/`, spec `docs/superpowers/specs/2026-12-02-android-app-design.md`):
+a WebView hosting this same SPA, signed in with a Keystore-held `device`-scope token (minted via
+`POST /api/assistant/tokens`, listed and revocable under Settings as "Android device"), talking to
+the SPA's own endpoints only. Gated by `VIBERPIT_DEVICE_TOKENS_ENABLED`.
 
 **Notes** — Mobile ergonomics are a heavily-churned, first-class concern, not an
 afterthought: dedicated PRs cover mobile-responsive account cards and session action

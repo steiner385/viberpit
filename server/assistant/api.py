@@ -18,6 +18,7 @@ from viberpit.selector import AllAccountsBusy
 from server.api.fleet_errors import FleetDispatchRefused, fleet_refusal_response
 from server.assistant.token import mint_user_token
 from server.audit import record_audit
+from server.auth.identity import human_gate_via
 from server.auth.middleware import current_identity
 from server import config
 from server.config import get_settings
@@ -29,6 +30,7 @@ from server.db.models import Session as DbSession
 from server.obs.metrics import assistant_feedback_total
 from server.sessions.model_policy import resolve_model_policy
 from server.sessions.notify_rules import is_expired
+from server.sessions.session_actions import ActionError, require_human
 from server.sessions.engine import AgentEngineUnavailable
 from server.sessions.types import ASSISTANT_KIND, ASSISTANT_PLACEHOLDER_NAME
 from server.time_iso import iso_utc
@@ -276,10 +278,26 @@ async def create_token(body: TokenCreateBody, request: Request,
     but the explicit check keeps that true even if a future allowlist edit forgets it."""
     if getattr(request.state, "via", None):
         return _err("ASSISTANT_RECURSION", "an assistant token cannot mint another token", 403)
-    if body.scope not in ("read", "act", "display"):
-        return _err("INVALID_SCOPE", "scope must be 'read', 'act' or 'display'", 422)
+    if body.scope not in ("read", "act", "display", "device"):
+        return _err("INVALID_SCOPE",
+                    "scope must be 'read', 'act', 'display' or 'device'", 422)
     if getattr(request.state, "scope", None) == "display":
         return _err("DISPLAY_SCOPE_FORBIDDEN", "a display session cannot mint tokens", 403)
+    if body.scope == "device" and not get_settings().device_tokens_enabled:
+        return _err("DEVICE_TOKENS_DISABLED", "device tokens are disabled on this server", 403)
+    if body.scope == "device":
+        # A device token is a 90-day credential: only a person at the UI may mint one,
+        # never a process on the edge host asserting an identity header to loopback
+        # (#2980). The same human-only gate the permission-rules routes use.
+        try:
+            require_human(identity, human_gate_via(request), action="mint a device token",
+                          code="DEVICE_MINT_HUMAN_ONLY")
+        except ActionError as exc:
+            return _err(exc.code, exc.message, exc.http)
+    if body.scope == "device" and not (body.label or "").strip():
+        # The label is the device's name in Settings › Devices — the only way to tell
+        # which phone to revoke.
+        return _err("DEVICE_LABEL_REQUIRED", "a device token needs a non-empty label", 422)
     max_days = get_settings().assistant_token_max_days
     if not (0 < body.ttlDays <= max_days):
         return _err("INVALID_TTL", f"ttlDays must be between 1 and {max_days}", 422)

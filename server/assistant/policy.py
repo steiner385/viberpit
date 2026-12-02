@@ -332,6 +332,32 @@ def display_route_allowed(method: str, path: str) -> bool:
     return method in ("GET", "HEAD") and not path.startswith(("/api/", "/ws"))
 
 
+# The native Android shell's device token (`scope="device"`, Android plan 1 Task 3):
+# the background surface only — answer a permission card, prompt a session, and the two
+# reads the app needs to bootstrap. A separate tuple on purpose, like the display list:
+# `route_allowed` never consults it and `device_route_allowed` never consults the
+# assistant/display lists, so a row added to one family is never inherited by another.
+# No `/permissions/{perm_id}/always` row: a device token cannot change permission rules
+# (Android spec §3), so a standing rule is refused here, not left to the route's human gate.
+DEVICE_ROUTE_ALLOW: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (m, re.compile(p + r"$")) for m, p in [
+        ("POST", _S + r"/permissions/[A-Za-z0-9-]+"),
+        ("POST", _S + r"/prompt"),
+        ("GET", r"/api/config"),
+        ("GET", r"/api/auth/me"),
+    ]
+)
+
+
+def device_route_allowed(method: str, path: str) -> bool:
+    """Whether a device-scoped token may call ``method path``: the closed
+    ``DEVICE_ROUTE_ALLOW`` list and nothing else — unlike a display session there is no
+    SPA-shell fallback, since a device token is only ever sent by native code."""
+    path = path.split("?", 1)[0]
+    method = method.upper()
+    return any(m == method and rx.match(path) for m, rx in DEVICE_ROUTE_ALLOW)
+
+
 def route_allowed(method: str, path: str, *, operator: bool = False) -> bool:
     path = path.split("?", 1)[0]
     method = method.upper()
