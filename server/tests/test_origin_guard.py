@@ -174,3 +174,41 @@ def test_public_origin_port_mismatch_warns_once(monkeypatch, caplog):
         next(m.message for m in caplog.records)) == 1
     assert "port_mismatch" in caplog.text
     o._warned_mismatch.clear()
+
+
+def _warned(monkeypatch, caplog, *, public: str, origin: str, host: str,
+            allowed: str = "") -> str:
+    """Run one allowed write through the guard; the warning text logged, or ''."""
+    import logging
+    from server.auth import origin as o
+    monkeypatch.setenv("VIBERPIT_PUBLIC_ORIGIN", public)
+    monkeypatch.setenv("VIBERPIT_ALLOWED_ORIGINS", allowed)
+    o._warned_mismatch.clear()
+    scope = {"type": "http", "method": "POST", "headers": [
+        (b"origin", origin.encode()), (b"host", host.encode())]}
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="server.auth.origin"):
+        assert o.scope_refusal(scope) is None
+    o._warned_mismatch.clear()
+    return caplog.text
+
+
+def test_same_origin_request_on_another_port_warns_of_public_origin_port(monkeypatch, caplog):
+    """dobby (#3336): the browser is on ``tailscale serve`` :8443 and never sends the
+    configured :443 origin, so the outright-trust check above stays silent while the
+    one-tap callback (built from the origin) 502s at whatever owns :443."""
+    text = _warned(monkeypatch, caplog, public="https://h.ts.net",
+                   origin="https://h.ts.net:8443", host="h.ts.net:8443")
+    assert "port_mismatch" in text and "h.ts.net:8443" in text
+
+
+def test_public_origin_naming_the_served_port_does_not_warn(monkeypatch, caplog):
+    assert _warned(monkeypatch, caplog, public="https://h.ts.net:8443",
+                   origin="https://h.ts.net:8443", host="h.ts.net:8443") == ""
+
+
+def test_allowlisted_origin_on_another_port_does_not_warn(monkeypatch, caplog):
+    """A preview origin the operator listed is a deliberate second port, not a misconfig."""
+    assert _warned(monkeypatch, caplog, public="https://h.ts.net:8443",
+                   origin="https://h.ts.net:5199", host="h.ts.net:5199",
+                   allowed="https://h.ts.net:5199") == ""
