@@ -53,9 +53,7 @@ jobs:
           # Anything other than a PR (i.e. a push to master) always builds: the
           # e2e/lighthouse baselines and the deploy watchers expect master runs.
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "web=true" >> "$GITHUB_OUTPUT"
-            echo "py=true" >> "$GITHUB_OUTPUT"
-            echo "android=true" >> "$GITHUB_OUTPUT"
+            { echo "web=true"; echo "py=true"; echo "android=true"; } >> "$GITHUB_OUTPUT"
             echo "not a pull_request -> web=true py=true android=true"
             exit 0
           fi
@@ -93,9 +91,7 @@ jobs:
           else
             android=false
           fi
-          echo "web=$web" >> "$GITHUB_OUTPUT"
-          echo "py=$py" >> "$GITHUB_OUTPUT"
-          echo "android=$android" >> "$GITHUB_OUTPUT"
+          { echo "web=$web"; echo "py=$py"; echo "android=$android"; } >> "$GITHUB_OUTPUT"
           echo "web=$web py=$py android=$android ($(wc -l <<<"$changed") changed files)"
 
   # lint-and-test used to run everything (ruff, mypy, core tests, server tests)
