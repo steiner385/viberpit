@@ -258,7 +258,8 @@ and installing host files").
    the new primary's Postgres log for apply errors (`logical replication … error`) daily.
 3. **Runtime checkout and units, staged.** On the new primary, as `tony`, create the deploy
    checkout `/home/tony/GitHub/viberpit-deploy` (`git clone` from the same GitHub remote the old
-   primary's checkout uses, then `git checkout --detach <SHA>`) at the SHA the old primary's
+   primary's checkout uses, then `git checkout -B master <SHA>` and
+   `git branch --set-upstream-to=origin/master master`) at the SHA the old primary's
    `/home/tony/GitHub/viberpit-deploy` runs (`git -C /home/tony/GitHub/viberpit-deploy rev-parse HEAD`
    there), build its own `.venv` (`pip install -e '.[server]'` inside it) and `web/dist`. Confirm
    `/home/tony/GitHub/viberpit-deploy/.venv/bin/python -c "import viberpit; print(viberpit.__file__)"`
@@ -276,7 +277,12 @@ and installing host files").
    (review each: e.g. `viberpit.service.d/90-codex-auth.conf`, `remote.conf`, `loopback-bind.conf`,
    and the dedicated-env `viberpit-daemon.service.d/env-file.conf`, onboarding runbook § "Env
    collision"). Do not stage the old primary's `PYTHONPATH` line: the new checkout has its own venv.
-   Add `/etc/systemd/system/viberpit-daemon.service.d/require-mounts.conf` to
+   Stage the daemon's Codex runner drop-in as `viberpit-daemon.service.d/zz-codex-auth.conf`
+   (`[Service]` / `EnvironmentFile=/etc/viberpit/codex-runner.env`), as on the old primary:
+   drop-ins apply in name order, and `env-file.conf` resets `EnvironmentFile=`, so thready's
+   existing `90-codex-auth.conf` would sort before the reset and lose `codex-runner.env`.
+   Add both `/etc/systemd/system/viberpit-daemon.service.d/require-mounts.conf` and
+   `/etc/systemd/system/viberpit-daemon.service.d/90-codex-auth.conf` to
    `/root/primary-migration/staged/thready.remove`.
 4. **Env, staged.** Build the new primary's `viberpit.env`, `daemon.env`, `daemon-endpoint.env`,
    `codex-edge.env` and `codex-runner.env` under `/root/primary-migration/staged/thready/etc/viberpit/`
@@ -483,8 +489,9 @@ script and the held authority unit can stay (inert). No live config path changed
    `git -C /home/tony/GitHub/viberpit-deploy rev-parse HEAD` equals the old primary's deployed SHA
    (if a deploy landed since stage 2: check out that SHA, rebuild `.venv` and `web/dist`). Then on
    every host run the install block (§ "Staging and installing host files"). What it installs:
-   - **New primary:** the staged local `viberpit-daemon.service` replaces the worker unit (its
-     `viberpit-daemon.service.d/90-codex-auth.conf` stays); `require-mounts.conf` removed; its
+   - **New primary:** the staged local `viberpit-daemon.service` replaces the worker unit;
+     `env-file.conf` and `zz-codex-auth.conf` added; `90-codex-auth.conf` and
+     `require-mounts.conf` removed; its
      staged edge, controller and health units; its staged env files (role primary). The
      `viberpit-mounts.service.d/source.conf` drop-in (archives stay on the old primary for now):
      ```ini
@@ -520,13 +527,17 @@ script and the held authority unit can stay (inert). No live config path changed
      env) → `https://thready.tail0dd570.ts.net:8442`.
 
    After installing, re-run the step-4 key check of stage 2 against each host's live
-   `/etc/viberpit/*.env` (the old primary's unused edge `viberpit.env` is exempt).
+   `/etc/viberpit/*.env` (the old primary's unused edge `viberpit.env` is exempt). On the new
+   primary, `systemctl show -p EnvironmentFiles --value viberpit-daemon.service` must list
+   `/etc/viberpit/daemon-endpoint.env`, `/etc/viberpit/daemon.env` **and**
+   `/etc/viberpit/codex-runner.env`; a missing one → fix the drop-in names before step 6.
 
    **If step 5 fails partway** (before step 6.1 releases the new authority; no write has reached
    the new primary): on every host where the install block ran, run its **undo** block; on the old
    primary, for each of the three directories, `rmdir` the empty mountpoint (it is not mounted
-   yet) and `mv "/home/tony/$d.pre-thready-20261202" "/home/tony/$d"`; `systemctl daemon-reload`
-   everywhere; then the **NO-GO** path above (old primary's authority released, its daemon, edge,
+   yet) and `mv "/home/tony/$d.pre-thready-20261202" "/home/tony/$d"`, and
+   `sudo systemctl disable viberpit-mounts.service` there (a no-op unless it was enabled);
+   `systemctl daemon-reload` everywhere; then the **NO-GO** path above (old primary's authority released, its daemon, edge,
    controller and health timer `enable --now`).
 
 6. **Start**, in order:
@@ -538,9 +549,22 @@ script and the held authority unit can stay (inert). No live config path changed
    2. Old primary: `systemctl enable --now viberpit-mounts.service`, then
       `systemctl enable --now viberpit-daemon.service`. Workers: mounts, then daemon. New primary:
       `systemctl enable --now viberpit-mounts.service` (the archive mount).
-   3. Fleet registry: `PUT /api/fleet/hosts/<host>` for every changed endpoint, `sshHost` or
-      `repoPath` (`PUT`, not `PATCH`). `repoPath` for the new primary and the old primary is
-      `/home/tony/GitHub/viberpit-deploy`; other workers keep `/home/tony/GitHub/viberpit`.
+   3. Fleet registry (`PUT`, not `PATCH`):
+      1. Record the current `dobby` and `thready` rows first (`GET /api/fleet/hosts`; keep their
+         `sshHost` and `repoPath` in `/root/primary-migration/fleet-rows-before.json`): rollback
+         step 6 restores them.
+      2. On the new primary confirm the edge's user can reach the old primary:
+         `sudo -u tony ssh -o BatchMode=yes tony@100.102.11.121 true` exits 0.
+      3. `PUT /api/fleet/hosts/dobby` with
+         `{"sshHost": "tony@100.102.11.121", "repoPath": "/home/tony/GitHub/viberpit-deploy"}`.
+      4. `PUT /api/fleet/hosts/thready` with
+         `{"sshHost": "", "repoPath": "/home/tony/GitHub/viberpit-deploy"}`: an empty string stores
+         NULL, i.e. local (JSON `null` is ignored).
+      5. Any other changed endpoint the same way; other workers keep
+         `repoPath` `/home/tony/GitHub/viberpit`.
+
+      dobby may show unit-drift warnings on deploys from now on (its hand-made daemon unit differs
+      from the template): expected.
    4. `restore_deploy` on each daemon; inspect every failed or replayed result; check
       `resume_recovery_status`. A lease denial can be correct if another host owns the session.
 7. **Address.** Point `svc:viberpit` at the new primary's `:8787`. On the old primary,
@@ -596,12 +620,17 @@ Rollback after step 6 (the new primary has taken writes, so its data is now auth
    `mv "/home/tony/$d.pre-thready-20261202" "/home/tony/$d"`. On the new primary, move its local
    copies aside (never delete) so its worker mounts get empty mountpoints:
    `for d in .claude-accounts .claude avd-golden; do mv "/home/tony/$d" "/home/tony/$d.post-primary-<date>" && install -d -o tony -g tony "/home/tony/$d"; done`.
+   On the old primary also `sudo systemctl disable viberpit-mounts.service`: its script defaults
+   the source to dobby, so a reboot would SSHFS-mount dobby's own store over itself.
 6. On the old primary: **release** its Codex authority (the new primary's is held), then
    `systemctl enable --now viberpit-daemon.service` (role primary again after the undo), then
    `systemctl enable --now viberpit.service viberpit-deploy-controller.service viberpit-health.timer`.
    On the new primary: `systemctl enable --now viberpit-daemon.service` (the restored worker unit;
    its mounts come back via `require-mounts.conf`). Then workers' mounts and daemons.
-   `restore_deploy` + `resume_recovery_status` as in step 6; revert the fleet `repoPath` rows;
+   `restore_deploy` + `resume_recovery_status` as in step 6. Fleet rows, from
+   `fleet-rows-before.json`: `PUT /api/fleet/hosts/dobby` with `{"sshHost": ""}` (local again) and
+   its recorded `repoPath`; `PUT /api/fleet/hosts/thready` with its recorded `sshHost` and
+   `"repoPath": "/home/tony/GitHub/viberpit"`;
    point `svc:viberpit` back at the old primary's `:8787` (or restore its `:8443` serve).
 
 ---
