@@ -165,8 +165,9 @@ only place where web and native meet, so it is where parity is defined and teste
 - **Native rendering:** one Android notification channel per `kind`, so the user sets sound and
   Do-Not-Disturb behaviour per type. Notifications group per session. `MessagingStyle` with a
   reply action, which also makes them work in **Android Auto**.
-- **Actions:** permission → Approve / Deny (and Approve always, mirroring
-  `POST /api/sessions/{id}/permissions/{perm_id}/always`); hand-back → inline text Reply (posts to
+- **Actions:** permission → Approve / Deny (**Approve always is deferred**: it would mirror
+  `POST /api/sessions/{id}/permissions/{perm_id}/always`, which the device token cannot reach, so
+  Plan 2 ships Approve / Deny only — always-allow stays in the app); hand-back → inline text Reply (posts to
   `/prompt`); decision → open in app (decisions have options; too rich for a shade action).
 - **Live progress:** moved to Plan 3 (needs the foreground service that holds the live connection);
   not shipped with Plan 2.
