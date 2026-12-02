@@ -46,6 +46,8 @@ EVENT_CLASSES: frozenset[str] = frozenset(
         "ci_systemic_red",
         "ci_spend_alarm",
         "mcp_auth_needed",
+        # A permission card is waiting (Android Plan 2): actionable Approve/Deny.
+        "permission_needed",
     }
 )
 

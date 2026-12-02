@@ -93,21 +93,99 @@ async def _webpush_sink(payload: dict, *, sender=webpush) -> None:
             await db.commit()
 
 
-async def notify(title: str, body: str, *, url: str | None = None) -> None:
-    """Fan a notification out to all sinks (webhook + web-push). Fire-and-forget; never raises."""
+#: The longest body a push payload carries (Android Plan 2 global constraint): a
+#: bounded summary, never a dump. Applied to every Web Push payload.
+PUSH_BODY_MAX = 140
+
+
+def _bounded_body(body: str) -> str:
+    return body if len(body) <= PUSH_BODY_MAX else body[:PUSH_BODY_MAX - 1] + "…"
+
+
+def notification_tag(event_class: str, session_id: str | None,
+                     kind_fields: dict | None = None) -> str | None:
+    """The deterministic ``tag`` of a notification — the ONE place the formats live, so
+    a later push (an update, or :func:`notify_cleared`) can name the same notification.
+    None when the event has nothing stable to key on: the client then falls back to
+    its generic tag, as every push did before tags existed."""
+    fields = kind_fields or {}
+    if event_class == "permission_needed" and fields.get("permId"):
+        return permission_tag(str(fields["permId"]))
+    if event_class == "decision_needed":
+        if fields.get("proposalId"):
+            return f"decision:{fields['proposalId']}"
+        if fields.get("product"):
+            return f"decision:product:{fields['product']}"
+        return None
+    if not session_id:
+        return None
+    if event_class == "needs_input":
+        return f"session:{session_id}:needs"
+    if event_class == "session_ended":
+        return f"session:{session_id}:done"
+    if event_class == "pr_broke":
+        return f"pr:{session_id}"
+    return None
+
+
+def permission_tag(perm_id: str) -> str:
+    return f"perm:{perm_id}"
+
+
+def _structured_fields(event_class: str, session_id: str | None,
+                       kind_fields: dict | None) -> dict:
+    """The structured keys a push payload carries beyond title/body/url (Android Plan
+    2): ``kind`` (= the event class), ``sessionId``, ``tag`` and the per-kind
+    ``kind_fields``. The web service worker ignores the keys it does not use."""
+    fields: dict = {"kind": event_class}
+    if session_id:
+        fields["sessionId"] = session_id
+    if event_class == "needs_input":
+        fields["handBack"] = False
+    fields.update(kind_fields or {})
+    tag = notification_tag(event_class, session_id, kind_fields)
+    if tag:
+        fields["tag"] = tag
+    return fields
+
+
+def _webpush_payload(title: str, body: str, url: str | None,
+                     fields: dict | None) -> dict:
+    """The one Web Push payload shape: the structured ``fields`` plus title, a bounded
+    body and the in-app deep-link. title/body/url always win over a same-named field."""
+    payload = {**(fields or {}), "title": title, "body": _bounded_body(body)}
+    if url:
+        payload["url"] = url
+    return payload
+
+
+async def notify(title: str, body: str, *, url: str | None = None,
+                 fields: dict | None = None) -> None:
+    """Fan a notification out to all sinks (webhook + web-push). Fire-and-forget; never raises.
+
+    ``fields`` are the structured push keys (:func:`_structured_fields`); the
+    webhook keeps its plain {title, body, url} shape."""
     try:
         # ``url`` is the in-app deep-link, not the webhook endpoint — pass it as
         # the payload link so the webhook target stays config.PUSH_WEBHOOK_URL.
         await push(title, body, link=url)
     except Exception:
         log.warning("notify.webhook_failed", exc_info=True)
-    payload = {"title": title, "body": body}
-    if url:
-        payload["url"] = url
     try:
-        await _webpush_sink(payload)
+        await _webpush_sink(_webpush_payload(title, body, url, fields))
     except Exception:
         log.warning("notify.webpush_failed", exc_info=True)
+
+
+async def notify_cleared(tag: str) -> None:
+    """Tell every subscription to drop the notification with ``tag`` (a permission
+    card answered, here or on another device). Bypasses the notification rules: a
+    clear is never noise, and a rule that let the original through must not be able
+    to strand it. Fire-and-forget; never raises."""
+    try:
+        await _webpush_sink({"kind": "clear", "tag": tag})
+    except Exception:
+        log.warning("notify_cleared.webpush_failed", exc_info=True)
 
 
 def _deliver_channel(url: str, headers: dict | None, payload: dict, opener) -> None:
@@ -132,6 +210,7 @@ async def notify_event(
     critical: bool = False,
     fanout_when_unconfigured: bool = True,
     orch: "SessionOrchestrator | None" = None,
+    kind_fields: dict | None = None,
 ) -> None:
     """Route a *classified* event through the user's notification rules (#602).
 
@@ -151,6 +230,11 @@ async def notify_event(
     notify_event call similarly finds no assistant record for an identity whose
     thread lives on the primary and just fails open the same way.
 
+    ``kind_fields`` are the per-kind structured push keys (Android Plan 2:
+    ``permId``/``tool``/``dangerous``, ``proposalId``, ``handBack``), merged with
+    ``kind``/``sessionId``/``tag`` into every Web Push payload this event sends.
+    Never put a secret or a tool input here: the payload leaves the host.
+
     Loads rules/channels/quiet-hours from the DB, evaluates the pure routing
     engine, and delivers to web-push or a webhook channel accordingly. Fails
     OPEN to the legacy fanout (:func:`notify`) on any routing error, so a bug in
@@ -164,6 +248,7 @@ async def notify_event(
         Event, is_watch_rule, localize_now, plan, plan_watches, rule_view_from_row,
     )
 
+    fields = _structured_fields(event_class, session_id, kind_fields)
     try:
         async with db_session() as db:
             rows = (await db.execute(select(NotificationRule))).scalars().all()
@@ -190,14 +275,14 @@ async def notify_event(
         watch_decisions = plan_watches(ev, rules, q_start, q_end, now_local)
     except Exception:
         log.warning("notify_event.routing_failed", exc_info=True)
-        await notify(title, body, url=url)  # fail open to legacy fanout
+        await notify(title, body, url=url, fields=fields)  # fail open to legacy fanout
         return
 
     # Watches are additive (#3181): routing delivers as if no watch existed, then
     # every armed matching watch gets its drawer notice. One web push per event, not
     # one per sink — a watch only pushes when routing did not already.
     pushed = await _deliver_routed(decision, channels, title, body, url,
-                                   fanout_when_unconfigured)
+                                   fanout_when_unconfigured, fields)
     for wd in watch_decisions:
         if not wd.deliver:
             continue
@@ -207,23 +292,25 @@ async def notify_event(
         owner_session_id = (owner_session_by_rule.get(wd.rule_id)
                             if wd.rule_id is not None else None)
         await _deliver_assistant_notice(
-            wd, event_class, title, body, url, orch, owner_session_id, push=not pushed)
+            wd, event_class, title, body, url, orch, owner_session_id, push=not pushed,
+            fields=fields)
         pushed = True
 
 
 async def _deliver_routed(decision, channels: dict, title: str, body: str,
-                          url: str | None, fanout_when_unconfigured: bool) -> bool:
+                          url: str | None, fanout_when_unconfigured: bool,
+                          fields: dict | None = None) -> bool:
     """Deliver the routing half of notify_event. Returns whether a web push was
     attempted, so the watch half does not push the same event a second time."""
     if not decision.deliver:
         return False
     if decision.action == "default":
         if fanout_when_unconfigured:
-            await notify(title, body, url=url)  # no rules configured → legacy fanout
+            await notify(title, body, url=url, fields=fields)  # no rules → legacy fanout
             return True
         return False
     if decision.action == "push":
-        await _push_payload(title, body, url)
+        await _push_payload(title, body, url, fields)
         return True
     if decision.action == "channel" and decision.channel_id:
         chan = channels.get(decision.channel_id)
@@ -240,12 +327,10 @@ async def _deliver_routed(decision, channels: dict, title: str, body: str,
     return False
 
 
-async def _push_payload(title: str, body: str, url: str | None) -> None:
-    payload = {"title": title, "body": body}
-    if url:
-        payload["url"] = url
+async def _push_payload(title: str, body: str, url: str | None,
+                        fields: dict | None = None) -> None:
     try:
-        await _webpush_sink(payload)
+        await _webpush_sink(_webpush_payload(title, body, url, fields))
     except Exception:
         log.warning("notify_event.webpush_failed", exc_info=True)
 
@@ -270,7 +355,7 @@ async def _assistant_identity(owner_session_id: str,
 async def _deliver_assistant_notice(
     decision, event_class: str, title: str, body: str, url: str | None,
     orch: "SessionOrchestrator | None", owner_session_id: str | None,
-    *, push: bool = True,
+    *, push: bool = True, fields: dict | None = None,
 ) -> None:
     """Deliver one fired watch (Task 8.4, spec v2 §4.7 Pack N): web push unless
     the event already pushed (``push=False``; the spec's "Web push is sent
@@ -279,7 +364,7 @@ async def _deliver_assistant_notice(
     Never raises — every step is independently best-effort, matching the rest of
     this module."""
     if push:
-        await _push_payload(title, body, url)
+        await _push_payload(title, body, url, fields)
 
     if owner_session_id is not None:
         try:

@@ -1412,6 +1412,11 @@ class SessionOrchestrator:
         self._assistant_backfill_delay_s = 60.0
         self._registry = PermissionRegistry()
         self._registry.rule_gate = StandingRuleGate(self._rule_facts)
+        # Every card pushes `permission_needed` and clears it once answered (Android
+        # Plan 2). perm_id -> the card's in-flight push, so its clear follows it.
+        self._registry.on_card = self._on_permission_card
+        self._registry.on_settled = self._on_permission_settled
+        self._perm_push_tasks: dict[str, asyncio.Task] = {}
         self._custom_driver_registry = driver_registry is not None
         self._engine_registry = driver_registry or AgentDriverRegistry(
             self._default_driver_factories())
@@ -11276,10 +11281,49 @@ class SessionOrchestrator:
                     account=getattr(rec, "account", None),
                     automation=getattr(rec, "origin", None),
                     session_id=session_id,
-                    url=f"/session/{session_id}", orch=self)
+                    url=f"/session/{session_id}", orch=self,
+                    kind_fields={"handBack": bool(ask) or status == "handed_back"})
         else:
             self._pushed.discard(session_id)
         await self._maybe_notify_session_finished(session_id, status)
+
+    def _on_permission_card(self, perm_id: str, session_id: str, tool: str) -> None:
+        """PermissionRegistry ``on_card`` hook: push the new card off the caller's path."""
+        self._perm_push_tasks[perm_id] = self._spawn(
+            self._notify_permission_card(perm_id, session_id, tool),
+            name=f"permission_push:{perm_id}")
+
+    def _on_permission_settled(self, perm_id: str) -> None:
+        """PermissionRegistry ``on_settled`` hook: clear the card's notification on
+        every device, off the resolving call (it must never block or raise into it)."""
+        prior = self._perm_push_tasks.pop(perm_id, None)
+        self._spawn(self._clear_permission_card(perm_id, prior),
+                    name=f"permission_clear:{perm_id}")
+
+    async def _notify_permission_card(self, perm_id: str, session_id: str, tool: str) -> None:
+        """One ``permission_needed`` push, through the rules like every other alert.
+        The payload names the tool, never its input; ``dangerous`` is the registry's
+        own classification (``PermissionRegistry.DANGEROUS``), not a second one."""
+        rec = self._records.get(session_id)
+        name = rec.name if rec else session_id
+        await push_mod.notify_event(
+            "permission_needed", f"{brand.NAME} — permission needed",
+            f"{name}: wants to use {tool}",
+            repo=getattr(rec, "repo", None), account=getattr(rec, "account", None),
+            automation=getattr(rec, "origin", None), session_id=session_id,
+            url=f"/session/{session_id}", fanout_when_unconfigured=True, orch=self,
+            kind_fields={"permId": perm_id, "tool": tool,
+                         "dangerous": tool in PermissionRegistry.DANGEROUS})
+
+    @staticmethod
+    async def _clear_permission_card(perm_id: str, prior: asyncio.Task | None) -> None:
+        # A card answered within milliseconds would otherwise race its own push and
+        # strand a notification for a card that no longer exists. asyncio.wait never
+        # raises the push's outcome into this task, and our own cancellation still
+        # propagates.
+        if prior is not None and not prior.done():
+            await asyncio.wait({prior})
+        await push_mod.notify_cleared(push_mod.permission_tag(perm_id))
 
     async def _maybe_notify_session_finished(self, session_id: str, status: str) -> None:
         """Fire `session_ended` when a session hands a turn back (#1354 kind="session"
@@ -18473,9 +18517,12 @@ class SessionOrchestrator:
         from server.pm.repo_project import primary_repo_for_slug
         async with db_session() as db:
             repo = await primary_repo_for_slug(db, slug)
+        # A digest spans the product's held decisions, so it carries no single
+        # proposalId: its tag is per product, and the next digest replaces it.
         await push_mod.notify_event("decision_needed", title, body, repo=repo,
                                     automation=automation, url=url,
-                                    fanout_when_unconfigured=True, orch=self)
+                                    fanout_when_unconfigured=True, orch=self,
+                                    kind_fields={"product": slug})
 
     # ------------------------------------------------------------------
     # Needs-you Hygiene control loop (design 2026-10-14 §2)
@@ -28539,7 +28586,7 @@ class SessionOrchestrator:
             f"{name}: child session waiting on an answer, and {why} — answer it directly",
             repo=getattr(rec, "repo", None), account=getattr(rec, "account", None),
             automation=getattr(rec, "origin", None), session_id=child_id,
-            url=f"/session/{child_id}", orch=self)
+            url=f"/session/{child_id}", orch=self, kind_fields={"handBack": True})
 
     async def reply_to_child_session(self, parent_id: str, *, child_session_id: str,
                                      message: str, identity: str) -> dict:
