@@ -27,7 +27,7 @@ PostgreSQL 16 logical replication, rsync, Tailscale Services, the daemon drain/s
 - Only the `ccswitch` database moves. dobby's Postgres cluster and its ~90 other databases stay.
 - Never two live credential authorities: thready's `viberpit-codex-auth` stays disabled **and
   held** (hold drop-in `ConditionPathExists=/etc/viberpit/codex-auth.ACTIVE`; `systemctl mask`
-  fails on a unit file in `/etc`) until B3 step 6; dobby's primary daemon is stopped before thready's starts.
+  fails on a unit file in `/etc`) until runbook stage 3 step 6; dobby's primary daemon is stopped before thready's starts.
 - Never force-stop a turn. Drain not ready in 30 min → abort before stopping anything and reschedule.
 - Secrets are copied host-to-host with `sudo install -m600`, never printed, logged or committed.
 - New env keys use the `VIBERPIT_` prefix; no new `ccswitch`/`CCSWITCH_` spellings (brand ratchet).
@@ -43,13 +43,13 @@ PostgreSQL 16 logical replication, rsync, Tailscale Services, the daemon drain/s
    succeed and their daemons start; only archiving degrades. Pinned by A1
    `test_optional_path_failure_does_not_fail_the_unit`.
 2. **Sequences not carried by logical replication** → the first insert on thready hits a duplicate
-   key. Pinned by B3 step 4's sequence sync and its insert probe.
+   key. Pinned by runbook stage 3 step 4 (sequence sync and the `ci_test_result` insert probe).
 3. **Identity through the Tailscale Service proxy** → `/api/me` must still resolve the owner via
-   the service URL, or every UI request 401s. Pinned by B2 step 9's rehearsal check.
+   the service URL, or every UI request 401s. Pinned by runbook stage 2 step 9 (rehearsal `GET /api/me`).
 4. **dobby's desktop writing `~/.claude` through a cached mount** → #1005 torn reads. Pinned by
-   A1 `test_per_host_coherent_paths_override_applies_to_dot_claude` and B4's torn-read counter.
+   A1 `test_per_host_coherent_paths_override_applies_to_dot_claude` and runbook stage 4's torn-read counter line.
 5. **CI load starves the edge on thready** (load avg ~160 on 128 cores, 2026-12-02). Pinned by
-   A2 `test_primary_services_outweigh_user_slice` and B4's latency check.
+   A2 `test_primary_services_outweigh_user_slice` and runbook stage 4's edge p95 line.
 
 ---
 
@@ -143,20 +143,18 @@ on the edge host.
 
 **Part A gate:** all four `lint-and-test` steps plus `npm`-free (no web changes); PR ready +
 `gh pr merge --squash --auto`; then deploy through the controller and confirm both daemons and the
-edge report the SHA (`GET /api/deploy/status`). The new mount env is inert until a drop-in sets it.
+edge report the SHA (`GET /api/deploy/status`). The new mount env is inert until a drop-in sets it
+**and** the host's installed copy `/home/tony/bin-viberpit-mounts.sh` is reinstalled from the
+checkout (deploys never refresh it; an old copy ignores the new variables) — runbook stage 2 step 7.
 
 ---
 
 ## Part B — operator stages (main session, owner approval per stage)
 
-**Authoritative procedure:** `docs/runbooks/primary-host-migration.md` (Task A3). Where it differs
-from the steps below, the runbook wins. It adds four things this plan missed:
-- the Codex authority needs its own server cert for the new primary, plus copies of its CA dir,
-  `codex-auth.env` and the `codex-edge` identity;
-- the fleet CA copy also covers `ca3.srl`, `ca.pem` and `ca-bundle.pem`;
-- thready's Postgres is set to `wal_level=logical` at install, so the reverse replication needs
-  no later restart;
-- a rollback during the soak re-syncs dobby's sequences.
+**The procedure is `docs/runbooks/primary-host-migration.md` (Task A3); this plan does not repeat
+it.** Each B task below is an owner-approval gate, a pointer to the runbook stage that is the
+procedure, and only the plan-level notes the runbook does not carry. Stage mapping: runbook
+§ "Stage map".
 
 Every B task starts with: `AskUserQuestion` "Run stage Bn now?"; on no, stop. Logs tee to
 `/tmp/primary-migration-Bn.log`. Sanitized receipts go to `~/.local/state/viberpit-cutover/` on the
@@ -164,126 +162,41 @@ host they concern.
 
 ### Task B1: thready → dobby display (no outage)
 
-- [ ] Settings → Fleet → thready → Display = "dobby's desktop".
-- [ ] Start a thready session that runs `xeyes`; expected: window on dobby, chip
-  `→ dobby: bridge up`. Fallback reason recorded? → follow `display-bridge.md` § 5.
-- [ ] Rollback: set Display back to "Local".
+- [ ] Gate: owner approves B1.
+- [ ] Procedure: runbook § "Stage 1 — new primary → display target".
 
 ### Task B2: Build thready's primary side (no outage)
 
-Nothing here serves traffic or mints credentials.
-
-- [ ] 1. **Postgres 16 on thready**: install `postgresql-16`, tailnet-only `listen_addresses`,
-  `pg_hba` `/32` for dobby, rocky, thready (`ccswitch` role, scram), host-local priority drop-in
-  (A2). Create role `ccswitch` and empty DB `ccswitch` with dobby's locale/encoding; load schema
-  with `pg_dump --schema-only` from dobby.
-- [ ] 2. **Logical replication**: on dobby set `wal_level=logical` (needs a Postgres restart —
-  schedule it when nothing is mid-turn; it blips every daemon's DB pool); `CREATE PUBLICATION
-  viberpit_move FOR ALL TABLES` in `ccswitch`; on thready `CREATE SUBSCRIPTION viberpit_move ...`.
-  Expected: `pg_stat_subscription` streaming; initial copy of 66 GB completes; lag < 5 s steady.
-- [ ] 3. **Runtime**: thready's checkout at the deployed SHA, venv, `web/dist` built. Install
-  `viberpit.service`, `viberpit-deploy-controller.service`, `viberpit-health.timer` and the local
-  `viberpit-daemon.service` template **not enabled**; keep the remote daemon unit running.
-- [ ] 4. **Env**: build thready's `viberpit.env`, `daemon.env`, `daemon-endpoint.env` from dobby's
-  (copied root-to-root, `0600`), changing only: `VIBERPIT_DB_URL` → thready local,
-  `VIBERPIT_PUBLIC_ORIGIN=https://viberpit.tail0dd570.ts.net`,
-  `VIBERPIT_SESSIOND_ENDPOINT=https://thready.tail0dd570.ts.net:9443`, role primary.
-  Same `VIBERPIT_MASTER_KEY` and session secret.
-- [ ] 5. **Codex authority**: per `codex-credential-authority.md` — `ccswitch-auth` user, pinned
-  binary, real version/schema probe passes; unit installed then
-  held per the runbook § "Holding the Codex authority" (hold drop-in, no marker, `disable --now`).
-  Expected: the runbook's hold check passes without starting anything (drop-in in `DropInPaths`,
-  condition line in `systemctl cat`, no marker, `disabled`, `inactive`).
-- [ ] 6. **CA**: copy `ca3.pem`/`ca3.key` to thready `/etc/viberpit/tls` (root, `0600` key); mint
-  thready's server cert for `thready.tail0dd570.ts.net` and edge client cert (CN=edge) with
-  onboarding Option A; verify against ca3 with the runbook's strict check. Copy
-  `/mnt/hdd-storage/ccswitch-ca` to thready `/var/lib/viberpit/ca-backup` (root `0700`).
-- [ ] 7. **Mount drop-ins staged, not applied**: write (not reload) the B3 drop-ins under
-  `/root/primary-migration/dropins/<host>/` for rocky, dobby and thready (contents in B3 step 5).
-- [ ] 8. **Pre-warm rsync** of `~/.claude-accounts`, `~/.claude`, `~/avd-golden` and
-  `/var/lib/ccswitch-codex-auth` to thready (`rsync -aHAX --numeric-ids --delete`), as staging
-  copies under `/home/tony/.primary-migration-staging/` — never onto live paths yet (thready's
-  live paths are SSHFS mounts until B3).
-- [ ] 9. **Tailscale Service + rehearsal**: admin console — define `svc:viberpit`, tag thready,
-  grant the owner. Start thready's edge on `:8788` against an **empty scratch DB**
-  `ccswitch_rehearsal` (never the subscriber `ccswitch`: the edge writes at startup, and the
-  subscriber's fleet rows would let it reach the live daemons), with
-  `VIBERPIT_ASSISTANT_ENABLED=false` and automations/Backlog Runner off. Serve it via
-  `tailscale serve --service=svc:viberpit --https=443 http://127.0.0.1:8788`. Expected from the
-  owner's phone: UI loads at `https://viberpit.tail0dd570.ts.net`, `GET /api/me` returns the owner
-  login (Review Focus 3). Then stop the edge and the service serve, and drop `ccswitch_rehearsal`.
-- [ ] Rollback: `systemctl disable` everything installed, drop subscription/publication, remove
-  staging copies. Nothing live changed.
+- [ ] Gate: owner approves B2. Precondition: Part A merged and deployed to every host.
+- [ ] Procedure: runbook § "Stage 2 — build the new primary's side", steps 0–9, with § "Staging
+  and installing host files" (nothing installed over a live path) and § "Holding the Codex
+  authority".
+- [ ] Plan note: the step 9 rehearsal is the Review Focus 3 check (`GET /api/me` through the
+  service name).
 
 ### Task B3: The swap (the one outage, owner present)
 
-- [ ] 1. Pause: deploy controller, `viberpit-health.timer` (dobby), `viberpit-daemon-ensure.timer`
-  (rocky, thready), Backlog Runner and automations (UI kill switches).
-- [ ] 2. `begin_drain` on all three daemons; poll `drain_status` until ready, zero busy/condensing.
-  30-min cap → abort (undo step 1). Then `snapshot_deploy` on each; store under `/root/primary-migration/`.
-- [ ] 3. Stop on dobby: `viberpit`, `viberpit-deploy-controller`, `viberpit-codex-auth`,
-  `viberpit-daemon`; stop rocky's and thready's daemons; stop `viberpit-mounts` on rocky and thready.
-- [ ] 4. **Data**: Postgres — wait `pg_stat_subscription` lag 0; `ALTER SUBSCRIPTION ... DISABLE`;
-  copy every sequence's `last_value` dobby → thready (`setval`); `DROP SUBSCRIPTION`. Verify row
-  counts of `sessions`, `session_events`, `ci_test_result` match; probe: insert + delete one row in
-  `sessions` on thready succeeds (Review Focus 2). Files — final `rsync -aHAX --numeric-ids --delete`
-  dobby → thready live paths for `~/.claude-accounts`, `~/.claude`, `~/avd-golden`,
-  `/var/lib/ccswitch-codex-auth`; check `~/.claude/CLAUDE.md` is still the symlink into the store.
-- [ ] **GO/NO-GO** (owner): counts match, probe passed, rsync exit 0. NO-GO → start dobby's
-  original units, re-enable timers; done.
-- [ ] 5. **Roles + mounts** (install the staged drop-ins, `daemon-reload`):
-  - thready: daemon unit → local template, env role primary; remove `require-mounts.conf`;
-    `viberpit-mounts` drop-in `VIBERPIT_MOUNT_PATHS=/mnt/hdd-storage`,
-    `VIBERPIT_MOUNT_SOURCE_HOST=tony@100.102.11.121`,
-    `VIBERPIT_MOUNT_OPTIONAL_PATHS=/mnt/hdd-storage`.
-  - dobby: daemon unit → remote template, env role worker + `VIBERPIT_DB_URL` → thready; install
-    `viberpit-mounts` + `require-mounts.conf`; drop-in `VIBERPIT_MOUNT_SOURCE_HOST=tony@100.65.135.111`,
-    `VIBERPIT_MOUNT_PATHS="/home/tony/.claude-accounts /home/tony/.claude /home/tony/avd-golden"`,
-    `VIBERPIT_MOUNT_COHERENT_PATHS="/home/tony/.claude-accounts /home/tony/.claude"`. Move dobby's
-    local `~/.claude-accounts`, `~/.claude`, `~/avd-golden` aside to `*.pre-thready-20261202`
-    (not deleted) so the mountpoints are empty.
-  - rocky: drop-in `VIBERPIT_MOUNT_SOURCE_HOST=tony@100.65.135.111`,
-    `VIBERPIT_MOUNT_PATH_SOURCES=/mnt/hdd-storage=tony@100.102.11.121`,
-    `VIBERPIT_MOUNT_OPTIONAL_PATHS=/mnt/hdd-storage`; `VIBERPIT_DB_URL` → thready.
-  - Codex runner/edge env on every host → thready authority endpoint.
-- [ ] 6. **Start**: thready: release `viberpit-codex-auth` (marker + `enable --now`), then daemon, edge,
-  controller; dobby mounts + daemon; rocky mounts + daemon; thready archive mount. Fleet registry:
-  `PUT /api/fleet/hosts/<host>` for endpoint/`ssh_host`/`repoPath` changes. `restore_deploy` on
-  each daemon; inspect every failed/replayed result; `resume_recovery_status`.
-- [ ] 7. Point `svc:viberpit` at thready's `:8787`; dobby's `tailscale serve :8443` → a static
-  "moved to viberpit.tail0dd570.ts.net" page.
-- [ ] 8. Reverse replication for the soak: publication on thready, subscription on dobby's
-  `ccswitch` (dobby's copy, truncated first, is now the standby). Nightly rsync thready → dobby
-  `*.pre-thready-…` copies via a root timer.
-- [ ] 9. Re-enable timers, automations, Backlog Runner.
-- [ ] Rollback after step 6: stop thready primaries; let reverse replication catch dobby up; undo
-  step 5 drop-ins; move dobby's `*.pre-thready-*` back; start dobby's originals.
+- [ ] Gate: owner approves B3 and is present for the window (phone and dobby's desktop checks).
+- [ ] Procedure: runbook § "Stage 3 — the swap", including its GO / NO-GO gate, the step 5
+  partial-failure undo and "Rollback after step 6".
 
 ### Task B4: Verify and soak (7 days)
 
-- [ ] Spec § Verification, every line, recorded in the runbook's Receipt: health + SHA at the new
-  origin; one Claude and one Codex turn per host; reauth on thready; runners get a new envelope
-  generation and dobby mints none (`journalctl` on dobby shows no envelope mint after the swap);
-  display windows from thready and rocky land on dobby; `viberpit-health-check.sh` § 6 torn-read
-  counters 0 on dobby and rocky for 4 h (Review Focus 4); a controller deploy reaches all three hosts.
-  If rocky's counter is non-zero (dobby's desktop now rewrites files under `~/.claude`), add
-  `/home/tony/.claude` to rocky's `VIBERPIT_MOUNT_COHERENT_PATHS` and remount when idle.
-- [ ] Edge p95 for `GET /api/sessions` under CI load < 500 ms (Review Focus 5); if not, raise
-  weights before the soak ends.
-- [ ] Clients: owner re-points the Android app (Server picker), PWA, bookmarks (owner's Chrome
-  "ViberPit" folder), re-registers push and each MCP one-tap connector.
-- [ ] Record dobby's ViberPit RSS/CPU before vs after.
+- [ ] Gate: owner approves B4.
+- [ ] Procedure: runbook § "Stage 4 — verify and soak", every line recorded in its Receipt.
+- [ ] Plan note, owner actions the runbook only lists: re-point the Android app (Server picker),
+  the PWA and the bookmarks (owner's Chrome "ViberPit" folder) to
+  `https://viberpit.tail0dd570.ts.net`; re-register push; sign each MCP one-tap connector in again.
 
 ### Task B5: Clean-up on dobby (after the soak, owner approval)
 
-- [ ] Drop reverse subscription; `pg_dump -Fc ccswitch` from dobby to
-  `/mnt/hdd-storage/session-backups/ccswitch-pre-thready-<date>.dump`; owner approves → `DROP
-  DATABASE ccswitch` on dobby. dobby's Postgres server stays.
-- [ ] Disable + remove dobby's edge, controller, health timer, codex-auth units, the nightly rsync
-  timer, `tailscale serve :8443`; dated `*.pre-thready-*` copies deleted only with owner approval.
-- [ ] Repo PR: flip the A1 default source to `tony@100.65.135.111`; update `deploy/viberpit-mounts.service`
-  comments.
-- [ ] Revisit `/etc/watchdog.conf` load thresholds on dobby (desktop) and install them on thready.
-- [ ] Update memories that name dobby as the edge (e.g. `reaching-the-edge-from-rocky`,
-  `dobby-port-443-is-not-the-viberpit-edge`).
-- [ ] Stage 4 (archives) stays open: hand back to the owner for the decision.
+- [ ] Gate: owner approves B5 after the soak.
+- [ ] Procedure: runbook § "Stage 5 — clean-up on the old primary".
+- [ ] Plan notes:
+  - Repo PR: flip the A1 default source in `deploy/bin-viberpit-mounts.sh` to
+    `tony@100.65.135.111` and update `deploy/viberpit-mounts.service` comments; after it deploys,
+    re-run the mount-script `install` on every host (runbook stage 2 step 7: deploys do not
+    refresh the installed copy).
+  - Update memories that name dobby as the edge (e.g. `reaching-the-edge-from-rocky`,
+    `dobby-port-443-is-not-the-viberpit-edge`).
+  - Spec Stage 4 (archives) stays open: hand back to the owner for the decision.

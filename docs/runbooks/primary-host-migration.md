@@ -15,6 +15,17 @@ this copies), [onboarding a session runner](onboarding-a-session-runner.md),
 [Codex credential authority](codex-credential-authority.md),
 [Postgres cutover](postgres-cutover.md), [display bridge](display-bridge.md).
 
+## Stage map
+
+| Spec stage | This runbook | Plan task |
+|---|---|---|
+| 1 — display | Stage 1 | B1 |
+| 2 — build the new primary | Stage 2 | B2 |
+| 3 — the swap | Stage 3 | B3 |
+| Verification (§ Verification) | Stage 4 — verify and soak | B4 |
+| 4 — archives (owner decision) | not a procedure; Stage 5 last item hands it back | B5 (hand-back) |
+| 5 — clean-up | Stage 5 | B5 |
+
 ## Roles in this runbook
 
 | Role | Meaning | 2026-12 migration |
@@ -27,15 +38,27 @@ this copies), [onboarding a session runner](onboarding-a-session-runner.md),
 
 Hostnames, paths and IPs in commands below are for this migration; substitute your own.
 
+### Runtime checkouts (which tree each unit runs from)
+
+| Host | Today | After the swap |
+|---|---|---|
+| old primary (dobby) | Hand-installed local daemon unit + host-local drop-ins (incl. `PYTHONPATH`), edge and controller, all from `/home/tony/GitHub/viberpit-deploy` | **Same daemon unit and drop-ins**, same checkout; only env changes (worker role). Edge/controller disabled. |
+| new primary (thready) | Worker: `deploy/viberpit-daemon-remote.service`, from `/home/tony/GitHub/viberpit` | Local template, edge and controller from a **new** `/home/tony/GitHub/viberpit-deploy` (stage 2 step 3). `/home/tony/GitHub/viberpit` is left in place, unused by units. |
+| other workers (rocky) | Remote template, `/home/tony/GitHub/viberpit` | Unchanged |
+
+Never switch the old primary to `deploy/viberpit-daemon-remote.service`: that template runs
+from `/home/tony/GitHub/viberpit`, which on dobby is a dev clone on whatever branch is checked out.
+
 ## Legacy names used below
 
 Several identities keep their pre-rename names (deliberately not renamed, see
 `.brand-ratchet.toml` entry `not-renamed`). This runbook names them through shell variables, each
 derived from the live system rather than retyped.
 
-**Capture them once, in stage 2 before step 5, on the old primary**, while its Codex authority
-unit is live and not held. A masked or uninstalled unit reports empty `User=`/`StateDirectory=`,
-and an empty `AUTH_STATE` would turn the later `rsync --delete` into a mirror of all of `/var/lib`. Never
+**Capture them once, at the start of stage 2 before step 1, on the old primary**, while its Codex
+authority unit is live and not held. A masked or uninstalled unit reports empty
+`User=`/`StateDirectory=`, an empty `AUTH_STATE` would turn a later `rsync --delete` into a mirror
+of all of `/var/lib`, and an empty `PGDB` makes `pg_dump -d ""` dump the wrong database. Never
 re-derive them later. As root:
 
 ```bash
@@ -48,21 +71,24 @@ printf 'PGDB=%q\nAUTH_USER=%q\nAUTH_STATE=%q\n' "$PGDB" "$AUTH_USER" "$AUTH_STAT
 chmod 0600 /root/primary-migration/legacy-names.env
 ```
 
-Copy that file root-to-root to the same path on the new primary. **Every later block that uses one
-of these names starts with this load-and-guard** (as root, on whichever host runs the block); run it
-first on the old primary right after capture. Proceed only when it prints `names OK`:
+Copy that file root-to-root to the same path on the new primary (create
+`/root/primary-migration` there with `install -d -m 0700` first). **Every later block that uses
+one of these names starts with this load-and-guard** (as root, on whichever host runs the block);
+run it on the old primary right after capture. Proceed only when it prints `names OK`:
 
 ```bash
 source /root/primary-migration/legacy-names.env
 : "${PGDB:?}" "${AUTH_USER:?}" "${AUTH_STATE:?}"
 case "$AUTH_STATE" in */|/var/lib/*/*) echo "REFUSE AUTH_STATE=$AUTH_STATE" ;;
   /var/lib/?*) case "$PGDB" in ''|*[!A-Za-z0-9_]*) echo "REFUSE PGDB=$PGDB" ;;
-                 *) id -u "$AUTH_USER" >/dev/null && echo "names OK" ;; esac ;;
+                 *) if [ -n "${NO_AUTH_USER_YET:-}" ] || id -u "$AUTH_USER" >/dev/null
+                    then echo "names OK"; fi ;; esac ;;
   *) echo "REFUSE AUTH_STATE=$AUTH_STATE" ;; esac
 ```
 
-(`id -u` fails on the new primary until stage 2 step 5 creates the user; only blocks after that
-step need the guard there.)
+On the new primary, `$AUTH_USER` does not exist until stage 2 step 5 creates it: for blocks
+before that step run the guard there as `NO_AUTH_USER_YET=1` (set in the same root shell before
+the block); from step 5 on, run it without.
 
 - `$CODEX_CA_DIR`: the live Codex authority CA directory named in
   [codex-credential-authority.md](codex-credential-authority.md) § 2 ("Where the live fleet's
@@ -112,6 +138,54 @@ reloaded (`systemctl daemon-reload`): fix that before going on.
 
 At most one host may have the marker at any moment.
 
+## Staging and installing host files
+
+Stage 2 never writes a live config path on any host. The new primary runs a **live worker daemon**
+from `/etc/systemd/system/viberpit-daemon.service` and `/etc/viberpit/viberpit.env` (plus its
+drop-ins): overwriting either in stage 2 would bring it up as a **second primary** on its next
+restart (a deploy, `Restart=always`, the ensure timer, a reboot), minting Claude envelopes and
+writing into the subscriber database. So:
+
+- Stage 2 builds every new or changed file for a host under
+  `/root/primary-migration/staged/<host>/` **on that host**, mirroring the absolute path
+  (`…/staged/thready/etc/viberpit/viberpit.env` is the future `/etc/viberpit/viberpit.env`),
+  root-owned, `/root/primary-migration` `0700`, each file at its final mode. Files to **delete**
+  at install time are listed, one absolute path per line, in `/root/primary-migration/staged/<host>.remove`.
+- **The new primary's live `/etc/viberpit/*.env` and its daemon unit and drop-ins stay untouched
+  until stage 3 step 5.** The same holds on every other host.
+- Stage 3 step 5 installs a host's staging tree with this block (as root, on that host). It
+  saves every file it replaces or removes under `/root/primary-migration/originals/<host>/`
+  first, and records every file it creates in `…/originals/<host>/new-files`:
+
+```bash
+H=$(hostname -s); S=/root/primary-migration/staged/$H; O=/root/primary-migration/originals/$H
+if [ -e "$O/manifest" ]; then echo "REFUSE: already installed on $H (originals would be overwritten)"
+else
+  install -d -m 0700 "$O"; : > "$O/new-files"
+  (cd "$S" && find . -type f -printf '%P\n') > "$O/manifest"
+  while read -r f; do
+    if [ -e "/$f" ]; then cp -a --parents "/$f" "$O/"; else echo "/$f" >> "$O/new-files"; fi
+    install -D -o root -g root -m "$(stat -c %a "$S/$f")" "$S/$f" "/$f"
+  done < "$O/manifest"
+  if [ -f "$S.remove" ]; then
+    while read -r f; do [ -e "$f" ] && cp -a --parents "$f" "$O/" && rm -f "$f"; done < "$S.remove"
+  fi
+  systemctl daemon-reload
+fi
+```
+
+`<host>` is the host's `hostname -s` (`dobby`, `thready`, `rocky`).
+
+- **Undo** (rollback of step 5, on that host):
+
+```bash
+H=$(hostname -s); O=/root/primary-migration/originals/$H
+while read -r f; do rm -f "$f"; done < "$O/new-files"
+(cd "$O" && find etc -type f -printf '%P\n') | while read -r f; do
+  install -o root -g root -m "$(stat -c %a "$O/etc/$f")" "$O/etc/$f" "/etc/$f"; done
+systemctl daemon-reload
+```
+
 ## Ground rules
 
 - **One stage at a time, owner approval per stage.** Ask "Run stage N now?" before each; on no,
@@ -119,12 +193,21 @@ At most one host may have the marker at any moment.
 - Tee every stage's output to `/tmp/primary-migration-<stage>.log`. Sanitized receipts (IDs,
   statuses, counts, SHAs; never prompts, tokens or env values) go to
   `~/.local/state/viberpit-cutover/` on the host they concern.
-- Secrets move host-to-host as root, `0600`; never print, paste or commit them.
+- Secrets move host-to-host as root, `0600`; never print, paste or commit them. Checks on env
+  files print file names (`grep -l`), never matching lines.
 - **Never two credential authorities.** At no moment may both hosts mint Claude envelopes or both
   run `viberpit-codex-auth`. The new primary's Codex authority stays **held** (see "Holding the Codex authority") until
   stage 3 step 6.
 - Never force-stop a turn to meet the window: **drain cap 30 minutes → abort** and reschedule.
 - Nothing is deleted on the old primary until the soak ends and the owner approves.
+- **rsync:** every copy below is written out literally, with a trailing `/` on both source and
+  destination. It runs as root on the sending host and logs in as `tony@` on the receiver;
+  first check `sudo ssh -o BatchMode=yes tony@<receiver> true` exits 0. `$AUTH_STATE` (owned by
+  `$AUTH_USER`) needs root on the receiver, hence `--rsync-path='sudo rsync'` (non-interactive
+  sudo for `tony` there). Add `--numeric-ids` only for a path whose owner ids match on both hosts
+  (`id -u`/`id -g` of `tony` and `$AUTH_USER`); otherwise omit it and afterwards
+  `chown -R <user>:<group>` the tree on the receiver (e.g.
+  `chown -R "$AUTH_USER:$AUTH_USER" "$AUTH_STATE"`) and confirm modes with `stat -c '%U %G %a'`.
 
 ---
 
@@ -142,8 +225,12 @@ Only needed if the new primary should open GUI windows on another host's desktop
 
 ## Stage 2 — build the new primary's side (no outage)
 
-Nothing in this stage serves traffic or mints credentials.
+Nothing in this stage serves traffic, mints credentials or changes a live config path (§ "Staging
+and installing host files").
 
+0. **Names.** Capture the legacy names on the old primary and copy the file to the new primary
+   (§ "Legacy names used below"). Run the load-and-guard on the old primary, and on the new
+   primary with `NO_AUTH_USER_YET=1`; both print `names OK` before step 1.
 1. **Postgres 16 on the new primary.** Install `postgresql-16`. `listen_addresses` = the tailnet
    address only (no LAN listener). `pg_hba.conf`: `host $PGDB $PGDB <ip>/32 scram-sha-256`
    for the old primary, every worker and the new primary itself. Set `wal_level=logical` now, so
@@ -169,16 +256,34 @@ Nothing in this stage serves traffic or mints credentials.
    from the old primary, apply the difference), then
    `ALTER SUBSCRIPTION viberpit_move REFRESH PUBLICATION;`. Watch `pg_stat_subscription` and
    the new primary's Postgres log for apply errors (`logical replication … error`) daily.
-3. **Runtime.** The new primary's checkout at the currently deployed SHA, venv built, `web/dist`
-   built. Install `viberpit.service`, `viberpit-deploy-controller.service`,
-   `viberpit-health.timer` and the **local** `viberpit-daemon.service` template, all **not
-   enabled**. The host's running worker daemon (remote template) keeps running. Install the repo's
-   `deploy/*.service.d/priority.conf` drop-ins (see `deploy/README.md` § "Resource priority on a
-   shared server") so CI runners cannot starve the edge.
-4. **Env.** Build `/etc/viberpit/viberpit.env`, `daemon.env` and `daemon-endpoint.env` from the
-   old primary's (copied root-to-root, `0600`; `daemon-endpoint.env` `0644`). Rewrite every
-   value that names the old primary or its files:
-   - `VIBERPIT_DB_URL` (all three files that carry it) → the new primary's local Postgres;
+3. **Runtime checkout and units, staged.** On the new primary, as `tony`, create the deploy
+   checkout `/home/tony/GitHub/viberpit-deploy` (`git clone` from the same GitHub remote the old
+   primary's checkout uses, then `git checkout --detach <SHA>`) at the SHA the old primary's
+   `/home/tony/GitHub/viberpit-deploy` runs (`git -C /home/tony/GitHub/viberpit-deploy rev-parse HEAD`
+   there), build its own `.venv` (`pip install -e '.[server]'` inside it) and `web/dist`. Confirm
+   `/home/tony/GitHub/viberpit-deploy/.venv/bin/python -c "import viberpit; print(viberpit.__file__)"`
+   prints a path under `/home/tony/GitHub/viberpit-deploy`. Deploys do not update this checkout
+   before the swap; stage 3 step 5 re-checks its SHA. The running worker daemon keeps running from
+   `/home/tony/GitHub/viberpit`.
+
+   Stage (do not install) under `/root/primary-migration/staged/thready/etc/systemd/system/`, from
+   that checkout's `deploy/`, all at `0644`: `viberpit.service`, `viberpit-deploy-controller.service`,
+   `viberpit-health.service`, `viberpit-health.timer`, the **local** `viberpit-daemon.service`
+   (every one already names `/home/tony/GitHub/viberpit-deploy`), the repo's
+   `viberpit.service.d/priority.conf`, `viberpit-daemon.service.d/priority.conf` and
+   `viberpit-codex-auth.service.d/priority.conf` (`deploy/README.md` § "Resource priority on a
+   shared server"), and the old primary's host-local edge and daemon drop-ins that still apply
+   (review each: e.g. `viberpit.service.d/90-codex-auth.conf`, `remote.conf`, `loopback-bind.conf`,
+   and the dedicated-env `viberpit-daemon.service.d/env-file.conf`, onboarding runbook § "Env
+   collision"). Do not stage the old primary's `PYTHONPATH` line: the new checkout has its own venv.
+   Add `/etc/systemd/system/viberpit-daemon.service.d/require-mounts.conf` to
+   `/root/primary-migration/staged/thready.remove`.
+4. **Env, staged.** Build the new primary's `viberpit.env`, `daemon.env`, `daemon-endpoint.env`,
+   `codex-edge.env` and `codex-runner.env` under `/root/primary-migration/staged/thready/etc/viberpit/`
+   from the old primary's (copied root-to-root; `0600`, `daemon-endpoint.env` `0644`). **The new
+   primary's live `/etc/viberpit/*.env` is not touched.** Rewrite every value that names the old
+   primary or its files:
+   - `VIBERPIT_DB_URL` (every file that carries it) → the new primary's local Postgres;
    - `VIBERPIT_PUBLIC_ORIGIN=https://viberpit.tail0dd570.ts.net` (the service name);
    - edge side (`viberpit.env`): `VIBERPIT_SESSIOND_ENDPOINT` (the daemon the edge dials) →
      `https://thready.tail0dd570.ts.net:9443`; `VIBERPIT_SESSIOND_SOCKET`, `VIBERPIT_SESSIOND_HOST`
@@ -186,15 +291,32 @@ Nothing in this stage serves traffic or mints credentials.
      primary's edge client cert and bundle (step 6);
    - `VIBERPIT_FLEET_HOSTS`: the edge seeds these rows into whatever DB it opens. Rewrite the
      entries to the post-swap fleet, or remove the var (the registry rows replicate anyway);
-   - Codex edge client: `VIBERPIT_CODEX_AUTHORITY_ENDPOINT` → the new primary's authority,
-     `VIBERPIT_CODEX_AUTHORITY_CLIENT_CERT` / `_CLIENT_KEY` / `_CLIENT_CA` → the copied `codex-edge`
-     identity (step 5);
+   - Codex clients (`codex-edge.env`, `codex-runner.env`): `VIBERPIT_CODEX_AUTHORITY_ENDPOINT` →
+     `https://thready.tail0dd570.ts.net:8442`; the edge's `VIBERPIT_CODEX_AUTHORITY_CLIENT_CERT` /
+     `_CLIENT_KEY` / `_CLIENT_CA` → the copied `codex-edge` identity (step 5);
    - daemon side: `VIBERPIT_SESSIOND_ENDPOINT=https://thready.tail0dd570.ts.net:9443` in
      `daemon-endpoint.env`; `VIBERPIT_SESSIOND_TLS_CERT` / `_TLS_KEY` / `_TLS_CA` → the new
      primary's files; role primary (omit `VIBERPIT_DAEMON_ROLE` or set `primary`).
-   Then `grep -n 'dobby\|100.102.11.121' /etc/viberpit/*.env` must print nothing. Keep the same `VIBERPIT_MASTER_KEY` and session secret, so tokens and
-   cookies stay valid. Keep the dedicated-env drop-in pattern for the daemon (onboarding runbook
-   § "Env collision").
+
+   Keep the same `VIBERPIT_MASTER_KEY` and session secret, so tokens and cookies stay valid. Then
+   check that no key that must leave the old primary still points at it (other values, such as
+   `VIBERPIT_FLEET_HOSTS` rows and the `codex-runner:<old primary>` allowlist entry, legitimately
+   name it). This prints file names only and must print nothing:
+
+   ```bash
+   grep -lE '^(VIBERPIT_DB_URL|VIBERPIT_SESSIOND_ENDPOINT|VIBERPIT_CODEX_AUTHORITY_ENDPOINT|VIBERPIT_PUBLIC_ORIGIN)=.*(dobby|100\.102\.11\.121)' \
+     /root/primary-migration/staged/thready/etc/viberpit/*.env
+   ```
+
+   Also stage the env changes for the **other hosts** on those hosts (same tree layout), to be
+   installed in stage 3 step 5:
+   - **old primary** (`…/staged/dobby/etc/viberpit/`): `daemon.env` with
+     `VIBERPIT_DAEMON_ROLE=worker` and `VIBERPIT_DB_URL` → the new primary; `codex-runner.env`
+     with the new authority endpoint. `daemon-endpoint.env` keeps
+     `https://dobby.tail0dd570.ts.net:9443` (its own bind; unchanged). Its daemon unit and
+     drop-ins (including the `PYTHONPATH` line and `env-file.conf`) are **kept as they are**.
+   - **workers** (`…/staged/rocky/etc/viberpit/`): `viberpit.env` (the env their daemon reads)
+     with `VIBERPIT_DB_URL` → the new primary; `codex-runner.env` with the new authority endpoint.
 5. **Codex authority, held.** Per [codex-credential-authority.md](codex-credential-authority.md):
    the `$AUTH_USER` user, the pinned Codex binary, the real version/schema probe passing.
    Copy the live authority CA directory (`$CODEX_CA_DIR`, root `0700`) and
@@ -206,38 +328,77 @@ Nothing in this stage serves traffic or mints credentials.
    first two lines of the hold check print `ok` there (drop-in loaded) and it is still `active`.
    On the new primary: install the unit and the hold drop-in **before** anything could start it,
    then **hold** it. Expected on the new primary: all five lines of the hold check print `ok`.
+   (The new primary has no authority today, so this unit is new there, not a live path.)
 6. **Fleet CA.** Copy `ca3.pem`, `ca3.key`, `ca3.srl`, `ca.pem` and `ca-bundle.pem` to the new
    primary's `/etc/viberpit/tls` (root, key `0600`). Mint its server cert for
    `thready.tail0dd570.ts.net` (if its worker cert does not already cover it) and an edge client
    cert (`CN=edge`) with [onboarding](onboarding-a-session-runner.md) Step 3 Option A; verify
    each with `openssl verify -x509_strict -CAfile …`. Copy `$FLEET_CA_BACKUP` to
-   `/var/lib/viberpit/ca-backup` on the new primary (root `0700`).
-7. **Mount drop-ins, staged not applied.** Write (do not install or reload) the stage 3 step 5
-   drop-ins under `/root/primary-migration/dropins/<host>/` for every host.
-8. **Pre-warm rsync** of `~/.claude-accounts`, `~/.claude`, `~/avd-golden` and
-   `$AUTH_STATE` to staging copies under
-   `/home/tony/.primary-migration-staging/` on the new primary
-   (`rsync -aHAX --delete`; `--numeric-ids` only where owner ids match, see stage 3 step 4).
-   Never onto live paths: on a worker those are still
-   SSHFS mounts of the old primary.
+   `/var/lib/viberpit/ca-backup` on the new primary (root `0700`). New files only: the worker's
+   live server cert, key and CA paths are not overwritten.
+7. **Mount script and mount drop-ins.**
+   - Reinstall the mount script on the new primary, every worker and the old primary.
+     `viberpit-mounts.service` runs the installed copy `/home/tony/bin-viberpit-mounts.sh`, which
+     deploys never refresh; an old copy ignores `VIBERPIT_MOUNT_SOURCE_HOST`,
+     `VIBERPIT_MOUNT_PATH_SOURCES` and `VIBERPIT_MOUNT_OPTIONAL_PATHS`, and the old primary has no
+     copy at all. With no new variable set, the new script behaves exactly as the old one, and
+     the running mount units do not re-read it until their next start. From the host's deployed
+     checkout (`/home/tony/GitHub/viberpit` on rocky and thready,
+     `/home/tony/GitHub/viberpit-deploy` on dobby):
+     `sudo install -m755 -o tony -g tony deploy/bin-viberpit-mounts.sh /home/tony/bin-viberpit-mounts.sh`,
+     then `grep -q source_for /home/tony/bin-viberpit-mounts.sh && echo ok` → `ok`.
+   - On the old primary, also install the unit, **not enabled**:
+     `sudo install -m644 deploy/viberpit-mounts.service /etc/systemd/system/ && sudo systemctl daemon-reload`.
+     Nothing requires it until stage 3 step 5 adds `require-mounts.conf`.
+   - Stage (do not install) the stage 3 step 5 drop-ins under each host's
+     `/root/primary-migration/staged/<host>/etc/systemd/system/`: the
+     `viberpit-mounts.service.d/source.conf` per host, and on the old primary
+     `viberpit-daemon.service.d/require-mounts.conf` (from `deploy/`). Contents in stage 3 step 5.
+8. **Pre-warm rsync** into staging copies on the new primary, never onto live paths (there they
+   are still SSHFS mounts of the old primary). On the new primary first:
+   `install -d -o tony -g tony -m 0700 /home/tony/.primary-migration-staging` and
+   `install -d -m 0700 /var/lib/.primary-migration-staging` (same filesystems as the live paths,
+   so stage 3 can `mv` them into place). Then on the old primary, as root (ground rule "rsync"
+   for `--numeric-ids`):
+
+   ```bash
+   rsync -aHAX --delete /home/tony/.claude-accounts/ tony@100.65.135.111:/home/tony/.primary-migration-staging/.claude-accounts/
+   rsync -aHAX --delete /home/tony/.claude/ tony@100.65.135.111:/home/tony/.primary-migration-staging/.claude/
+   rsync -aHAX --delete /home/tony/avd-golden/ tony@100.65.135.111:/home/tony/.primary-migration-staging/avd-golden/
+   # after the load-and-guard prints "names OK":
+   rsync -aHAX --delete --rsync-path='sudo rsync' "$AUTH_STATE/" tony@100.65.135.111:/var/lib/.primary-migration-staging/codex-auth/
+   ```
+
+   Repeat as often as useful before stage 3; each run shrinks the final delta.
 9. **Service name + rehearsal.** Tailscale admin console: define `svc:viberpit`, tag the new
    primary, grant the owner. Start the new edge on `:8788` against an **empty scratch database
    `${PGDB}_rehearsal`** — **never the subscriber `$PGDB`**: the edge writes at startup, and
    the replicated fleet rows would let it reach the live daemons. An empty DB is not enough on its
    own: the edge already holds a valid `CN=edge` client cert (step 6), so it must also have no way
-   to name a daemon or the authority. Run it from a **separate rehearsal env file** (a copy of the
-   step 4 `viberpit.env` with every `VIBERPIT_SESSIOND_*`, `VIBERPIT_FLEET_HOSTS` and
-   `VIBERPIT_CODEX_AUTHORITY_*` line removed, `VIBERPIT_DB_URL` → `${PGDB}_rehearsal`), with
-   `VIBERPIT_ASSISTANT_ENABLED=false` and automations and the Backlog Runner off. Before the owner
-   touches the UI, assert `GET /api/fleet/hosts` returns an empty list; anything else → stop the
-   edge. Serve it with
+   to name a daemon or the authority. Run it from a **separate rehearsal env file**
+   `/root/primary-migration/rehearsal.env` (`0600`; a copy of the staged `viberpit.env` with every
+   `VIBERPIT_SESSIOND_*`, `VIBERPIT_FLEET_HOSTS` and `VIBERPIT_CODEX_AUTHORITY_*` line removed,
+   `VIBERPIT_DB_URL` → `${PGDB}_rehearsal`), with `VIBERPIT_ASSISTANT_ENABLED=false` and
+   automations and the Backlog Runner off, as a transient unit that installs nothing:
+
+   ```bash
+   systemd-run --unit=viberpit-rehearsal -p User=tony \
+     -p EnvironmentFile=/root/primary-migration/rehearsal.env \
+     -p WorkingDirectory=/home/tony/GitHub/viberpit-deploy \
+     /home/tony/GitHub/viberpit-deploy/.venv/bin/uvicorn server.app:app --host 127.0.0.1 --port 8788 --no-proxy-headers
+   ```
+
+   Before the owner touches the UI, assert `GET /api/fleet/hosts` returns an empty list; anything
+   else → `systemctl stop viberpit-rehearsal`. Serve it with
    `tailscale serve --service=svc:viberpit --https=443 http://127.0.0.1:8788`. Expected from the
    owner's phone: the UI loads at `https://viberpit.tail0dd570.ts.net` and `GET /api/me` returns
-   the owner's login. Then stop the edge, remove the service serve, `DROP DATABASE
-   ${PGDB}_rehearsal`, delete the rehearsal env file.
+   the owner's login. Then `systemctl stop viberpit-rehearsal`, remove the service serve, `DROP
+   DATABASE ${PGDB}_rehearsal`, delete the rehearsal env file.
 
-Rollback: `systemctl disable` everything installed, drop the subscription and the publication,
-remove the staging copies. Nothing live changed.
+Rollback: drop the subscription and the publication; delete `/root/primary-migration/staged/`,
+the staging copies and the new deploy checkout; on the old primary
+`rm /etc/systemd/system/viberpit-mounts.service && systemctl daemon-reload`. The reinstalled mount
+script and the held authority unit can stay (inert). No live config path changed.
 
 ---
 
@@ -250,14 +411,14 @@ remove the staging copies. Nothing live changed.
    zero condensing sessions. **If not ready within 30 minutes: abort** — undo step 1, reschedule.
    Then `snapshot_deploy` on each daemon; keep the snapshots privately under
    `/root/primary-migration/` (log IDs and statuses only).
-3. **Stop and disable.** On the old primary, stop **and disable** the primary-only units so a
-   reboot during the soak cannot restart them (a second Codex authority, or an edge writing into
-   what becomes the reverse-replication standby):
+3. **Stop and disable.** On the old primary, stop **and disable** the primary units so a reboot
+   during the outage or soak cannot restart them as primary (a second Codex authority, or an edge
+   writing into what becomes the reverse-replication standby):
    `systemctl disable --now viberpit.service viberpit-deploy-controller.service viberpit-health.timer`;
-   **hold** its Codex authority (§ "Holding the Codex authority"; all five hold-check lines `ok`).
-   Then stop its
-   `viberpit-daemon` (it returns as a worker in step 6). Then every worker's daemon and the new
-   primary's worker daemon. Then `viberpit-mounts` on every host that has it.
+   **hold** its Codex authority (§ "Holding the Codex authority"; all five hold-check lines `ok`);
+   then `systemctl disable --now viberpit-daemon.service` (it returns as a worker in step 6). Then
+   every worker's daemon and the new primary's worker daemon (`systemctl stop`). Then
+   `systemctl stop viberpit-mounts.service` on every host that has it (its `ExecStop` unmounts).
 4. **Data, with every writer stopped.**
    - Postgres: wait for `pg_stat_subscription` lag 0, then
      `ALTER SUBSCRIPTION viberpit_move DISABLE;`.
@@ -272,50 +433,114 @@ remove the staging copies. Nothing live changed.
      about sequences). Then, on the new primary only, probe an integer-key table:
      `INSERT INTO ci_test_result (repo) VALUES ('migration-probe') RETURNING id;` succeeds with an
      id above the old maximum, then delete that row.
-   - Files: run the load-and-guard (§ "Legacy names used below") on both hosts. Compare owners on both hosts: `id -u tony`, `id -g tony`, `id -u $AUTH_USER`,
-     `id -g $AUTH_USER`. `$AUTH_USER` was created fresh on the new primary, so its ids likely
-     differ. Then final `rsync -aHAX --delete` old → new **live** paths for `~/.claude-accounts`,
-     `~/.claude`, `~/avd-golden` and `$AUTH_STATE`: add `--numeric-ids` only for a
-     path whose owner ids match on both hosts; for any other path omit it and afterwards
-     `chown -R <user>:<group>` the tree on the new primary (e.g.
-     `chown -R "$AUTH_USER:$AUTH_USER" "$AUTH_STATE"`), then confirm modes
-     (`stat -c '%U %G %a'`). The same rule applies to the stage 2 pre-warm copies. On the new
-     primary, unmount its SSHFS mounts first so the live paths are local directories. Check `~/.claude/CLAUDE.md` is still the symlink into
-     `~/.claude-accounts/shared/CLAUDE.md`, and the `~/.claude` git repo is intact.
+   - Files: run the load-and-guard (§ "Legacy names used below") on both hosts and compare owner
+     ids (ground rule "rsync"). `$AUTH_USER` was created fresh on the new primary, so its ids
+     likely differ.
+   - **Move the pre-warmed copies into place** on the new primary, as root. Each live path must be
+     an unmounted, empty directory (or, for `$AUTH_STATE`, absent or empty); `rmdir` refuses
+     anything else, and the block stops at the first failure:
 
-   **GO / NO-GO (owner):** counts and sequences match, the probe passed, rsync exited 0, owners
-   correct. **NO-GO** → on the old primary **release** its Codex authority, then
-   `systemctl enable --now` its daemon, edge, deploy controller and health timer;
-   restart mounts and daemons elsewhere; re-enable the timers paused in step 1; done. Until the new primary takes its first
-   write, the old primary's data is still authoritative.
+     ```bash
+     ( set -e
+       for d in .claude-accounts .claude avd-golden; do
+         if mountpoint -q "/home/tony/$d"; then echo "STOP: /home/tony/$d still mounted"; exit 1; fi
+         if [ -e "/home/tony/$d" ]; then rmdir "/home/tony/$d"; fi
+         mv "/home/tony/.primary-migration-staging/$d" "/home/tony/$d"
+       done
+       if [ -e "$AUTH_STATE" ]; then rmdir "$AUTH_STATE"; fi
+       mv /var/lib/.primary-migration-staging/codex-auth "$AUTH_STATE"
+       echo "moved OK" )
+     ```
 
-5. **Roles and mounts** — install the staged drop-ins, `systemctl daemon-reload`:
-   - **New primary:** daemon unit → the local template, role primary; remove
-     `require-mounts.conf`. `viberpit-mounts` drop-in (archives stay on the old primary for now):
-     `VIBERPIT_MOUNT_PATHS=/mnt/hdd-storage`,
-     `VIBERPIT_MOUNT_SOURCE_HOST=tony@100.102.11.121`,
-     `VIBERPIT_MOUNT_OPTIONAL_PATHS=/mnt/hdd-storage`. Optional means a down old primary
-     degrades archiving instead of failing the unit; the primary daemon keeps no `Requires=` on it.
-   - **Old primary:** daemon unit → the remote template, role worker, `VIBERPIT_DB_URL` → the new
-     primary (keep its dedicated `daemon.env` drop-in). Install `viberpit-mounts` and
-     `require-mounts.conf`; drop-in `VIBERPIT_MOUNT_SOURCE_HOST=tony@100.65.135.111`,
-     `VIBERPIT_MOUNT_PATHS="/home/tony/.claude-accounts /home/tony/.claude /home/tony/avd-golden"`,
-     `VIBERPIT_MOUNT_COHERENT_PATHS="/home/tony/.claude-accounts /home/tony/.claude"` (its desktop
-     writes `~/.claude` through the mount, so it gets the coherent profile). **Move** its local
-     `~/.claude-accounts`, `~/.claude` and `~/avd-golden` aside to `*.pre-thready-20261202` so the
-     mountpoints are empty — **never delete them**.
-   - **Workers:** drop-in `VIBERPIT_MOUNT_SOURCE_HOST=tony@100.65.135.111`,
-     `VIBERPIT_MOUNT_PATH_SOURCES=/mnt/hdd-storage=tony@100.102.11.121`,
-     `VIBERPIT_MOUNT_OPTIONAL_PATHS=/mnt/hdd-storage`; `VIBERPIT_DB_URL` → the new primary.
-   - **Every host:** `VIBERPIT_CODEX_AUTHORITY_ENDPOINT` (runner env and edge env) → the new
-     primary's authority (`https://thready.tail0dd570.ts.net:8442`).
+     Proceed only on `moved OK`.
+
+     (`/mnt/hdd-storage` is unmounted too and stays an empty mountpoint until step 6.)
+   - **Final rsync** (a delta now), on the old primary as root:
+
+     ```bash
+     rsync -aHAX --delete /home/tony/.claude-accounts/ tony@100.65.135.111:/home/tony/.claude-accounts/
+     rsync -aHAX --delete /home/tony/.claude/ tony@100.65.135.111:/home/tony/.claude/
+     rsync -aHAX --delete /home/tony/avd-golden/ tony@100.65.135.111:/home/tony/avd-golden/
+     # after the load-and-guard prints "names OK":
+     rsync -aHAX --delete --rsync-path='sudo rsync' "$AUTH_STATE/" "tony@100.65.135.111:$AUTH_STATE/"
+     ```
+
+     Then on the new primary apply the `chown`/`stat` rule, check `~/.claude/CLAUDE.md` is still
+     the symlink into `~/.claude-accounts/shared/CLAUDE.md`, and the `~/.claude` git repo is intact.
+
+   **GO / NO-GO (owner):** counts and sequences match, the probe passed, every rsync exited 0,
+   owners correct. **NO-GO** → on the old primary **release** its Codex authority, then
+   `systemctl enable --now` its daemon, edge, deploy controller and health timer. On the new
+   primary, if the copies were already moved into place, move them back first so the mountpoints
+   are empty again:
+   `for d in .claude-accounts .claude avd-golden; do mv "/home/tony/$d" "/home/tony/.primary-migration-staging/$d" && install -d -o tony -g tony "/home/tony/$d"; done; mv "$AUTH_STATE" /var/lib/.primary-migration-staging/codex-auth`;
+   then `systemctl start viberpit-daemon.service` (still the untouched worker unit; its
+   mounts come back with it via `require-mounts.conf`); restart mounts and daemons elsewhere;
+   re-enable the timers paused in step 1; done. Until the new primary takes its first write, the
+   old primary's data is still authoritative.
+
+5. **Roles and mounts.** On the new primary, first confirm
+   `git -C /home/tony/GitHub/viberpit-deploy rev-parse HEAD` equals the old primary's deployed SHA
+   (if a deploy landed since stage 2: check out that SHA, rebuild `.venv` and `web/dist`). Then on
+   every host run the install block (§ "Staging and installing host files"). What it installs:
+   - **New primary:** the staged local `viberpit-daemon.service` replaces the worker unit (its
+     `viberpit-daemon.service.d/90-codex-auth.conf` stays); `require-mounts.conf` removed; its
+     staged edge, controller and health units; its staged env files (role primary). The
+     `viberpit-mounts.service.d/source.conf` drop-in (archives stay on the old primary for now):
+     ```ini
+     [Service]
+     Environment=VIBERPIT_MOUNT_PATHS=/mnt/hdd-storage
+     Environment=VIBERPIT_MOUNT_SOURCE_HOST=tony@100.102.11.121
+     Environment=VIBERPIT_MOUNT_OPTIONAL_PATHS=/mnt/hdd-storage
+     ```
+     Optional means a down old primary degrades archiving instead of failing the unit; the
+     primary daemon keeps no `Requires=` on it.
+   - **Old primary:** its existing daemon unit and drop-ins stay; only `daemon.env` (role worker,
+     `VIBERPIT_DB_URL` → the new primary) and `codex-runner.env` change. Adds
+     `viberpit-daemon.service.d/require-mounts.conf` and `viberpit-mounts.service.d/source.conf`:
+     ```ini
+     [Service]
+     Environment=VIBERPIT_MOUNT_SOURCE_HOST=tony@100.65.135.111
+     Environment="VIBERPIT_MOUNT_PATHS=/home/tony/.claude-accounts /home/tony/.claude /home/tony/avd-golden"
+     Environment="VIBERPIT_MOUNT_COHERENT_PATHS=/home/tony/.claude-accounts /home/tony/.claude"
+     ```
+     (its desktop writes `~/.claude` through the mount, so it gets the coherent profile). Then
+     **move** its local `~/.claude-accounts`, `~/.claude` and `~/avd-golden` aside so the
+     mountpoints are empty — **never delete them**:
+     `for d in .claude-accounts .claude avd-golden; do mv "/home/tony/$d" "/home/tony/$d.pre-thready-20261202" && install -d -o tony -g tony "/home/tony/$d"; done`.
+   - **Workers:** `viberpit-mounts.service.d/source.conf`:
+     ```ini
+     [Service]
+     Environment=VIBERPIT_MOUNT_SOURCE_HOST=tony@100.65.135.111
+     Environment=VIBERPIT_MOUNT_PATH_SOURCES=/mnt/hdd-storage=tony@100.102.11.121
+     Environment=VIBERPIT_MOUNT_OPTIONAL_PATHS=/mnt/hdd-storage
+     ```
+     and their env (`VIBERPIT_DB_URL` → the new primary).
+   - **Every host:** `VIBERPIT_CODEX_AUTHORITY_ENDPOINT` (runner env, and the new primary's edge
+     env) → `https://thready.tail0dd570.ts.net:8442`.
+
+   After installing, re-run the step-4 key check of stage 2 against each host's live
+   `/etc/viberpit/*.env` (the old primary's unused edge `viberpit.env` is exempt).
+
+   **If step 5 fails partway** (before step 6.1 releases the new authority; no write has reached
+   the new primary): on every host where the install block ran, run its **undo** block; on the old
+   primary, for each of the three directories, `rmdir` the empty mountpoint (it is not mounted
+   yet) and `mv "/home/tony/$d.pre-thready-20261202" "/home/tony/$d"`; `systemctl daemon-reload`
+   everywhere; then the **NO-GO** path above (old primary's authority released, its daemon, edge,
+   controller and health timer `enable --now`).
+
 6. **Start**, in order:
    1. New primary: confirm the old primary's authority passes the hold check, then
-      **release** the new primary's; then the daemon, the edge, the deploy controller.
-   2. Old primary: mounts, then daemon. Workers: mounts, then daemon. New primary: the archive
-      mount.
+      **release** the new primary's (§ "Holding the Codex authority"); then
+      `systemctl enable --now viberpit-daemon.service`, then
+      `systemctl enable --now viberpit.service viberpit-deploy-controller.service`. Enabled, so a
+      reboot during the soak comes back as the primary.
+   2. Old primary: `systemctl enable --now viberpit-mounts.service`, then
+      `systemctl enable --now viberpit-daemon.service`. Workers: mounts, then daemon. New primary:
+      `systemctl enable --now viberpit-mounts.service` (the archive mount).
    3. Fleet registry: `PUT /api/fleet/hosts/<host>` for every changed endpoint, `sshHost` or
-      `repoPath` (`PUT`, not `PATCH`).
+      `repoPath` (`PUT`, not `PATCH`). `repoPath` for the new primary and the old primary is
+      `/home/tony/GitHub/viberpit-deploy`; other workers keep `/home/tony/GitHub/viberpit`.
    4. `restore_deploy` on each daemon; inspect every failed or replayed result; check
       `resume_recovery_status`. A lease denial can be correct if another host owns the session.
 7. **Address.** Point `svc:viberpit` at the new primary's `:8787`. On the old primary,
@@ -325,32 +550,59 @@ remove the staging copies. Nothing live changed.
    its `$PGDB` tables (it is now the standby) and `CREATE SUBSCRIPTION viberpit_back …`. Add a
    root timer on the old primary that nightly rsyncs the new primary's store into the dated
    `*.pre-thready-…` copies.
-9. **Resume.** Enable the **new primary's** `viberpit-health.timer` and deploy controller, and
-   re-enable `viberpit-daemon-ensure.timer` on every worker (the old primary included). Do **not**
-   re-enable anything disabled on the old primary in step 3. Then automations and the Backlog
-   Runner.
+9. **Resume.** `systemctl enable --now viberpit-health.timer` on the **new primary** (its daemon,
+   edge and controller were enabled in step 6), and re-enable `viberpit-daemon-ensure.timer` on
+   every worker (the old primary included). Do **not** re-enable anything disabled on the old
+   primary in step 3 other than its daemon (step 6). Then automations and the Backlog Runner.
 
 Rollback after step 6 (the new primary has taken writes, so its data is now authoritative):
 
 1. Pause and drain exactly as steps 1–2 (30-minute cap applies), `snapshot_deploy` on each daemon.
-2. Stop as step 3, but on the new primary: `systemctl disable --now` its edge, deploy controller and
-   health timer; **hold** its Codex authority (hold check all `ok`); stop every daemon and mount.
-3. Files: run the load-and-guard on both hosts, then final `rsync -aHAX --delete` (same `--numeric-ids` / `chown` rule as step 4) from the new
-   primary's **live** `~/.claude-accounts`, `~/.claude`, `~/avd-golden` and
-   `$AUTH_STATE` into the old primary's `*.pre-thready-*` directories and its
-   Codex state dir. The nightly copies are stale: the new primary may have rotated refresh tokens
-   since, and an old `.credentials.json` would revive revoked tokens and kill accounts.
-4. Postgres: if step 8 ran, wait for `viberpit_back` lag 0, then `ALTER SUBSCRIPTION viberpit_back
-   DISABLE; DROP SUBSCRIPTION viberpit_back;` on the old primary and drop the publication on the
-   new. If step 8 had not run yet, there is nothing to catch up from: `pg_dump -Fc "$PGDB"` on the
-   new primary and restore it into a truncated `$PGDB` on the old. Either way, sync sequences
-   new → old with the step 4 generator and compare `pg_sequences` on both sides — all before any
-   old unit starts.
-5. Undo the step 5 drop-ins on every host; unmount and move the old primary's `*.pre-thready-*`
-   directories back into place.
-6. On the old primary: **release** its Codex authority (the new primary's is held), then its daemon (role primary), edge, deploy controller and health timer. Then workers' mounts
-   and daemons. `restore_deploy` + `resume_recovery_status` as in step 6; point `svc:viberpit`
-   back at the old primary's `:8787` (or restore its `:8443` serve).
+2. Stop on the new primary:
+   `systemctl disable --now viberpit.service viberpit-deploy-controller.service viberpit-health.timer viberpit-daemon.service`;
+   **hold** its Codex authority (hold check all `ok`). Stop every other daemon and every
+   `viberpit-mounts.service`.
+3. Files: run the load-and-guard on both hosts, then on the new primary as root (ground rule
+   "rsync"; the receiver is now the old primary):
+
+   ```bash
+   rsync -aHAX --delete /home/tony/.claude-accounts/ tony@100.102.11.121:/home/tony/.claude-accounts.pre-thready-20261202/
+   rsync -aHAX --delete /home/tony/.claude/ tony@100.102.11.121:/home/tony/.claude.pre-thready-20261202/
+   rsync -aHAX --delete /home/tony/avd-golden/ tony@100.102.11.121:/home/tony/avd-golden.pre-thready-20261202/
+   rsync -aHAX --delete --rsync-path='sudo rsync' "$AUTH_STATE/" "tony@100.102.11.121:$AUTH_STATE/"
+   ```
+
+   The nightly copies are stale: the new primary may have rotated refresh tokens since, and an
+   old `.credentials.json` would revive revoked tokens and kill accounts.
+4. Postgres, all before any old unit starts:
+   - If step 8 ran: wait for `viberpit_back` lag 0, then `ALTER SUBSCRIPTION viberpit_back
+     DISABLE; DROP SUBSCRIPTION viberpit_back;` on the old primary and
+     `DROP PUBLICATION viberpit_back;` on the new.
+   - If step 8 had not run: the old primary's `$PGDB` is the stale pre-swap copy. **Drop and
+     recreate it, then do a full restore** (not a data-only load). On the new primary:
+     `sudo -u postgres pg_dump -Fc -d "$PGDB" > /root/primary-migration/rollback.dump`; copy it
+     root-to-root to the same path on the old primary; there, as root:
+
+     ```bash
+     sudo -u postgres dropdb "$PGDB"
+     sudo -u postgres createdb -O "$PGDB" -T template0 -E <encoding> --locale=<locale> "$PGDB"   # as in stage 2 step 1
+     sudo -u postgres pg_restore -d "$PGDB" --no-owner --role="$PGDB" < /root/primary-migration/rollback.dump
+     ```
+
+   - Either way, sync sequences new → old with the step 4 generator and compare `pg_sequences`
+     on both sides.
+5. Undo step 5 on every host (its **undo** block). On the old primary, for each of the three
+   directories: `umount` if mounted, `rmdir` the empty mountpoint, and
+   `mv "/home/tony/$d.pre-thready-20261202" "/home/tony/$d"`. On the new primary, move its local
+   copies aside (never delete) so its worker mounts get empty mountpoints:
+   `for d in .claude-accounts .claude avd-golden; do mv "/home/tony/$d" "/home/tony/$d.post-primary-<date>" && install -d -o tony -g tony "/home/tony/$d"; done`.
+6. On the old primary: **release** its Codex authority (the new primary's is held), then
+   `systemctl enable --now viberpit-daemon.service` (role primary again after the undo), then
+   `systemctl enable --now viberpit.service viberpit-deploy-controller.service viberpit-health.timer`.
+   On the new primary: `systemctl enable --now viberpit-daemon.service` (the restored worker unit;
+   its mounts come back via `require-mounts.conf`). Then workers' mounts and daemons.
+   `restore_deploy` + `resume_recovery_status` as in step 6; revert the fleet `repoPath` rows;
+   point `svc:viberpit` back at the old primary's `:8787` (or restore its `:8443` serve).
 
 ---
 

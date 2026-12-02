@@ -1261,6 +1261,10 @@ Install on the remote session host:
     sudo systemctl daemon-reload
     sudo systemctl enable --now viberpit-mounts.service
 
+The unit runs the installed **copy** in `/home/tony`, and deploys do not refresh it: after a
+change to `deploy/bin-viberpit-mounts.sh`, re-run the first `install` line on every host that
+has the unit (an old copy silently ignores newer `VIBERPIT_MOUNT_*` variables).
+
 ### Cache profiles: the account store must be mounted coherently (#1005)
 
 `bin-viberpit-mounts.sh` picks one of two `-o` profiles per path:
