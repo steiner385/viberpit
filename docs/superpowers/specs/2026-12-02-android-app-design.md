@@ -264,7 +264,7 @@ A builder check raised these; each is settled as below.
 Throwaway Kotlin WebView app (AGP 8.13.1, androidx.webkit 1.14.0, `targetSdk` 36) on an
 `android-36;google_apis;x86_64` emulator, loading a local dev edge (`VIBERPIT_DEV=1`, SQLite) through
 an nginx loopback proxy that stamps `Tailscale-User-Login` (the dev edge otherwise returns 401 to
-the emulator: there is no tailnet identity and passkeys cannot be enrolled locally, see 2.4). Gradle
+the emulator: there is no tailnet identity and passkeys cannot be enrolled locally, see item 10). Gradle
 downloads from Google and Maven Central worked from this host. Each line is a measured fact or
 "not measured - why".
 
@@ -304,7 +304,7 @@ downloads from Google and Maven Central worked from this host. Each line is a me
    origin of the page (not `android:apk-key-hash:`, which is for native apps calling Credential
    Manager directly). This is unverified here and must be re-measured on a physical device with a
    Google account.
-9. Measured (server side): `server/auth/webauthn.py:expected_origins()` is exactly
+9. Read from code, not exercised (no ceremony asserted acceptance): `server/auth/webauthn.py:expected_origins()` is exactly
    `configured_origins()` (the Origin allowlist). It contains `http://localhost:<port>` when that
    is allowlisted and does NOT contain any `android:apk-key-hash:` value, so a native-style origin
    would be rejected; a web origin already in the allowlist is accepted.
@@ -317,22 +317,28 @@ downloads from Google and Maven Central worked from this host. Each line is a me
 
 11. Measured: a self-signed HTTPS dev edge does not load. `onReceivedSslError` fires with
     `SSL_UNTRUSTED` (error 3); with the default handler cancelling, `CookieManager` is empty.
-12. Measured: an HTTPS `*.ts.net` URL (the dev host's own MagicDNS name, port 8443) loads without
-    any SSL error in the emulator, because the emulator NATs through a host that is on the tailnet, and
-    the edge issued a `Secure` session cookie that `CookieManager.getCookie` returned. Not
-    measured: a WebSocket over that URL, and a phone on a tailnet (the emulator is not a tailnet
-    device; it only reaches the tailnet through the host). Side effect to know about: that one
-    GET was served by the owner's real edge (static manifest only) and minted a 24 h app session
-    for the host's identity.
+12. Measured: an HTTPS `*.ts.net` URL (the dev host's own MagicDNS name, port 8443) loaded without
+    any SSL error in the emulator, and the edge issued a `Secure` session cookie that
+    `CookieManager.getCookie` returned. Inferred, not measured: that this works because the emulator
+    NATs through a host that is on the tailnet. Not measured: a WebSocket over that URL, and a phone
+    on a tailnet (the emulator is not a tailnet device). Side effect: that one GET (static manifest
+    only) hit the owner's real edge and minted a 24 h app session for the host's identity.
+13. NOT confirmed: the design assumption that tailnet servers need no passkeys because identity
+    comes from Tailscale for a phone. The emulator is not a tailnet device, and the GET in item 12
+    produced a host-identity session, not a phone identity. It needs a real phone on a tailnet.
 
 **Calls made - confirmed or overturned**
 
-- Call 1 (passkeys need public verification; self-signed not trusted): confirmed for self-signed
-  (item 11) and for plain HTTP (item 6). `assetlinks.json` verification itself: not measured
-  (needs a public HTTPS host and a Google account); note the edge serves no `/.well-known/assetlinks.json`
-  route today (no match under `server/`), so Plan 2 must add it.
-- Call 2, 3, 4, 5: not exercised by this spike (notifications, voice safety, `/api/config`
-  capabilities, Play signing).
+- Call 1 (passkeys need public verification; self-signed not trusted): the call itself is
+  unresolved. Android verifying `assetlinks.json` through Google over public HTTPS was not measured
+  (needs a public HTTPS host and a Google account). Only adjacent WebView facts were measured:
+  self-signed HTTPS is rejected (item 11) and plain HTTP has no WebAuthn (item 6). The spike-decided
+  question of whether `expected_origins()` needs the app's origin is undetermined, pending a
+  physical-device measurement (items 7, 8). Separately, the edge serves no
+  `/.well-known/assetlinks.json` route today (no match under `server/`), so Plan 2 must add it.
+- Call 2, 4, 5: not exercised by this spike (notifications, `/api/config` capabilities, Play signing).
+- Call 3 (dangerous classification): not measured; the spike-conditional clause ("if the spike
+  shows nearly every card is dangerous") is deferred to Plan 2.
 - Design section 3 "shared via CookieManager": confirmed with the HTTPS caveat in item 3.
 
 **Items for Plan 2's author (server and app changes)**
@@ -344,6 +350,6 @@ downloads from Google and Maven Central worked from this host. Each line is a me
    HTTP loses the Secure cookie and has no WebAuthn (items 3, 6). Treat `http://` as a dev-only mode.
 3. Add `/.well-known/assetlinks.json` (none exists today) per section 3 and call 5.
 4. Passkeys inside the app: re-measure the origin and a full ceremony on a physical device with a
-   Google account before promising lan-tier passkey sign-in (items 7, 8). No server change is
-   proven necessary by this spike; if a real device reports an `android:apk-key-hash:` origin,
+   Google account before promising lan-tier passkey sign-in (items 7, 8). Whether a server change
+   is needed is undetermined; if a real device reports an `android:apk-key-hash:` origin,
    `expected_origins()` would need to admit it.
