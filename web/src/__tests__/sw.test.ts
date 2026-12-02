@@ -91,10 +91,21 @@ describe('service worker', () => {
       body: JSON.stringify({ decision: 'allow' }),
     })
     expect(sw.showNotification).not.toHaveBeenCalled()
+    expect(sw.win.navigate).not.toHaveBeenCalled()
+    expect(sw.clientsStub.openWindow).not.toHaveBeenCalled()
   })
 
-  it.each([404, 409])('a %i answer shows the follow-up', async (status) => {
+  it.each([404, 409])('a %i answer shows "Already answered"', async (status) => {
     sw.fetchMock.mockResolvedValueOnce({ ok: false, status })
+    await sw.click('deny', { url: '/s/1', sessionId: 's1', permId: 'p1' })
+    expect(sw.showNotification).toHaveBeenCalledWith(
+      'Already answered',
+      expect.objectContaining({ data: { url: '/s/1' } }),
+    )
+  })
+
+  it('a 403 keeps the open-ViberPit follow-up', async () => {
+    sw.fetchMock.mockResolvedValueOnce({ ok: false, status: 403 })
     await sw.click('deny', { url: '/s/1', sessionId: 's1', permId: 'p1' })
     expect(sw.showNotification).toHaveBeenCalledWith(
       "Couldn't answer — open ViberPit",
@@ -102,10 +113,21 @@ describe('service worker', () => {
     )
   })
 
+  it('a clear without a tag is a no-op', async () => {
+    const a: Note = { tag: 'perm:1', close: vi.fn() }
+    sw.notes.push(a)
+    await sw.push({ kind: 'clear' })
+    expect(a.close).not.toHaveBeenCalled()
+    expect(sw.showNotification).not.toHaveBeenCalled()
+  })
+
   it('a network failure also shows the follow-up', async () => {
     sw.fetchMock.mockRejectedValueOnce(new Error('offline'))
     await sw.click('allow', { url: '/s/1', sessionId: 's1', permId: 'p1' })
-    expect(sw.showNotification).toHaveBeenCalledTimes(1)
+    expect(sw.showNotification).toHaveBeenCalledWith(
+      "Couldn't answer — open ViberPit",
+      expect.anything(),
+    )
   })
 
   it('a plain click still navigates and focuses', async () => {

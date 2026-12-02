@@ -91,6 +91,28 @@ describe('NotificationsToggle', () => {
       expect(screen.queryByRole('button', { name: /enable/i })).not.toBeInTheDocument()
     })
 
+    it('shows a neutral state, not the toggle, while the capability check is in flight', async () => {
+      ;(window as { ViberPitAndroid?: unknown }).ViberPitAndroid = { postMessage() {} }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(globalThis as any).PushManager = function () {}
+      let release: (v: string) => void = () => {}
+      capabilities.mockReturnValueOnce(new Promise<string>((r) => { release = r }))
+      render(<NotificationsToggle />)
+      expect(screen.queryByRole('button', { name: /enable/i })).not.toBeInTheDocument()
+      expect(screen.queryByText(/not supported/i)).not.toBeInTheDocument()
+      release('["notifications"]')
+      expect(await screen.findByText(/managed by the Android app/i)).toBeInTheDocument()
+    })
+
+    it('falls back to the Web Push toggle when capabilities() rejects', async () => {
+      ;(window as { ViberPitAndroid?: unknown }).ViberPitAndroid = { postMessage() {} }
+      capabilities.mockRejectedValueOnce(new Error('timed out'))
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(globalThis as any).PushManager = function () {}
+      render(<NotificationsToggle />)
+      expect(await screen.findByRole('button', { name: /enable/i })).toBeInTheDocument()
+    })
+
     it('keeps the Web Push toggle when the app lacks the capability', async () => {
       ;(window as { ViberPitAndroid?: unknown }).ViberPitAndroid = { postMessage() {} }
       capabilities.mockResolvedValueOnce('[]')

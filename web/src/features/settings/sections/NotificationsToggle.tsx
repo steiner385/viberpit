@@ -7,6 +7,8 @@ export function NotificationsToggle() {
   const [state, setState] = useState<'idle' | 'subscribed' | 'denied'>('idle')
   const [busy, setBusy] = useState(false)
   const [managedByApp, setManagedByApp] = useState(false)
+  // In the app, hold a neutral state until the capability check settles.
+  const [checking, setChecking] = useState(inNativeApp)
 
   // Inside the Android app the shell owns notifications. The bridge is lazy-loaded
   // only there; a plain browser never downloads it.
@@ -20,10 +22,14 @@ export function NotificationsToggle() {
         if (live && Array.isArray(caps) && caps.includes('notifications')) setManagedByApp(true)
       } catch {
         // No answer from the shell: fall back to the Web Push toggle.
+      } finally {
+        if (live) setChecking(false)
       }
     })()
     return () => { live = false }
   }, [])
+
+  if (checking) return <p className="text-sm text-ink-muted">Checking notification settings…</p>
 
   if (managedByApp) {
     return <p className="text-sm text-ink-muted">Notifications are managed by the Android app.</p>

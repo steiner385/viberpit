@@ -6,6 +6,7 @@ self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch (_e) { data = {}; }
   if (data.kind === 'clear') {
+    if (!data.tag) return; // an unfiltered getNotifications() would close everything
     event.waitUntil((async () => {
       const open = await self.registration.getNotifications({ tag: data.tag });
       for (const n of open) n.close();
@@ -32,6 +33,7 @@ self.addEventListener('push', (event) => {
 
 async function answerPermission(d, decision) {
   let ok = false;
+  let status = 0;
   try {
     const r = await fetch(
       '/api/sessions/' + encodeURIComponent(d.sessionId) + '/permissions/' + encodeURIComponent(d.permId),
@@ -43,9 +45,12 @@ async function answerPermission(d, decision) {
       },
     );
     ok = r.ok;
+    status = r.status;
   } catch (_e) { ok = false; }
   if (!ok) {
-    await self.registration.showNotification("Couldn't answer — open ViberPit", {
+    // 404 (no longer pending) / 409: someone else answered first.
+    const gone = status === 404 || status === 409;
+    await self.registration.showNotification(gone ? 'Already answered' : "Couldn't answer — open ViberPit", {
       data: { url: d.url || '/' },
       icon: '/favicon.svg',
       tag: 'perm-failed:' + d.permId,
