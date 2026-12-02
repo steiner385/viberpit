@@ -102,6 +102,8 @@ ARGS: dict[str, dict] = {
     "start_reauth": {"name": "a1"},
     "update_product_policy": {"product": "a", "changes": {"max_in_flight": 2},
                               "before": {"max_in_flight": 1}},
+    "update_automation_config": {"id": "pr-doctor", "changes": {"enabled_repos": ["o/r"]},
+                                 "before": {"enabled_repos": []}},
     "update_product_repos": {"product": "a", "action": "retire", "repo": "o/old",
                              "expectedPrimary": "o/old", "newPrimary": "o/new"},
     "map_moved_issues": {"product": "a", "pairs": [{"old": "o/old#1", "new": "o/new#2"}]},

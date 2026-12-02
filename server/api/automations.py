@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
+from server.audit import record_audit
 from server.auth.middleware import current_identity
 from server.automations.base import (
     AutomationStatus,
@@ -28,7 +29,7 @@ from server.db.models import (
     Session as DbSession,
     WorkItem,
 )
-from server.github.repo_canon import canonicalize_repo_list
+from server.github.repo_canon import canonical_slugs, canonicalize_repo_list
 from server.pm.holds import (
     DecisionHoldError,
     HoldPermissionError,
@@ -51,6 +52,10 @@ class PatchBody(BaseModel):
     config: dict | None = None
     # Optional cadence (#603). Pass {} to clear the schedule, omit to leave it.
     schedule: dict | None = None
+    # Optimistic concurrency for `config` (the assistant's update_automation_config):
+    # the values the caller last read for the keys it is changing. A key whose live
+    # (default-filled) value differs refuses the whole write with 409.
+    expected: dict | None = None
 
 
 class TriggerBody(BaseModel):
@@ -234,6 +239,34 @@ async def _canonicalize_enabled_repos(config: dict | None) -> dict | None:
     return {**(config or {}), "enabled_repos": canonical}
 
 
+def _config_expectation_mismatches(schema, stored: dict, expected: dict) -> list[str]:
+    """One line per `expected` key whose live value is not what the caller read.
+    "Live" is the stored value, else the schema default — what the card shows."""
+    fields = {f.key: f for f in schema}
+    out = []
+    for key, want in expected.items():
+        if key not in fields:
+            out.append(f"{key}: not a config key of this automation")
+            continue
+        live = stored[key] if key in stored else fields[key].default
+        if live != want:
+            out.append(f"{key} is {live!r}, not {want!r}")
+    return out
+
+
+async def _unresolvable_new_repos(config: dict, stored: dict) -> list[str]:
+    """Repos newly added to `enabled_repos` that GitHub cannot resolve.
+
+    Only a refusal when the lookup itself worked (some repo resolved): an
+    unreachable GitHub answers `{}`, and a config write must not fail on a blip."""
+    new = [r for r in config.get("enabled_repos") or []
+           if r not in (stored.get("enabled_repos") or [])]
+    if not new:
+        return []
+    resolved = await asyncio.to_thread(canonical_slugs, new)
+    return [r for r in new if r not in resolved] if resolved else []
+
+
 @router.patch("/{automation_id}")
 async def patch_automation(automation_id: str, body: PatchBody,
                            _identity: str = Depends(current_identity), db=Depends(get_db)) -> dict:
@@ -254,6 +287,17 @@ async def patch_automation(automation_id: str, body: PatchBody,
         if body.mode not in automation.modes:
             raise HTTPException(status_code=422, detail=f"invalid mode {body.mode!r}")
         row.mode = body.mode
+    if body.expected is not None:
+        if body.config is None:
+            raise HTTPException(status_code=422, detail="expected only applies to a config change")
+        mismatches = _config_expectation_mismatches(
+            registry.schema_for(automation_id), row.config or {}, body.expected)
+        if mismatches:
+            raise HTTPException(status_code=409, detail={
+                "error": "config_expectation_mismatch",
+                "message": "The config changed since it was read: " + "; ".join(mismatches)
+                           + ". Re-read it and ask again."})
+    before_config, before_mode = dict(row.config or {}), row.mode
     if body.config is not None:
         # A partial body is a MERGE over the stored row (spec 2026-09-20 §7): the
         # Capacity page's push-level radio and runner form each send only the keys
@@ -283,6 +327,12 @@ async def patch_automation(automation_id: str, body: PatchBody,
                 raise HTTPException(
                     status_code=422,
                     detail=f"Runner ceiling {config['max_concurrent']} exceeds the effective global cap ({cap})")
+        if body.expected is not None:
+            missing = await _unresolvable_new_repos(config, before_config)
+            if missing:
+                raise HTTPException(status_code=422, detail={
+                    "error": "unknown_repo",
+                    "message": f"GitHub cannot find: {', '.join(missing)}"})
         row.config = await _canonicalize_enabled_repos(config)
     if body.schedule is not None:
         try:
@@ -292,6 +342,14 @@ async def patch_automation(automation_id: str, body: PatchBody,
         row.schedule = body.schedule or None
     if body.enabled is not None:
         row.enabled = body.enabled
+    if row.config != before_config or row.mode != before_mode:
+        await record_audit(db=db, type="automation.config", identity=_identity, detail={
+            "id": automation_id,
+            "config": {k: {"before": before_config.get(k), "after": (row.config or {}).get(k)}
+                       for k in sorted(set(before_config) | set(row.config or {}))
+                       if before_config.get(k) != (row.config or {}).get(k)},
+            "mode": {"before": before_mode, "after": row.mode}
+            if row.mode != before_mode else None})
     await db.flush()
     # React to the change (best-effort; failure surfaces as an event, not a 500).
     ctx = AutomationContext(automation_id)

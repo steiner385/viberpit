@@ -117,6 +117,7 @@
   "unarchive_session",
   "unarchive_sessions",
   "unsnooze_session",
+  "update_automation_config",
   "update_product_policy",
   "update_product_repos",
   "upgrade_host",

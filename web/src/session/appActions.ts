@@ -130,6 +130,7 @@ export const APP_ACTION_TITLES: Record<string, string> = {
   set_account_enabled: 'Changed account enabled state',
   start_reauth: 'Started account re-auth',
   update_product_policy: 'Changed product automation policy',
+  update_automation_config: 'Changed automation config',
   update_product_repos: 'Changed product repos',
   map_moved_issues: 'Mapped moved issues',
   create_product: 'Created a product',
