@@ -457,6 +457,9 @@ async def _dispatch_device_token(request: Request, call_next, token: str):
     request.state.identity = claims.identity
     request.state.auth_method = "bearer"
     request.state.via = "android-device"
+    # The token row's id: push subscriptions record it so revoking the device stops
+    # its notifications (Android plan 2, Task 2).
+    request.state.device_token_id = claims.token_id
     request.state.app_session_id = None
     return await call_next(request)
 

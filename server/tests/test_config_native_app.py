@@ -31,7 +31,9 @@ def _native_app(env: dict[str, str], unset: tuple[str, ...] = ()) -> dict:
 def test_config_advertises_native_app_level():
     block = _native_app({}, unset=("VIBERPIT_DEVICE_TOKENS_ENABLED",
                                    "VIBERPIT_ASSISTANT_TOKEN_MAX_DAYS"))
-    assert block == {"apiLevel": 1, "deviceTokens": True, "deviceTokenMaxDays": 90}
+    import server.config as config
+    assert block == {"apiLevel": 1, "deviceTokens": True, "deviceTokenMaxDays": 90,
+                     "push": {"webpush": bool(config.VAPID_PRIVATE_KEY), "actions": True}}
 
 
 def test_config_device_tokens_flag_off():

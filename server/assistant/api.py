@@ -28,6 +28,7 @@ from server.db.models import (AssistantNotice, AssistantToken, AuditEvent, Notif
                                NotificationRule)
 from server.db.models import Session as DbSession
 from server.obs.metrics import assistant_feedback_total
+from server.sessions import push_store
 from server.sessions.model_policy import resolve_model_policy
 from server.sessions.notify_rules import is_expired
 from server.sessions.session_actions import ActionError, require_human
@@ -334,10 +335,15 @@ async def revoke_token(token_id: str, identity: str = Depends(current_identity),
     )).scalar_one_or_none()
     if row is None:
         raise HTTPException(404, "token not found")
+    # A revoked device's push subscriptions go with it, in the same transaction, so a
+    # revoked phone stops getting notifications. Swept on every call (not only the first
+    # revoke) so a subscription that raced the revocation is still removed by a retry.
+    deleted = await push_store.delete_device_subscriptions(db, token_id)
     if row.revoked_at is None:
         row.revoked_at = datetime.now(timezone.utc)
-        await record_audit(db, "assistant.token.revoke", identity, {"id": token_id})
-        await db.commit()
+        await record_audit(db, "assistant.token.revoke", identity,
+                           {"id": token_id, "subscriptionsDeleted": deleted})
+    await db.commit()
     return {"ok": True}
 
 
