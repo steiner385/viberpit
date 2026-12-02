@@ -451,7 +451,8 @@ def test_canonical_templates_pass_real_systemd_parser(tmp_path, remote):
             fixture_env.parent.mkdir(parents=True, exist_ok=True)
             fixture_env.touch()
     dropin_name = "viberpit-daemon.service.d" if remote else "viberpit.service.d"
-    shutil.copytree(ROOT / "deploy" / dropin_name, unit_dir / dropin_name)
+    for name in (dropin_name, "viberpit-codex-auth.service.d"):
+        shutil.copytree(ROOT / "deploy" / name, unit_dir / name)
     for target in ("sysinit", "basic", "shutdown", "multi-user", "timers", "network-online"):
         (unit_dir / f"{target}.target").write_text("[Unit]\nDescription=Fixture dependency\n")
     (unit_dir / "tailscaled.service").write_text("[Service]\nExecStart=/usr/bin/true\n")
@@ -467,3 +468,22 @@ def test_canonical_templates_pass_real_systemd_parser(tmp_path, remote):
     )
     assert result.returncode == 0, result.stderr
     assert not result.stderr, result.stderr
+
+
+def _priority_weights(unit: str) -> dict[str, int]:
+    conf = ROOT / "deploy" / f"{unit}.service.d" / "priority.conf"
+    weights = {}
+    for line in conf.read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key in ("CPUWeight", "IOWeight"):
+            weights[key] = int(value)
+    return weights
+
+
+def test_primary_services_outweigh_user_slice():
+    """CI runner load lives in user.slice; the primary must win the cgroup-v2 contest."""
+    top = {"CPUWeight": 1000, "IOWeight": 1000}
+    assert _priority_weights("viberpit") == top
+    assert _priority_weights("viberpit-codex-auth") == top
+    # Sessions run pytest/builds inside the daemon cgroup; more would starve CI outright.
+    assert _priority_weights("viberpit-daemon") == {"CPUWeight": 200, "IOWeight": 200}

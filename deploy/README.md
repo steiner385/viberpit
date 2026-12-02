@@ -1332,6 +1332,20 @@ renaming over `~/.claude/CLAUDE.md` replaces the link with a regular file and un
 (vim writes through a symlink; `viberpit memory status` says "not moved" if one did). To undo:
 `cp --remove-destination ~/.claude-accounts/shared/CLAUDE.md ~/.claude/CLAUDE.md`.
 
+## Resource priority on a shared server
+
+On a host that also runs CI runners (thready: ~30 runner users, load ~160), cgroup-v2 CPU/IO
+weights decide who is starved. The primary services are siblings in `system.slice`; CI slots
+live in `user.slice`. Each `priority.conf` drop-in sets `CPUWeight`/`IOWeight`:
+
+- `viberpit.service.d/` and `viberpit-codex-auth.service.d/`: 1000 (the edge and credential authority).
+- `viberpit-daemon.service.d/`: 200. Sessions run pytest/builds inside the daemon cgroup, so
+  a higher weight would starve CI outright.
+
+Postgres is a distro unit, so its drop-in is host-local, not repo-owned:
+`/etc/systemd/system/postgresql@16-main.service.d/priority.conf` with `[Service]`,
+`CPUWeight=1000`, `IOWeight=1000`, then `systemctl daemon-reload`.
+
 ## Hardware watchdog load thresholds (`/etc/watchdog.conf`)
 
 Separate knob from the reachability test above, and a sharp one. `watchdog(8)` will
