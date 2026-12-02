@@ -9,6 +9,8 @@ work. No network, no real session spawn.
 """
 from __future__ import annotations
 
+import dataclasses
+
 import asyncio
 
 import pytest
@@ -1470,7 +1472,9 @@ def test_3594_mechanical_retry_due_only_after_cooldown_and_for_mechanical():
     later = now + engine.MECHANICAL_RETRY_AFTER + timedelta(seconds=1)
     assert engine.mechanical_retry_due(state, mech, later)
     assert not engine.mechanical_retry_due(state, engine.SessionFix("failing_ci"), later)
-    assert not engine.mechanical_retry_due({}, mech, later)  # no timestamp: closed
+    # No timestamp = an attempt recorded before #3596 added one: due (#3601).
+    assert engine.mechanical_retry_due({}, mech, later)
+    assert not engine.mechanical_retry_due({engine.ACTED_AT: "garbage"}, mech, later)
 
 
 @pytest.mark.asyncio
@@ -1514,3 +1518,63 @@ async def test_3595_gave_up_emitted_once_across_ticks(monkeypatch, tmp_path):
         await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None)
     events = await orch._pr_doctor_ctx.list_events(target="o/r#7")
     assert len([e for e in events if e["kind"] == "gave_up"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# #3601
+
+@pytest.mark.asyncio
+async def test_3601_legacy_mechanical_attempt_without_timestamp_retries(monkeypatch, tmp_path):
+    """A stuck_enqueue attempt recorded BEFORE ``last_action_at`` existed is still
+    deduped at its head by ``acted_heads``; the retry must lift for it too."""
+    from server.automations import pr_doctor_engine as engine
+    orch = _build_orch(_pr(head_sha="sha1"), has_driver=False)
+    mech = engine.Mechanical("stuck_enqueue")
+    legacy = {"acted_heads": {"stuck_enqueue": "sha1"}, "last_action_sha": "sha1",
+              "mechanical_attempts": 1, "total_mechanical": 1}
+    assert engine.acted_at_head(legacy, mech, "sha1")
+    assert await orch._pr_doctor_ended_session_redispatch(
+        legacy, mech, _pr(head_sha="sha1")) == "mechanical"
+
+
+def test_3601_repo_scope_matches_renamed_repo_by_pr_url():
+    from server.automations.pr_doctor_engine import repo_in_scope
+    url = "https://github.com/own/new-name/pull/9"
+    assert repo_in_scope("own/old-name", url, ["own/new-name"])  # mirrored under old name
+    assert repo_in_scope("own/old-name", url, ["Own/New-Name"])  # case-insensitive
+    assert repo_in_scope("own/old-name", url, ["own/old-name"])  # exact mirrored name
+    assert not repo_in_scope("own/old-name", url, ["own/other"])
+    assert not repo_in_scope("own/old-name", "https://x/pull/9", ["own/new-name"])
+    assert repo_in_scope("own/old-name", url, [])  # empty = all
+
+
+@pytest.mark.asyncio
+async def test_3601_step_evaluates_renamed_repo_selected_by_new_name(monkeypatch, tmp_path):
+    from sqlalchemy import update as sa_update
+    from server.db import db_session
+    from server.db.models import Automation
+    await _init_pr_doctor_db(tmp_path)
+    await _set_mode(monkeypatch, "propose")
+    async with db_session() as db:
+        await db.execute(sa_update(Automation).where(Automation.id == "pr-doctor")
+                         .values(config={"enabled_repos": ["own/new-name"]}))
+    pr = _pr(checks="failing")
+    pr = dataclasses.replace(pr, url="https://github.com/own/new-name/pull/7")
+    orch = _build_orch(pr, has_driver=False)
+    await orch._pr_doctor_step("own/old-name", "feat/x", pr, rec=None)
+    events = await orch._pr_doctor_ctx.list_events(target="own/old-name#7")
+    assert any(e["kind"] == "proposed" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_3601_claim_refusal_warns_once_per_head(monkeypatch, tmp_path):
+    from server.automations.ownership import OwnershipConflict
+    await _init_pr_doctor_db(tmp_path)
+    orch = _build_orch(_pr(head_sha="sha1"), has_driver=False)
+    exc = OwnershipConflict("legacy target reference malformed: x")
+    for _ in range(4):
+        await orch._pr_doctor_emit_claim_wait("o/r#7", exc, _pr(head_sha="sha1"))
+    await orch._pr_doctor_emit_claim_wait("o/r#7", exc, _pr(head_sha="sha2"))
+    waits = [e for e in await orch._pr_doctor_ctx.list_events(kind="ownership_wait")
+             if e["target"] == "o/r#7"]
+    assert len(waits) == 2  # one per head

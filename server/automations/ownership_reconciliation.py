@@ -26,6 +26,15 @@ from server.db.models import (
 from server.pm.refs import split_ref
 
 
+def _is_systemic_incident(automation_id: str, target: str) -> bool:
+    """A CI/CD Doctor systemic-red incident row (``systemic:<owner>/<repo>:<fp>``).
+
+    It tracks a repo-wide incident, not a pull request or issue, so it can never
+    overlap a PR target; its key was being judged as a malformed ``repo#N`` ref
+    and refused every PR Doctor claim (#3601)."""
+    return automation_id == "cicd-doctor" and target.startswith("systemic:")
+
+
 async def reconcile_legacy_targets(targets: Sequence[CanonicalTarget]) -> None:
     """Refuse verified overlap or unverifiable possibly active legacy work.
 
@@ -72,6 +81,8 @@ async def reconcile_legacy_targets(targets: Sequence[CanonicalTarget]) -> None:
     candidates: list[tuple[list[str], str, str, bool]] = []
     for row in states:
         state = row.state
+        if _is_systemic_incident(row.automation_id, row.target):
+            continue  # a repo-level CI incident, not a PR/issue claim (#3601)
         if state.get("ownership_token"):
             continue  # canonical acquisition checks these, including uncertainty
         if row.automation_id == "backlog-runner":
@@ -98,6 +109,8 @@ async def reconcile_legacy_targets(targets: Sequence[CanonicalTarget]) -> None:
             # exact managed actor. A label/status/display ref cannot do so.
             continue
         ref = session.origin_ref or ""
+        if "#systemic:" in ref:
+            continue  # a CI/CD Doctor systemic-incident fix session (#3601)
         unrelated = unrelated_scope(None, session.repo, [ref.removeprefix("consolidate:")])
         consolidation = parse_consolidation_target(ref)
         if consolidation is not None:

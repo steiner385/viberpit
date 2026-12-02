@@ -20529,6 +20529,24 @@ class SessionOrchestrator:
             return None
         return {"claim_refused": True, "head_sha": info.head_sha, "reason": str(exc)}
 
+    async def _pr_doctor_emit_claim_wait(self, target: str, exc: BaseException, info) -> None:
+        """Emit the claim-refusal ``ownership_wait`` once per (target, head, reason).
+
+        A refusal that cannot clear on its own (a malformed legacy claim, #3601) is
+        re-derived on every sweep tick; emitting each time logged a ``warn`` every
+        ~90s for as long as the PR sat there. A new head or a different reason is
+        news and emits again. The newest event per target is unchanged, so
+        ``_pr_doctor_ownership_waits`` still reads the latest refusal."""
+        seen: set = self.__dict__.setdefault("_pr_doctor_claim_wait_seen", set())
+        key = (target, info.head_sha, str(exc))
+        if key in seen:
+            return
+        if len(seen) > 2000:  # bound the set; a re-emit after the reset is harmless
+            seen.clear()
+        seen.add(key)
+        await self._pr_doctor_ctx.emit("warn", str(exc), kind="ownership_wait", target=target,
+                                       detail=self._pr_doctor_refusal_detail(exc, info))
+
     async def _pr_doctor_prepare_attempt(self, target, expected, result, kind):
         from server.automations.ownership import owned, StaleOwnership
         from server.db.models import AutomationTargetState
@@ -20599,8 +20617,7 @@ class SessionOrchestrator:
         config = await self._pr_doctor_config()
         await self._bump_automation_active("pr-doctor")
 
-        enabled_repos = config.get("enabled_repos") or []
-        if enabled_repos and repo not in enabled_repos:
+        if not engine.repo_in_scope(repo, info.url, config.get("enabled_repos")):
             return False
         target = f"{repo}#{info.number}"
         if engine.target_terminal(info):
@@ -20888,8 +20905,7 @@ class SessionOrchestrator:
                                                   source="manual" if on_phase else "automatic",
                                                   expected_state=expected_state)
         except (OwnershipConflict, StaleOwnership, TargetIdentityError) as exc:
-            await self._pr_doctor_ctx.emit("warn", str(exc), kind="ownership_wait", target=target,
-                                           detail=self._pr_doctor_refusal_detail(exc, info))
+            await self._pr_doctor_emit_claim_wait(target, exc, info)
             return "transient", None, str(exc)
         admitted = engine.record_attempt(engine.apply_rearm(expected, info),
                                          engine.SessionFix(kind), info.head_sha)
@@ -21279,8 +21295,7 @@ class SessionOrchestrator:
             expected = await self._pr_doctor_claim(repo, [info.number], target,
                                                   expected_state=expected_state)
         except (OwnershipConflict, StaleOwnership, TargetIdentityError, ValueError) as exc:
-            await self._pr_doctor_ctx.emit("warn", str(exc), kind="ownership_wait", target=target,
-                                           detail=self._pr_doctor_refusal_detail(exc, info))
+            await self._pr_doctor_emit_claim_wait(target, exc, info)
             return False
         token = expected["ownership_token"]
         admitted = engine.record_attempt(engine.apply_rearm(expected, info),
@@ -23790,10 +23805,11 @@ class SessionOrchestrator:
         while widening PR Doctor from authored-only to every open PR in scope."""
         scope = await self._pr_doctor_scope()
         seen: set[tuple[str, str]] = set(await self._pr_pairs())
+        from server.automations.pr_doctor_engine import repo_in_scope
         for repo, prs in self._pr_population.all().items():
-            if scope is not None and repo not in scope:
-                continue
             for info in prs:
+                if not repo_in_scope(repo, info.url, scope):
+                    continue
                 # Population cache includes recently merged PRs; only open/draft PRs
                 # need PR Doctor attention — merged/closed ones are terminal.
                 if info.head_ref and info.state not in ("merged", "closed"):

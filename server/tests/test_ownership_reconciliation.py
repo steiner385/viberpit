@@ -203,3 +203,15 @@ async def test_non_ascii_digit_session_ref_is_not_a_candidate(monkeypatch):
     monkeypatch.setattr(target_identity, "resolve_targets", resolver)
     await guard.reconcile_legacy_targets([CanonicalTarget("NODE", "new/repo#1")])
     resolver.assert_not_awaited()
+
+
+async def test_systemic_incident_claim_is_not_a_malformed_pr_ref(monkeypatch):
+    """#3601: a CI/CD Doctor systemic-incident row (``systemic:<repo>:<fp>``) tracks a
+    repo-wide incident, so it neither blocks PR claims nor reads as a malformed ref."""
+    await legacy_state({"claimed": True}, actor="cicd-doctor",
+                       ref="systemic:new/repo:a0fb1f18b8aa")
+    await legacy_session("new/repo#systemic:a0fb1f18b8aa", origin="cicd-doctor")
+    resolver = AsyncMock(return_value=())
+    monkeypatch.setattr(target_identity, "resolve_targets", resolver)
+    await guard.reconcile_legacy_targets([CanonicalTarget("NODE", "new/repo#1")])
+    resolver.assert_not_awaited()
