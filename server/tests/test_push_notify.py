@@ -9,6 +9,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
 
 
+async def _all_subs(db):
+    """The raw table, undeliverable rows included (test-local read)."""
+    from sqlalchemy import select
+    from server.db.models import PushSubscription
+    return list((await db.execute(select(PushSubscription))).scalars().all())
+
+
 @pytest.mark.asyncio
 async def test_webpush_sink_sends_and_prunes_410(tmp_path, monkeypatch):
     from server.db import init_db, db_session
@@ -41,7 +48,7 @@ async def test_webpush_sink_sends_and_prunes_410(tmp_path, monkeypatch):
 
     assert set(sent) == {"https://good/1", "https://dead/2"}
     async with db_session() as db:
-        remaining = [s.endpoint for s in await push_store.list_subscriptions(db)]
+        remaining = [s.endpoint for s in await _all_subs(db)]
     assert remaining == ["https://good/1"]  # the 410 endpoint was pruned
 
 

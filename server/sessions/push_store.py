@@ -60,12 +60,6 @@ async def delete_device_subscriptions(db: AsyncSession, device_token_id: str) ->
     return int(getattr(result, "rowcount", 0) or 0)
 
 
-async def list_subscriptions(db: AsyncSession) -> list[PushSubscription]:
-    """Every stored row, deliverable or not. Delivery uses
-    ``list_deliverable_subscriptions``."""
-    return list((await db.execute(select(PushSubscription))).scalars().all())
-
-
 async def list_deliverable_subscriptions(db: AsyncSession) -> list[PushSubscription]:
     """The rows a push may go to: browser rows (NULL ``device_token_id``) and rows whose
     device token exists, is unrevoked and unexpired. A revoked, expired or missing token
