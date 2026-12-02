@@ -283,6 +283,10 @@ async def create_token(body: TokenCreateBody, request: Request,
         return _err("DISPLAY_SCOPE_FORBIDDEN", "a display session cannot mint tokens", 403)
     if body.scope == "device" and not get_settings().device_tokens_enabled:
         return _err("DEVICE_TOKENS_DISABLED", "device tokens are disabled on this server", 403)
+    if body.scope == "device" and not (body.label or "").strip():
+        # The label is the device's name in Settings › Devices — the only way to tell
+        # which phone to revoke.
+        return _err("DEVICE_LABEL_REQUIRED", "a device token needs a non-empty label", 422)
     max_days = get_settings().assistant_token_max_days
     if not (0 < body.ttlDays <= max_days):
         return _err("INVALID_TTL", f"ttlDays must be between 1 and {max_days}", 422)

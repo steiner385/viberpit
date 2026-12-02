@@ -337,12 +337,11 @@ def display_route_allowed(method: str, path: str) -> bool:
 # reads the app needs to bootstrap. A separate tuple on purpose, like the display list:
 # `route_allowed` never consults it and `device_route_allowed` never consults the
 # assistant/display lists, so a row added to one family is never inherited by another.
-# The `/always` row stays human-gated by the route itself (`require_human` refuses the
-# `android-device` via) until a later plan decides otherwise.
+# No `/permissions/{perm_id}/always` row: a device token cannot change permission rules
+# (Android spec §3), so a standing rule is refused here, not left to the route's human gate.
 DEVICE_ROUTE_ALLOW: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (m, re.compile(p + r"$")) for m, p in [
         ("POST", _S + r"/permissions/[A-Za-z0-9-]+"),
-        ("POST", _S + r"/permissions/[A-Za-z0-9-]+/always"),
         ("POST", _S + r"/prompt"),
         ("GET", r"/api/config"),
         ("GET", r"/api/auth/me"),

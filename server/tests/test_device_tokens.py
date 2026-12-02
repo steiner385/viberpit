@@ -139,7 +139,7 @@ def test_device_token_refused_when_device_tokens_disabled():
             tok = _mint_and_insert(c, "u@example.com", "device")
             r = c.get("/api/auth/me", headers=_bearer(tok))
             assert r.status_code == 401
-            mint = c.post("/api/assistant/tokens", json={"scope": "device", "ttlDays": 7},
+            mint = c.post("/api/assistant/tokens", json={"scope": "device", "label": "phone", "ttlDays": 7},
                           headers=_BROWSER)
             assert mint.status_code in (403, 422)
             assert mint.json()["error"]["code"] == "DEVICE_TOKENS_DISABLED"
@@ -187,23 +187,65 @@ def test_device_token_requests_audit_via_android_device():
 
 
 def test_device_token_cannot_create_a_standing_rule():
-    """Spec §3: a device token "cannot change … permission rules". The `/always` rows are
-    on the device allowlist (the brief's exact list), so the refusal is the routes' own
-    human gate: `android-device` is a token-borne via, which `human_via` never admits."""
-    from server.sessions.session_actions import RULE_HUMAN_ONLY_CODE
-    env = {**_ENV, "VIBERPIT_PERMISSION_RULES_ENABLED": "true"}
-    with patch.dict(os.environ, env):
-        with _client(env) as c:
+    """Spec §3: a device token "cannot change … permission rules", so the `/always` route
+    has no device row and is refused at the allowlist, before the route ever runs."""
+    with patch.dict(os.environ, _ENV):
+        with _client() as c:
             tok = _mint_and_insert(c, "u@example.com", "device")
             r = c.post(f"/api/sessions/{_SID}/permissions/perm-1/always",
                        json={"pattern": "Bash(ls:*)", "scope": "session"},
                        headers=_bearer(tok))
             assert r.status_code == 403, r.text
-            assert RULE_HUMAN_ONLY_CODE in r.text
-            r2 = c.post(f"/api/sessions/{_SID}/permissions/perm-1",
-                        json={"decision": "always"}, headers=_bearer(tok))
-            assert r2.status_code == 403, r2.text
-            assert RULE_HUMAN_ONLY_CODE in r2.text
+            assert r.json()["error"]["code"] == "DEVICE_ROUTE_FORBIDDEN"
+    assert not device_route_allowed("POST", f"/api/sessions/{_SID}/permissions/p1/always")
+
+
+def test_device_mint_requires_a_label():
+    with patch.dict(os.environ, _ENV):
+        with _client() as c:
+            for body in ({"scope": "device", "ttlDays": 7},
+                         {"scope": "device", "ttlDays": 7, "label": ""},
+                         {"scope": "device", "ttlDays": 7, "label": "   "}):
+                r = c.post("/api/assistant/tokens", json=body, headers=_BROWSER)
+                assert r.status_code == 422, (body, r.text)
+                assert r.json()["error"]["code"] == "DEVICE_LABEL_REQUIRED"
+            # Other scopes keep their optional label.
+            ok = c.post("/api/assistant/tokens", json={"scope": "act", "ttlDays": 7},
+                        headers=_BROWSER)
+            assert ok.status_code == 201
+            assert c.get("/api/assistant/tokens", headers=_BROWSER).json()[0]["scope"] == "act"
+
+
+def test_device_prompt_audit_row_carries_android_device_via():
+    """`POST /prompt` writes its `session.prompt` audit row with the request's `via`, so a
+    device prompt is not recorded as a browser one."""
+    from sqlalchemy import select
+
+    from server.tests.test_send_prompt_route import _FakeSessions, _rec
+    rec = _rec()
+    rec.id = _SID
+    with patch.dict(os.environ, _ENV):
+        with _client() as c:
+            c.app.state.sessions = _FakeSessions(rec)
+            tok = _mint_and_insert(c, "u@example.com", "device")
+            r = c.post(f"/api/sessions/{_SID}/prompt", json={"text": "continue"},
+                       headers=_bearer(tok))
+            assert r.status_code == 200, r.text
+            browser = c.post(f"/api/sessions/{_SID}/prompt", json={"text": "again"},
+                             headers=_BROWSER)
+            assert browser.status_code == 200, browser.text
+
+            async def _rows():
+                from server.db import db_session
+                from server.db.models import AuditEvent
+                async with db_session() as db:
+                    return [(e.identity, e.via) for e in (await db.execute(
+                        select(AuditEvent).where(AuditEvent.type == "session.prompt")
+                        .order_by(AuditEvent.at))).scalars()]
+
+            assert c.portal is not None
+            rows = c.portal.call(_rows)
+    assert rows == [("u@example.com", "android-device"), ("u@example.com", None)], rows
 
 
 def test_device_token_refused_on_websocket():
@@ -233,7 +275,7 @@ def test_device_and_assistant_allowlists_are_separate():
     assert not device_route_allowed("GET", f"/api/sessions/{_SID}/prompt")
     assert not device_route_allowed("POST", "/api/sessions/batch/prompt")
     assert device_route_allowed("POST", f"/api/sessions/{_SID}/prompt?x=1")
-    assert len(DEVICE_ROUTE_ALLOW) == 5
+    assert len(DEVICE_ROUTE_ALLOW) == 4
     for table in (DISPLAY_ROUTE_ALLOW, OPERATOR_ROUTE_ALLOW):
         assert table is not DEVICE_ROUTE_ALLOW
 
