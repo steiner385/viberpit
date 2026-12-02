@@ -7,6 +7,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.After
 import org.junit.Rule
@@ -73,7 +74,7 @@ class DeviceAuthTest {
         val origin = webOrigin()
         val store = store()
         store.put(origin, DeviceToken("id-w", "ccas2:www"))
-        DeviceAuth(store).revalidate(origin)
+        assertEquals(response.status.contains(" 401 "), DeviceAuth(store).revalidate(origin))
         return store
     }
 
@@ -98,7 +99,7 @@ class DeviceAuthTest {
     }
 
     @Test fun revalidateWithoutATokenMakesNoRequest() = runBlocking {
-        DeviceAuth(store()).revalidate(webOrigin())
+        assertFalse(DeviceAuth(store()).revalidate(webOrigin()))
         assertEquals(0, web.requestCount)
     }
 

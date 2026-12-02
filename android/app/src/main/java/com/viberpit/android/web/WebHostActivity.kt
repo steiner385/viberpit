@@ -50,6 +50,7 @@ class WebHostActivity : ComponentActivity() {
     private var halted = false
     private lateinit var errorView: TextView
     private val fileChooser = FileChooser(this)
+    private val revalidation = RevalidationThrottle()
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val request = pendingMic ?: return@registerForActivityResult
@@ -92,6 +93,9 @@ class WebHostActivity : ComponentActivity() {
                 return@launch
             }
             val blessed = startup.origin
+            // Counts as this window's revalidation, before `origin` is set, so the onResume that
+            // follows onCreate does not send a second /api/auth/me.
+            revalidation.shouldRun(SystemClock.elapsedRealtime())
             origin = blessed
             title = active.label
             val tokens = DeviceTokenStore.get(applicationContext)
@@ -106,6 +110,21 @@ class WebHostActivity : ComponentActivity() {
                 val urls = history?.let { h -> (0 until h.size).mapNotNull { h.getItemAtIndex(it).url } }
                 if (urls == null || !NavigationPolicy.historyStaysOnOrigin(blessed, urls)) webView.loadUrl(blessed)
             }
+        }
+    }
+
+    /**
+     * A token revoked in Settings › Devices while the app sat in the background is noticed on
+     * return (throttled by [revalidation]); only when it was cleared does the page reload, so that
+     * load's handshake mints a fresh one.
+     */
+    override fun onResume() {
+        super.onResume()
+        val server = origin ?: return // onCreate has not opened a server yet; it revalidates itself
+        if (halted || !revalidation.shouldRun(SystemClock.elapsedRealtime())) return
+        lifecycleScope.launch {
+            val cleared = DeviceAuth(DeviceTokenStore.get(applicationContext)).revalidate(server)
+            if (cleared && !halted && origin == server) webView.reload()
         }
     }
 

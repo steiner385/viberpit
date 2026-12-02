@@ -34,12 +34,13 @@ class DeviceAuth(
      * device-token allowlist) and forgets it on 401. Run before the page loads so a token revoked
      * in Settings › Devices is re-minted by that load's handshake. Any other outcome — success,
      * 403/5xx, network error — keeps the token: only the server's "not valid" clears it.
+     * Returns true only when it cleared the token (the caller reloads so the handshake re-mints).
      */
-    suspend fun revalidate(origin: String) {
+    suspend fun revalidate(origin: String): Boolean {
         // Best effort, run from the activity's lifecycleScope: a Keystore or vendor provider
         // failure must cost a revalidation, never crash the app.
         try {
-            if (store.get(origin) == null) return
+            if (store.get(origin) == null) return false
             val request = authorize(origin, Request.Builder().url("$origin$AUTH_ME_PATH").build())
             val code = withContext(Dispatchers.IO) {
                 try {
@@ -48,11 +49,14 @@ class DeviceAuth(
                     null
                 }
             }
-            if (code == 401) onUnauthorized(origin)
+            if (code != 401) return false
+            onUnauthorized(origin)
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             // Keep the token; the next launch tries again.
+            return false
         }
     }
 
