@@ -14,6 +14,9 @@ object BridgeContract {
     /** `window.ViberPitAndroid` — the object the web reads in `web/src/native/bridge.ts`. */
     const val NATIVE_OBJECT = "ViberPitAndroid"
 
-    /** Native features this shell can back. Later plans append "notifications", "voice", "share". */
-    val CAPABILITIES: List<String> = emptyList()
+    /**
+     * `capabilities()` value: this server's push registration is [com.viberpit.android.push.PushState.Active],
+     * so the phone, not the browser, delivers its notifications. Later plans add "voice", "share".
+     */
+    const val CAPABILITY_NOTIFICATIONS = "notifications"
 }

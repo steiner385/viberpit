@@ -81,6 +81,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.webkit)
     implementation(libs.browser)
+    implementation(libs.unifiedpush.connector)
     implementation(libs.coroutines.android)
 
     testImplementation(libs.junit)

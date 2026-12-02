@@ -38,5 +38,10 @@ use it only on a dev server, never on the edge.
 - **Endpoints.** Native code calls only endpoints the SPA itself uses, authenticated through
   `DeviceAuth` (the `device`-scope token). Anything outside the server's `DEVICE_ROUTE_ALLOW`
   list is refused server-side; do not add native-only endpoints.
+- **Push** goes through UnifiedPush (`org.unifiedpush.android:connector`, pinned in
+  `gradle/libs.versions.toml`; the user installs a distributor such as ntfy). `push/PushRegistrar`
+  subscribes the distributor's endpoint and RFC 8291 keys through the server's existing
+  `POST /api/push/subscribe`, authenticated with the device token; the VAPID key comes from
+  `GET /api/push/config`. The UnifiedPush instance name is the server origin.
 - **Passkeys** need the server's `/.well-known/assetlinks.json`, which requires
   `VIBERPIT_ANDROID_CERT_SHA256` to be set to the app's signing-cert fingerprint.
