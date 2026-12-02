@@ -518,7 +518,7 @@ class AssistantToken(Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_new_uuid)
     identity: Mapped[str] = mapped_column(String, nullable=False)
-    scope: Mapped[str] = mapped_column(String, nullable=False)  # "read" | "act" | "display"
+    scope: Mapped[str] = mapped_column(String, nullable=False)  # "read" | "act" | "display" | "device"
     token_hash: Mapped[str] = mapped_column(String, nullable=False)  # sha256 hex digest
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow)

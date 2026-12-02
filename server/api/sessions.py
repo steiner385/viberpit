@@ -2291,7 +2291,8 @@ async def send_session_prompt(
         except Exception:
             # Learning is optional; never turn an accepted prompt into a failed send.
             log.info("quick_reply observation failed")
-    await record_audit(db, "session.prompt", identity, {"sessionId": session_id})
+    await record_audit(db, "session.prompt", identity, {"sessionId": session_id},
+                       via=getattr(request.state, "via", None))
     updated = await orch.get_session(session_id) or record
     return _record_to_dict(updated, repo=await _resolve_repo(updated))
 

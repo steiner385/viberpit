@@ -13,6 +13,8 @@ import {
 } from '@/api/hooks'
 import { useAssistantNoticeToasts } from '@/api/assistant'
 import { useAuthMe } from '@/api/auth'
+import { inNativeApp } from '@/native/present'
+import { lazyOrNull } from '@/native/lazyOrNull'
 import { setSessionSocketsAllowed } from '@/ws/client'
 import { RenameDialog } from '@/features/sessions/RenameDialog'
 import { PermanentDeleteDialog } from '@/features/sessions/list/PermanentDeleteDialog'
@@ -65,6 +67,9 @@ import { PageHost } from './regions/PageHost'
 import { PromptDock } from './regions/PromptDock'
 import { TopBar } from './regions/TopBar'
 import { WebVitalsCollector } from '@/obs/WebVitalsCollector'
+
+/** Android-only; never downloaded by a plain browser (see `native/present`). */
+const NativeHost = lazyOrNull(() => import('@/native/NativeHost'))
 
 /**
  * `AppShell` — one shell for every layout mode, replacing the `Dashboard` /
@@ -508,6 +513,7 @@ function AppShellInner() {
     // Alt+[ / Alt+] walk above (`shell/sessionListNav`).
     <SessionListNavProvider orderedIds={workspace.orderedIds} onOpen={workspace.openFromList}>
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-canvas text-ink">
+        {inNativeApp() && <React.Suspense fallback={null}><NativeHost /></React.Suspense>}
         {shows('app.banners') && (
           <BannerStack items={bannersForMode(workspace.banners, mode)} className="shrink-0 px-2 pt-2" />
         )}

@@ -18,7 +18,7 @@ describe('useAppBanners', () => {
     const ids = result.current.map((i) => i.id)
     expect(new Set(ids).size).toBe(ids.length)
     expect(ids.sort()).toEqual(
-      ['all-limited', 'daemon', 'deploy', 'git-credential', 'input-hold', 'update'].sort(),
+      ['all-limited', 'daemon', 'deploy', 'git-credential', 'input-hold', 'native-app', 'update'].sort(),
     )
   })
 
@@ -27,7 +27,7 @@ describe('useAppBanners', () => {
     const byId = Object.fromEntries(result.current.map((i) => [i.id, i.priority]))
     expect(byId).toEqual({
       daemon: 90, 'git-credential': 80, 'all-limited': 70,
-      'input-hold': 60, deploy: 50, update: 30,
+      'input-hold': 60, deploy: 50, update: 30, 'native-app': 20,
     })
   })
 

@@ -31,6 +31,7 @@ jobs:
     outputs:
       web: ${{ steps.detect.outputs.web }}
       py: ${{ steps.detect.outputs.py }}
+      android: ${{ steps.detect.outputs.android }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,9 +53,8 @@ jobs:
           # Anything other than a PR (i.e. a push to master) always builds: the
           # e2e/lighthouse baselines and the deploy watchers expect master runs.
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "web=true" >> "$GITHUB_OUTPUT"
-            echo "py=true" >> "$GITHUB_OUTPUT"
-            echo "not a pull_request -> web=true py=true"
+            { echo "web=true"; echo "py=true"; echo "android=true"; } >> "$GITHUB_OUTPUT"
+            echo "not a pull_request -> web=true py=true android=true"
             exit 0
           fi
           git fetch --no-tags origin "$BASE_REF"
@@ -68,7 +68,8 @@ jobs:
             echo "::error::no changed files detected vs origin/$BASE_REF — refusing to guess"
             exit 1
           fi
-          if grep -qE '^(web/|\.github/workflows/ci\.yml$)' <<<"$changed"; then
+          # android/bridge-contract.json is read by web/src/native/contract.test.ts.
+          if grep -qE '^(web/|android/bridge-contract\.json$|\.github/workflows/ci\.yml$)' <<<"$changed"; then
             web=true
           else
             web=false
@@ -80,14 +81,20 @@ jobs:
           # must be proven against a real run before it lands. So does the composite
           # action both server-test jobs run their steps from.
           # scripts/: the winvm host helpers are tested in server/tests and linted below.
-          if grep -qE '^(src/|server/|tests/|scripts/|pyproject\.toml$|\.github/workflows/ci\.yml$|\.github/actions/server-tests/)' <<<"$changed"; then
+          # android/bridge-contract.json is read by server/tests/test_bridge_contract_level.py.
+          if grep -qE '^(src/|server/|tests/|scripts/|pyproject\.toml$|android/bridge-contract\.json$|\.github/workflows/ci\.yml$|\.github/actions/server-tests/)' <<<"$changed"; then
             py=true
           else
             py=false
           fi
-          echo "web=$web" >> "$GITHUB_OUTPUT"
-          echo "py=$py" >> "$GITHUB_OUTPUT"
-          echo "web=$web py=$py ($(wc -l <<<"$changed") changed files)"
+          # Android app: its own tree, the web half of its bridge, and this file.
+          if grep -qE '^(android/|web/src/native/|\.github/workflows/ci\.yml$)' <<<"$changed"; then
+            android=true
+          else
+            android=false
+          fi
+          { echo "web=$web"; echo "py=$py"; echo "android=$android"; } >> "$GITHUB_OUTPUT"
+          echo "web=$web py=$py android=$android ($(wc -l <<<"$changed") changed files)"
 
   # lint-and-test used to run everything (ruff, mypy, core tests, server tests)
   # in one job. Measured on run 33938129932: server/tests/ was 648s of the
@@ -385,6 +392,33 @@ jobs:
           name: e2e-cross-browser-evidence
           path: web/test-results/
           retention-days: 30
+
+  android:
+    # ADVISORY: not in branch-protection required checks (owner decision later), so it
+    # skips outright when nothing Android-related changed. android/bridge-contract.json
+    # lives under android/, so the `android/` prefix in the `changes` filter covers it.
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests, lint, debug build
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: viberpit-android-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
 
   lighthouse:
     # ADVISORY: intentionally NOT in branch-protection required checks. Audits the

@@ -5,6 +5,7 @@ import { GitCredentialBanner } from '@/shell/GitCredentialBanner'
 import { AllLimitedBanner } from '@/shell/AllLimitedBanner'
 import { UpdatePendingBanner } from '@/shell/UpdatePendingBanner'
 import { DeployPanel } from '@/shell/DeployPanel'
+import { LazyNativeAppBanner } from '@/native/LazyNativeAppBanner'
 import { useInputHold } from '@/hooks/useInputHold'
 
 export interface AppBannersOptions {
@@ -54,5 +55,6 @@ export function useAppBanners({
     // the Settings nav badge pointing at it.
     { id: 'deploy', priority: 50, tone: 'warning', hideOn: ['phone'], node: <DeployPanel /> },
     { id: 'update', priority: 30, tone: 'info', node: <GlobalUpdateBanner /> },
+    { id: 'native-app', priority: 20, tone: 'info', node: <LazyNativeAppBanner /> },
   ]
 }

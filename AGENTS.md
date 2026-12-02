@@ -39,6 +39,7 @@ X display, `003-gh-projects-integration`); design notes and plans under `docs/`.
   `bridge/`.
 - `web/src/` — `api/` (React Query hooks), `session/` (event reducer + selectors), `shell/` (`AppShell`, nav, routes), `ui/`,
   `features/<domain>/`, `lib/`, `hooks/`, `pipeline/`, `ws/`, …
+- `android/` — Android WebView shell + JS bridge (`android/README.md`).
 - `deploy/` — systemd units + `deploy/README.md` (the ops runbook); `docs/runbooks/` for host procedures (Postgres cutover, onboarding a
   session runner, rocky).
 
@@ -64,11 +65,8 @@ up to date with `master` before merging. `allow_update_branch` auto-rebases an o
 re-runs CI, so a green `--auto` PR lands without manual "Update branch" clicks. Branches are deleted
 server-side on merge — don't pass `--delete-branch` (the `master` deploy worktree makes the local
 delete fail). Merge queue is unavailable (user-owned repo); auto-merge + strict required checks
-only *approximates* one, and only while master is quiet: a queue holds a serialized position and
-lands the PR from that tested state, whereas `--auto` re-tests against a master free to move. Under
-a busy cadence (master advancing faster than a CI cycle) a PR goes `BEHIND`, is rebased by
-`allow_update_branch`, and may need several rebase-and-recheck cycles — each a fresh flaky-check
-exposure — before it lands.
+only *approximates* one: a queue lands the PR from its tested state, whereas `--auto` re-tests against a master free to move. When master
+outpaces a CI cycle a PR goes `BEHIND`, is rebased by `allow_update_branch`, and may need several rebase-and-recheck cycles.
 Admins may push directly in emergencies. If a possible blocker prompts substantive review of an
 auto-merge-armed PR, disable auto-merge first and immediately re-read merged state; the stop can race.
 

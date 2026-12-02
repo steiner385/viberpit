@@ -328,6 +328,11 @@ export interface ConfigInfo {
    * `useEngineOffers()` degrades to.
    */
   engines?: EngineOffer[]
+  /**
+   * Native-app (Android) support. Absent on a server that predates it — the
+   * shell then shows an "update the server" banner.
+   */
+  nativeApp?: { apiLevel: number; deviceTokens: boolean; deviceTokenMaxDays: number }
 }
 
 export function useConfig() {

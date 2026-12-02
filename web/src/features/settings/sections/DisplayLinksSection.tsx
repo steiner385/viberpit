@@ -8,7 +8,7 @@
  */
 import { useState } from 'react'
 import { useAuthMe } from '@/api/auth'
-import { useDisplayTokens, useMintDisplayToken, useRevokeToken } from '@/api/displayTokens'
+import { useDeviceTokens, useDisplayTokens, useMintDisplayToken, useRevokeToken } from '@/api/displayTokens'
 import { extractMutationErrorMessage } from '@/api/queryClient'
 import { formatEventTime } from '@/lib/formatBlockTime'
 import { displayLinkFor } from '@/shell/kiosk'
@@ -35,6 +35,7 @@ export function DisplayLinksSection() {
 
 function DisplayLinks() {
   const tokens = useDisplayTokens()
+  const devices = useDeviceTokens()
   const mint = useMintDisplayToken()
   const revoke = useRevokeToken()
   const [label, setLabel] = useState('')
@@ -127,6 +128,29 @@ function DisplayLinks() {
             ))}
           </tbody>
         </table>
+      )}
+
+      {devices.data && devices.data.length > 0 && (
+        <div className="space-y-2" data-testid="device-tokens">
+          <h3 className="text-sm font-medium text-ink">Android devices</h3>
+          <ul className="divide-y divide-edge text-sm">
+            {devices.data.map((t) => (
+              <li key={t.id} className="flex items-center justify-between gap-3 py-2">
+                <span className="text-ink">
+                  <span className="font-medium">Android device</span>
+                  {t.label ? <span className="text-ink-muted"> · {t.label}</span> : null}
+                  <span className="text-ink-muted"> · last used </span><When iso={t.lastUsedAt} />
+                </span>
+                <Button type="button" size="sm" variant="secondary"
+                        disabled={revoke.isPending && revoke.variables === t.id}
+                        aria-label={`Revoke ${t.label || 'Android device'}`}
+                        onClick={() => revoke.mutate(t.id)}>
+                  Revoke
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   )

@@ -48,6 +48,7 @@ beforeEach(() => {
   rows = [
     row('wall', 'display', { label: 'Kitchen TV', lastUsedAt: '2026-11-25T09:30:00Z' }),
     row('cli', 'read', { label: 'laptop mcp' }),
+    row('pixel', 'device', { label: 'Pixel 9' }),
     row('gone', 'display', { label: 'Old lobby', revokedAt: '2026-11-21T00:00:00Z' }),
   ]
 })
@@ -63,6 +64,17 @@ describe('DisplayLinksSection (#1408 AC-G10.9)', () => {
     // Other scopes and revoked rows are not display links.
     expect(screen.queryByText('laptop mcp')).toBeNull()
     expect(screen.queryByText('Old lobby')).toBeNull()
+  })
+
+  it('lists device tokens as "Android device" rows and revokes them', async () => {
+    mount()
+    const list = await screen.findByTestId('device-tokens')
+    expect(within(list).getByText('Android device')).toBeInTheDocument()
+    expect(within(list).getByText(/Pixel 9/)).toBeInTheDocument()
+    // Device rows never leak into the display-link table.
+    expect(screen.getByText('Kitchen TV').closest('table')).not.toHaveTextContent('Pixel 9')
+    fireEvent.click(within(list).getByRole('button', { name: 'Revoke Pixel 9' }))
+    await vi.waitFor(() => expect(api.del).toHaveBeenCalledWith('/assistant/tokens/pixel'))
   })
 
   it('revoke calls the existing revoke route', async () => {

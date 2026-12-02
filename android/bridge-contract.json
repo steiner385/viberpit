@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "transport": "webMessageListener",
+  "nativeMethods": {
+    "bridgeVersion": [],
+    "capabilities": [],
+    "storeDeviceToken": ["tokenId", "token"],
+    "hasDeviceToken": []
+  },
+  "webMethods": {
+    "navigate": ["path"]
+  }
+}
