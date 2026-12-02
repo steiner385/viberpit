@@ -43,6 +43,12 @@ class ServerUrlTest {
         fails("http://100.128.0.0")
     }
 
+    @Test fun leadingZeroOctetsFail() {
+        fails("http://100.064.0.1")
+        fails("http://100.64.00.1")
+        fails("http://100.64.0.01")
+    }
+
     @Test fun httpToPublicHostFails() {
         fails("http://example.com")
     }

@@ -52,7 +52,9 @@ object ServerUrl {
         val parts = host.split('.')
         if (parts.size != 4) return false
         val octets = parts.map { p ->
+            // Leading zeros are rejected: inet_aton-style parsers read 064 as octal.
             if (p.isEmpty() || p.length > 3 || !p.all { it in '0'..'9' }) return false
+            if (p.length > 1 && p[0] == '0') return false
             p.toInt().also { if (it > 255) return false }
         }
         return octets[0] == 100 && octets[1] in 64..127

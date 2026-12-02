@@ -59,7 +59,7 @@ object ServerProbe {
         if (!json.has("engines")) return ProbeResult.NotViberPit
         val native = json.optJSONObject("nativeApp")
         return ProbeResult.Ok(
-            apiLevel = native?.takeIf { it.has("apiLevel") }?.optInt("apiLevel"),
+            apiLevel = native?.opt("apiLevel") as? Int,
             deviceTokens = native?.optBoolean("deviceTokens", false) ?: false,
         )
     }

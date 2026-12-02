@@ -12,13 +12,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 
 data class SavedServer(val origin: String, val label: String)
 
 /** Saved servers and the active one, persisted in a DataStore file. */
-class ServerStore private constructor(private val dataStore: DataStore<Preferences>) {
+class ServerStore private constructor(internal val dataStore: DataStore<Preferences>) {
     val servers: Flow<List<SavedServer>> = dataStore.data.map { decode(it[SERVERS]) }
 
     val active: Flow<SavedServer?> = dataStore.data.map { prefs ->
@@ -78,10 +79,15 @@ class ServerStore private constructor(private val dataStore: DataStore<Preferenc
 
         private fun decode(raw: String?): List<SavedServer> {
             if (raw.isNullOrEmpty()) return emptyList()
-            val array = JSONArray(raw)
-            return (0 until array.length()).map {
-                val o = array.getJSONObject(it)
-                SavedServer(o.getString("origin"), o.getString("label"))
+            // Corrupt stored JSON must not break the Flow; treat it as no saved servers.
+            return try {
+                val array = JSONArray(raw)
+                (0 until array.length()).map {
+                    val o = array.getJSONObject(it)
+                    SavedServer(o.getString("origin"), o.getString("label"))
+                }
+            } catch (_: JSONException) {
+                emptyList()
             }
         }
     }

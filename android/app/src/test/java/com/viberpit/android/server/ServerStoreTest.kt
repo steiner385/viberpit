@@ -2,6 +2,8 @@ package com.viberpit.android.server
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -62,6 +64,13 @@ class ServerStoreTest {
     @Test fun setActiveOnUnknownOriginIsIgnored() = runBlocking {
         val store = newStore()
         store.setActive("https://nope.example")
+        assertNull(store.active.first())
+    }
+
+    @Test fun corruptStoredJsonReadsAsEmpty() = runBlocking {
+        val store = newStore()
+        store.dataStore.edit { it[stringPreferencesKey("servers")] = "{not json" }
+        assertEquals(emptyList<SavedServer>(), store.servers.first())
         assertNull(store.active.first())
     }
 }

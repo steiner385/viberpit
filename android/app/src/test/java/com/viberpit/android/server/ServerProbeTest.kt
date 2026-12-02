@@ -38,6 +38,11 @@ class ServerProbeTest {
         assertEquals(ServerProbe.ProbeResult.Ok(apiLevel = null, deviceTokens = false), ServerProbe.probe(origin()))
     }
 
+    @Test fun nonIntegerApiLevelIsAbsent() {
+        server.enqueue(json("""{"engines":[],"nativeApp":{"apiLevel":"3","deviceTokens":true}}"""))
+        assertEquals(ServerProbe.ProbeResult.Ok(apiLevel = null, deviceTokens = true), ServerProbe.probe(origin()))
+    }
+
     @Test fun unauthorizedNeedsSignIn() {
         server.enqueue(MockResponse().setResponseCode(401))
         assertEquals(ServerProbe.ProbeResult.NeedsSignIn, ServerProbe.probe(origin()))
