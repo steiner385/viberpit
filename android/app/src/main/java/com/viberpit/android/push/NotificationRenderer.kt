@@ -169,8 +169,17 @@ class NotificationRenderer(
         private fun groupKey(sessionId: String) = "session:$sessionId"
 
         /**
+         * Whether a payload from a server with this registration is shown: only while the
+         * registration is live ([PushState.Active], or [PushState.Error] — a transient failure).
+         * No record (a removed server) or [PushState.NeedsSignIn] (its device token was revoked or
+         * expired) drops a late message rather than showing it.
+         */
+        fun renders(record: PushRecord?): Boolean =
+            record?.state is PushState.Active || record?.state is PushState.Error
+
+        /**
          * Makes the renderer the [PushMessageSink]. A payload is shown only for a server this phone
-         * registered ([PushRecordStore]): a removed server's late message is dropped.
+         * is registered with ([renders]); anything else is dropped.
          */
         fun install(context: Context) {
             val app = context.applicationContext
@@ -178,7 +187,7 @@ class NotificationRenderer(
             PushMessageSink.current = PushMessageSink { origin, json ->
                 val payload = PushPayload.parse(json) ?: return@PushMessageSink
                 PushRegistrar.scope.launch {
-                    if (PushRecordStore.get(app).get(origin) != null) renderer.render(origin, payload)
+                    if (renders(PushRecordStore.get(app).get(origin))) renderer.render(origin, payload)
                 }
             }
         }

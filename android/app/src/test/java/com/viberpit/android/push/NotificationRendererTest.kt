@@ -216,4 +216,15 @@ class NotificationRendererTest {
         assertEquals(origin, shadowOf(tap).savedIntent.getStringExtra(WebHostActivity.EXTRA_ORIGIN))
         assertNull(n.actions)
     }
+
+    @Test fun onlyAnActiveOrErroredRegistrationIsRendered() {
+        assertTrue(NotificationRenderer.renders(PushRecord("https://up/e", PushState.Active)))
+        assertTrue(NotificationRenderer.renders(PushRecord("https://up/e", PushState.Error("5xx"))))
+        // A revoked/expired token (NeedsSignIn) means the server must no longer reach this
+        // phone: a late message is dropped, as for a removed server.
+        assertFalse(NotificationRenderer.renders(PushRecord("https://up/e", PushState.NeedsSignIn)))
+        assertFalse(NotificationRenderer.renders(PushRecord(null, PushState.NoDistributor)))
+        assertFalse(NotificationRenderer.renders(PushRecord(null, PushState.ServerHasNoPush)))
+        assertFalse(NotificationRenderer.renders(null))
+    }
 }
