@@ -148,6 +148,15 @@ edge report the SHA (`GET /api/deploy/status`). The new mount env is inert until
 
 ## Part B — operator stages (main session, owner approval per stage)
 
+**Authoritative procedure:** `docs/runbooks/primary-host-migration.md` (Task A3). Where it differs
+from the steps below, the runbook wins. It adds four things this plan missed:
+- the Codex authority needs its own server cert for the new primary, plus copies of its CA dir,
+  `codex-auth.env` and the `codex-edge` identity;
+- the fleet CA copy also covers `ca3.srl`, `ca.pem` and `ca-bundle.pem`;
+- thready's Postgres is set to `wal_level=logical` at install, so the reverse replication needs
+  no later restart;
+- a rollback during the soak re-syncs dobby's sequences.
+
 Every B task starts with: `AskUserQuestion` "Run stage Bn now?"; on no, stop. Logs tee to
 `/tmp/primary-migration-Bn.log`. Sanitized receipts go to `~/.local/state/viberpit-cutover/` on the
 host they concern.
