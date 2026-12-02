@@ -8876,6 +8876,7 @@ class SessionOrchestrator:
                 .where(DbSession.id == session_id)
                 .values(name=name, name_is_auto=False)
             )
+        await self._push_bridge_title(session_id)
 
     @staticmethod
     def _status_row_values(status: str, rec: "SessionRecord | None", *,
@@ -10630,6 +10631,21 @@ class SessionOrchestrator:
         driver = self._drivers.get(session_id)
         return driver if hasattr(driver, "set_remote_control") else None
 
+    async def _push_bridge_title(self, session_id: str) -> None:
+        """Give the session's open Remote Control bridge its name here, so the Claude
+        apps list it as ViberPit does (claude.ai otherwise titles it on its own). The
+        driver sends only while a bridge is open and only a title the bridge lacks, so
+        calling this after every naming step is cheap. Never raises."""
+        rec = self._records.get(session_id)
+        driver = self._drivers.get(session_id)
+        push = getattr(driver, "push_bridge_title", None)
+        if rec is None or push is None or not rec.name:
+            return
+        try:
+            await push(rec.name)
+        except Exception:  # noqa: BLE001 — a title must never fail what triggered it
+            log.info("session.bridge_title failed id=%s", session_id, exc_info=True)
+
     async def _persist_remote_control(self, session_id: str, **values: Any) -> None:
         """Write the ``remote_control`` / ``remote_control_url`` columns given and mirror
         them onto the live record."""
@@ -10746,6 +10762,8 @@ class SessionOrchestrator:
                 # No live client: the persisted override applies at the next spawn.
         if live or not enabled:
             await self._persist_remote_control(session_id, remote_control_url=url)
+        if live and enabled:
+            await self._push_bridge_title(session_id)
         if not enabled:
             # Revocation: the CLI still holds the claude.ai login's token. Move it back
             # onto the setup-token now if idle, else at the next sweep it is idle.
@@ -10802,6 +10820,8 @@ class SessionOrchestrator:
                 return False
             url = _remote_control.session_url(reply) if enabled else None
             await self._persist_remote_control(session_id, remote_control_url=url)
+            if enabled:
+                await self._push_bridge_title(session_id)
             return True
 
         results = await asyncio.gather(*(_one(sid, d) for sid, d in targets))
@@ -10991,6 +11011,7 @@ class SessionOrchestrator:
         url = _remote_control.session_url(reply)
         await self._persist_remote_control(session_id, remote_control_url=url)
         log.info("session.remote_control_on id=%s url=%s", session_id, url)
+        await self._push_bridge_title(session_id)
 
     async def _respawn_for_remote_control(self, session_id: str) -> None:
         """Relaunch an idle session in place on its own account so the new CLI starts on
@@ -22552,6 +22573,9 @@ class SessionOrchestrator:
         inflight.add(session_id)
         try:
             await self._maybe_apply_auto_name(session_id)
+            # Also when the name did not change: a bridge opened since, or a push that
+            # failed, still lacks it.
+            await self._push_bridge_title(session_id)
         except Exception:  # best-effort: a failed title must never surface
             log.warning("auto-name failed for %s", session_id, exc_info=True)
         finally:
