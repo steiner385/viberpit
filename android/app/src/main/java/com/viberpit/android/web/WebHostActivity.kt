@@ -7,12 +7,14 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Message
+import java.io.ByteArrayInputStream
 import android.view.Menu
 import android.view.MenuItem
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -26,7 +28,6 @@ import androidx.webkit.WebViewFeature
 import com.viberpit.android.BuildConfig
 import com.viberpit.android.MainActivity
 import com.viberpit.android.server.ServerStore
-import com.viberpit.android.server.ServerUrl
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -35,6 +36,7 @@ class WebHostActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private var origin: String? = null
     private var pendingMic: PermissionRequest? = null
+    private var lastGoodUrl: String? = null
     private val fileChooser = FileChooser(this)
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -57,16 +59,26 @@ class WebHostActivity : ComponentActivity() {
             },
         )
         lifecycleScope.launch {
-            val active = ServerStore.get(applicationContext).active.first()
+            val store = ServerStore.get(applicationContext)
+            val active = store.active.first()
             // Re-validate: a stored http origin must still pass the cleartext rules.
-            val blessed = active?.let { ServerUrl.normalize(it.origin, BuildConfig.DEBUG).getOrNull() }
-            if (blessed == null) {
+            val startup = HostStartup.decide(active?.origin, BuildConfig.DEBUG)
+            if (startup !is HostStartup.Open || active == null) {
+                // Clear a rejected origin first, or the picker relaunches this activity forever.
+                if (startup is HostStartup.Pick && startup.clearActive) store.clearActive()
                 openPicker()
                 return@launch
             }
+            val blessed = startup.origin
             origin = blessed
             title = active.label
-            if (savedInstanceState == null) webView.loadUrl(blessed) else webView.restoreState(savedInstanceState)
+            if (savedInstanceState == null) {
+                webView.loadUrl(blessed)
+            } else {
+                val history = webView.restoreState(savedInstanceState)
+                val urls = history?.let { h -> (0 until h.size).mapNotNull { h.getItemAtIndex(it).url } }
+                if (urls == null || !NavigationPolicy.historyStaysOnOrigin(blessed, urls)) webView.loadUrl(blessed)
+            }
         }
     }
 
@@ -120,23 +132,56 @@ class WebHostActivity : ComponentActivity() {
         }
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean =
-                !route(request.url.toString())
+                !route(request.url.toString(), request.isForMainFrame)
+
+            // Backstop: shouldOverrideUrlLoading is skipped for POST redirects, loadUrl and restoreState.
+            override fun onPageStarted(v: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                pendingMic?.deny() // a mic prompt belongs to the page that asked
+                pendingMic = null
+                val server = origin ?: return
+                if (NavigationPolicy.isSameOrigin(server, url)) {
+                    lastGoodUrl = url
+                    return
+                }
+                v.stopLoading()
+                route(url, true)
+                v.loadUrl(NavigationPolicy.recoveryUrl(server, lastGoodUrl))
+            }
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(v: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-                // target=_blank / window.open: the URL arrives only on a throwaway WebView.
+                if (!isUserGesture) return false // no script-initiated popups
+                // target=_blank / window.open: the URL arrives only on a throwaway WebView, which
+                // never loads anything itself; its first navigation is routed, then it is torn down.
                 val probe = WebView(v.context)
+                var handled = false
+                fun finish(url: String) {
+                    if (handled) return
+                    handled = true
+                    if (route(url, true)) v.loadUrl(url)
+                    probe.post { probe.destroy() }
+                }
                 probe.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(p: WebView, request: WebResourceRequest): Boolean {
-                        val url = request.url.toString()
-                        if (route(url)) v.loadUrl(url)
-                        p.destroy()
+                        finish(request.url.toString())
                         return true
                     }
+
+                    override fun onPageStarted(p: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                        p.stopLoading()
+                        finish(url)
+                    }
+
+                    override fun shouldInterceptRequest(p: WebView, request: WebResourceRequest): WebResourceResponse =
+                        WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 (resultMsg.obj as WebView.WebViewTransport).webView = probe
                 resultMsg.sendToTarget()
                 return true
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (pendingMic == request) pendingMic = null
             }
 
             override fun onShowFileChooser(
@@ -167,12 +212,13 @@ class WebHostActivity : ComponentActivity() {
         request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
 
     /** Applies [NavigationPolicy]; returns true when the URL should load in the WebView. */
-    private fun route(url: String): Boolean {
+    private fun route(url: String, mainFrame: Boolean): Boolean {
         val server = origin ?: return false
         return when (NavigationPolicy.decide(server, url)) {
             NavigationPolicy.Decision.InWebView -> true
             NavigationPolicy.Decision.CustomTab -> {
-                runCatching { CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url)) }
+                // Off-origin subframes are blocked silently; only a main-frame navigation opens a tab.
+                if (mainFrame) runCatching { CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url)) }
                 false
             }
             NavigationPolicy.Decision.Deny -> false

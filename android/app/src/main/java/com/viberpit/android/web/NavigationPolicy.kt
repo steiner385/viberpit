@@ -21,6 +21,14 @@ object NavigationPolicy {
     fun isSameOrigin(serverOrigin: String, url: String): Boolean =
         decide(serverOrigin, url) == Decision.InWebView
 
+    /** Where to return after a main-frame load escaped the origin: the last good page, else the root. */
+    fun recoveryUrl(serverOrigin: String, lastGood: String?): String =
+        if (lastGood != null && isSameOrigin(serverOrigin, lastGood)) lastGood else serverOrigin
+
+    /** True when every restored history entry is on the server origin. */
+    fun historyStaysOnOrigin(serverOrigin: String, urls: List<String>): Boolean =
+        urls.all { isSameOrigin(serverOrigin, it) }
+
     private data class Origin(val scheme: String, val host: String, val port: Int)
 
     private fun parse(raw: String): Origin? {

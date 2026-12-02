@@ -47,4 +47,16 @@ class NavigationPolicyTest {
         assertEquals(Decision.Deny, decide("not a url"))
         assertEquals(Decision.Deny, decide(""))
     }
+
+    @Test fun recoveryPrefersSameOriginLastGoodElseRoot() {
+        assertEquals("https://edge.tail1234.ts.net/a", NavigationPolicy.recoveryUrl(https, "https://edge.tail1234.ts.net/a"))
+        assertEquals(https, NavigationPolicy.recoveryUrl(https, null))
+        assertEquals(https, NavigationPolicy.recoveryUrl(https, "https://evil.com/"))
+    }
+
+    @Test fun restoredHistoryMustStayOnOrigin() {
+        assertEquals(true, NavigationPolicy.historyStaysOnOrigin(https, listOf("$https/a", "$https/b")))
+        assertEquals(false, NavigationPolicy.historyStaysOnOrigin(https, listOf("$https/a", "https://evil.com/")))
+        assertEquals(true, NavigationPolicy.historyStaysOnOrigin(https, emptyList()))
+    }
 }
