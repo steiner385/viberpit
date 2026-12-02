@@ -134,7 +134,8 @@ class PushRegistrar(
     suspend fun onUnregistered(origin: String): PushState? {
         // App-initiated UnifiedPush.unregister deletes the connector's token first, so the
         // distributor's answer is dropped by the connector; this guards an event already queued.
-        if (tokens.lookup(origin) == TokenLookup.Absent) return null
+        // Absent: removed or signed out. Unavailable: the record (and server row) stay until it reads again.
+        if (tokens.lookup(origin) !is TokenLookup.Present) return null
         records.get(origin)?.endpoint?.let { deleteSubscription(origin, it) }
         val state = if (connector.hasDistributor()) {
             PushState.Error("your push app stopped notifications for this server.")
@@ -216,8 +217,13 @@ class PushRegistrar(
     private suspend fun get(origin: String, path: String): Outcome =
         send(origin, Request.Builder().url("$origin$path").header("Accept", "application/json").build())
 
+    /**
+     * Every call carries the device token or is not made: an unauthenticated request would 401 and
+     * [DeviceAuth.onUnauthorized] would clear a token that is only unreadable right now.
+     */
     private suspend fun send(origin: String, request: Request): Outcome {
         val authorized = auth.authorize(origin, request)
+        if (authorized.header("Authorization") == null) return Outcome.Failed(null, KEYSTORE_BUSY)
         return withContext(Dispatchers.IO) {
             try {
                 client.newCall(authorized).execute().use { response ->

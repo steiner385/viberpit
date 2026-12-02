@@ -375,4 +375,39 @@ class PushRegistrarTest {
         cipher.failWith = null
         assertEquals(DeviceToken("tok-1", "ccas2:secret"), tokens.get(origin))
     }
+
+    private fun flakyTokens(): Pair<DeviceTokenStore, TestTokenStores.FlakyCipher> {
+        val key = TestTokenStores.softwareKey()
+        val cipher = TestTokenStores.FlakyCipher(com.viberpit.android.auth.AesGcmTokenCipher { key })
+        val tokens = DeviceTokenStore.create(File(tmp.root, "t-${UUID.randomUUID()}.preferences_pb"), cipher)
+        runBlocking { tokens.put(origin, DeviceToken("tok-1", "ccas2:secret")) }
+        return tokens to cipher
+    }
+
+    @Test fun onUnregisteredWithAnUnreadableTokenNeverClearsIt() = runBlocking {
+        val (tokens, cipher) = flakyTokens()
+        val records = records()
+        activeRecord(records)
+        cipher.failWith = java.security.KeyStoreException("busy")
+        PushRegistrar(tokens, records, FakeConnector(), client).onUnregistered(origin)
+        assertEquals(0, server.requestCount)
+        assertEquals(PushRecord(endpoint, PushState.Active), records.get(origin))
+        cipher.failWith = null
+        assertEquals(DeviceToken("tok-1", "ccas2:secret"), tokens.get(origin))
+    }
+
+    @Test fun noPathSendsARequestWithoutTheBearer() = runBlocking {
+        // unregister (server removal) with an unreadable token: no unauthenticated DELETE, local cleanup still runs.
+        val (tokens, cipher) = flakyTokens()
+        val records = records()
+        activeRecord(records)
+        val connector = FakeConnector()
+        cipher.failWith = java.security.KeyStoreException("busy")
+        PushRegistrar(tokens, records, connector, client).unregister(origin)
+        assertEquals(0, server.requestCount)
+        assertEquals(listOf(origin), connector.unregistered)
+        assertNull(records.get(origin))
+        cipher.failWith = null
+        assertEquals(DeviceToken("tok-1", "ccas2:secret"), tokens.get(origin))
+    }
 }
