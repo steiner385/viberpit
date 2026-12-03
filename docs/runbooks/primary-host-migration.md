@@ -440,16 +440,39 @@ and installing host files").
    left for the remote shell. The user name is the same on both hosts, the UID is not.)
 
    Repeat as often as useful before stage 3; each run shrinks the final delta.
-9. **Service name + rehearsal.** Tailscale admin console: define `svc:viberpit`, tag the new
-   primary, grant the owner. Start the new edge on `:8788` against an **empty scratch database
-   `${PGDB}_rehearsal`** — **never the subscriber `$PGDB`**: the edge writes at startup, and
-   the replicated fleet rows would let it reach the live daemons. An empty DB is not enough on its
-   own: the edge already holds a valid `CN=edge` client cert (step 6), so it must also have no way
-   to name a daemon or the authority. Run it from a **separate rehearsal env file**
-   `/root/primary-migration/rehearsal.env` (`0600`; a copy of the staged `viberpit.env` with every
-   `VIBERPIT_SESSIOND_*`, `VIBERPIT_FLEET_HOSTS` and `VIBERPIT_CODEX_AUTHORITY_*` line removed,
-   `VIBERPIT_DB_URL` → `${PGDB}_rehearsal`), with `VIBERPIT_ASSISTANT_ENABLED=false` and
-   automations and the Backlog Runner off, as a transient unit that installs nothing:
+9. **Service name + rehearsal.**
+   - **Tailnet policy** (admin console → Access controls → JSON editor; edit, then Save, which
+     validates): add `"tagOwners": {"tag:viberpit-primary": ["autogroup:admin"]}`,
+     `"autoApprovers": {"services": {"svc:viberpit": ["tag:viberpit-primary"]}}`, and the grant
+     `{"src": ["autogroup:member"], "dst": ["svc:viberpit"], "ip": ["443"]}`.
+   - **Define the service** (Network → Services → Define Service): name `viberpit`, port
+     `tcp:443`. Its name is `viberpit.tail0dd570.ts.net`.
+   - **Tag the new primary** (Machines → `<new primary>` → ⋯ → *Convert to tagged machine…* →
+     `tag:viberpit-primary`). A Service host must be a tagged device, and tagging moves the
+     device's ownership from the user to the tag. Before tagging, confirm the new primary does
+     **not** run Tailscale SSH (`tailscale debug prefs` → `"RunSSH": false`): with the default
+     SSH rule (`dst: autogroup:self`) a tagged host would refuse every member's Tailscale SSH,
+     which would cut the mounts, the display bridge and rsync. OpenSSH on port 22 is unaffected.
+     Afterwards check that the fleet still shows the host healthy, the display bridge `up`, its
+     mounts live, and any `tailscale serve` it already ran still answers. All held on
+     2026-12-02.
+   - **Rehearsal edge.** Start the new edge on `:8788` against an **empty scratch database
+     `${PGDB}_rehearsal`** — **never the subscriber `$PGDB`**: the edge writes at startup, and
+     the replicated fleet rows would let it reach the live daemons. An empty DB is not enough on
+     its own: the edge already holds a valid `CN=edge` client cert (step 6), so it must also
+     have no way to name a daemon or the authority. Worse, an edge whose role is not `worker` is
+     a **refresh authority** (`viberpit.accounts.is_refresh_authority()`). On the new primary
+     `~/.claude-accounts` is still the old primary's **live** store over SSHFS, so it would start
+     a **second MCP-OAuth refresher** (and token sweep) on it, which is the failure that killed
+     the aws-oauth grant. So run it from a **separate rehearsal env file**
+     `/root/primary-migration/rehearsal.env` (`0600`): a copy of the staged `viberpit.env` with
+     every `VIBERPIT_SESSIOND_*`, `VIBERPIT_FLEET_HOSTS`, `VIBERPIT_CODEX_AUTHORITY_*`,
+     `VIBERPIT_GITHUB_APP_*`, `VIBERPIT_GH_*` and `VIBERPIT_ALERT_WEBHOOK` line removed, and
+     `VIBERPIT_DB_URL` → `${PGDB}_rehearsal`, `HOME` and `VIBERPIT_HOME` → an **empty throwaway
+     directory** (e.g. `/tmp/vp-rehearsal-home`, `tony` `0700`), `VIBERPIT_ARCHIVE_HOME` inside
+     it, `VIBERPIT_DAEMON_ROLE=worker`, `VIBERPIT_MCP_OAUTH_REFRESH_ENABLED=false`,
+     `VIBERPIT_ASSISTANT_ENABLED=false` and `VIBERPIT_CODEX_ENABLED=false`. Start it as a
+     transient unit that installs nothing:
 
    ```bash
    systemd-run --unit=viberpit-rehearsal -p User=tony \
@@ -458,12 +481,19 @@ and installing host files").
      /home/tony/GitHub/viberpit-deploy/.venv/bin/uvicorn server.app:app --host 127.0.0.1 --port 8788 --no-proxy-headers
    ```
 
-   Before the owner touches the UI, assert `GET /api/fleet/hosts` returns an empty list; anything
-   else → `systemctl stop viberpit-rehearsal`. Serve it with
-   `tailscale serve --service=svc:viberpit --https=443 http://127.0.0.1:8788`. Expected from the
-   owner's phone: the UI loads at `https://viberpit.tail0dd570.ts.net` and `GET /api/me` returns
-   the owner's login. Then `systemctl stop viberpit-rehearsal`, remove the service serve, `DROP
-   DATABASE ${PGDB}_rehearsal`, delete the rehearsal env file.
+   Before the owner touches the UI, prove it can reach nothing: in `${PGDB}_rehearsal`,
+   `SELECT count(*) FROM hosts` and `… FROM sessions` both return `0`, and the unit's main PID
+   has no children (`pgrep -P "$(systemctl show -p MainPID --value viberpit-rehearsal)"`
+   prints nothing). Anything else → `systemctl stop viberpit-rehearsal`. Loopback
+   `GET /api/fleet/hosts` answers 401 (no tailnet identity), so it cannot serve as this check.
+   Serve it with `tailscale serve --service=svc:viberpit --https=443 --bg http://127.0.0.1:8788`
+   (without `--bg` the command blocks); it starts answering after roughly 20 s. Expected from
+   any owner device: `https://viberpit.tail0dd570.ts.net/healthz` → 200,
+   `GET /api/auth/me` → the owner's login with `"authMode":"tailscale"` (identity survives the
+   service proxy), and the UI loads, empty. Then `systemctl stop viberpit-rehearsal`,
+   `tailscale serve clear svc:viberpit`, `DROP DATABASE ${PGDB}_rehearsal`, and delete the
+   rehearsal env file and the throwaway home. The service definition, the policy entries and the
+   tag stay for stage 3.
 
 Rollback: drop the subscription and the publication; delete `/root/primary-migration/staged/`,
 the staging copies and the new deploy checkout; on the old primary
@@ -641,7 +671,9 @@ script and the held authority unit can stay (inert). No live config path changed
       from the template): expected.
    4. `restore_deploy` on each daemon; inspect every failed or replayed result; check
       `resume_recovery_status`. A lease denial can be correct if another host owns the session.
-7. **Address.** Point `svc:viberpit` at the new primary's `:8787`. On the old primary,
+7. **Address.** On the new primary (the tagged service host):
+   `tailscale serve --service=svc:viberpit --https=443 --bg http://127.0.0.1:8787`; check
+   `https://viberpit.tail0dd570.ts.net/api/auth/me` returns the owner. On the old primary,
    `tailscale serve :8443` → a static "moved to `https://viberpit.tail0dd570.ts.net`" page.
 8. **Reverse replication for the soak.** On the new primary
    `CREATE PUBLICATION viberpit_back FOR ALL TABLES;` in `$PGDB`. On the old primary truncate
@@ -714,7 +746,10 @@ Rollback after step 6 (the new primary has taken writes, so its data is now auth
    `fleet-rows-before.json`: `PUT /api/fleet/hosts/dobby` with `{"sshHost": ""}` (local again) and
    its recorded `repoPath`; `PUT /api/fleet/hosts/thready` with its recorded `sshHost` and
    `"repoPath": "/home/tony/GitHub/viberpit"`;
-   point `svc:viberpit` back at the old primary's `:8787` (or restore its `:8443` serve).
+   on the new primary `tailscale serve clear svc:viberpit`, and on the old primary restore its
+   `:8443` serve (`tailscale serve --bg --https=8443 http://127.0.0.1:8787`); clients use the old
+   URL until the next attempt. Do not point the service at the old primary: a Service host must be
+   a tagged device, and tagging a user-owned desktop just for a rollback changes its ownership.
 
 ---
 
@@ -762,3 +797,39 @@ Record each line in the Receipt below.
 
 ## Receipt
 
+
+### 2026-12-02 / 03 — dobby → thready, stages 1–2 (America/New_York)
+
+All hosts ran `86d4e153` (controller rollout, no failed restores).
+
+- **Stage 1:** thready's Display was already "dobby's desktop" (since 2026-11-25); bridge `up`
+  on both legs. A Playwright Chromium window from thready connected through the bridge.
+- **Stage 2:**
+  - **Step 0.** Names were captured and guarded on both hosts.
+  - **Step 1.** Postgres 16.16 came from PGDG on thready (Ubuntu 26.04). It binds the tailnet
+    address, has `wal_level=logical` and the `wait-for-tailnet` and priority drop-ins, and the
+    schema loaded with 83/83 tables.
+  - **Step 2.** The replication role, grants and `viberpit_move` publication were created on
+    dobby. Every table has a primary key. The dobby Postgres restart (for `wal_level=logical`
+    and `max_slot_wal_keep_size`) and the subscription were **pending** until the fleet was idle.
+  - **Step 3.** thready got `/home/tony/GitHub/viberpit-deploy` on `master` at `86d4e153`, with
+    its own venv and `web/dist`; its units are staged.
+  - **Step 4.** Env is staged for thready (primary), dobby (worker) and rocky. The key check was
+    clean, and the `gh` config dir was copied to thready.
+  - **Step 5.** thready's Codex authority is installed and held (5/5 `ok`). It has a new
+    `ccswitch-codex-auth`-CA server cert for thready, the same pinned binary hash as dobby
+    (`f8786262…`), and authority-user UID 979 against dobby's 982. dobby has the hold drop-in
+    plus its marker; its authority's PID is unchanged.
+  - **Step 6.** `ca3` files and the existing `CN=edge` client cert were copied (verified
+    against `ca3`), and the CA backup went to `/var/lib/viberpit/ca-backup`.
+  - **Step 7.** The mount script was reinstalled on all three hosts; dobby's mounts unit is
+    installed and disabled. Mount drop-ins are staged.
+  - **Step 8.** The pre-warm copy finished (account store 2.1 G, `~/.claude` 22 G,
+    `avd-golden` 3.2 G, authority state 84 files). dobby's `~/.claude/CLAUDE.md` is a regular
+    file; `viberpit memory move` was never run.
+  - **Step 9.** The policy entries were saved and `svc:viberpit` defined. thready was tagged
+    `tag:viberpit-primary`, after which the fleet stayed healthy, the bridge `up`, mounts live
+    and thready's own `:443` serve still answered. The rehearsal edge ran with 0 hosts,
+    0 sessions and no children. The service gave `healthz` 200 and `/api/auth/me` returned the
+    owner over Tailscale auth, and the UI loaded in the owner's Chrome. Everything was torn
+    down; the service definition, policy and tag remain.
