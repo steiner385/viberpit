@@ -553,3 +553,12 @@ the card is answered anywhere (another tab, the phone), the server sends a `clea
 notification's tag and the notification is dismissed; tapping Approve/Deny on one already answered
 shows "Already answered". The payload is the same structured one the Android app consumes
 (`kind`, `sessionId`, `tag`, per-kind fields; body at most 140 characters).
+
+## Android share, widget and add-by-QR
+
+In the Android app, ViberPit is a share target for text, links and images: the web UI shows a
+"Share to ViberPit" sheet to start a new session or add to an existing one, through the same
+dispatch bar and composer attachments as a typed message. A home-screen widget shows the server's
+needs-you count (the same `GET /api/sessions/attention` number as the Sessions badge) with the
+working and waiting counts. The "Android app" card in Settings shows a QR code that adds this server
+in the app after a confirmation. Details and what was verified: `android/README.md`.
