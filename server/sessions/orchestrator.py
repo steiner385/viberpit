@@ -124,6 +124,9 @@ from server.sessions.liveness import heartbeat_interval_s, host_dead_after_s
 from server.sessions import primary_lease
 from server.sessions import session_lease
 from server.sessions import push as push_mod
+# PUSH_STATUSES / SESSION_FINISHED_STATUSES live in status.py (one home, shared with
+# status_phase).
+from server.sessions.status import PUSH_STATUSES, SESSION_FINISHED_STATUSES
 from server.sessions import worktree_files
 from server.sessions import memory_files
 from server.sessions import dev_servers as _dev_servers
@@ -409,17 +412,6 @@ TURN_RESTART_DEFER_S: float = 60.0
 # when the PR-population cache has no entry for that PR. A cache entry always
 # wins: open holds the latch at any age, merged or closed releases it (#2927).
 MAP_DIFF_IN_FLIGHT_MAX_AGE_S: float = 7 * 86_400.0
-
-# Top-tier "needs you" and "crashed/failed" statuses that warrant an outbound push alert.
-# Derived from the same vocabulary as server/sessions/status.py — not a parallel list.
-PUSH_STATUSES: frozenset[str] = frozenset(
-    {"waiting_input", "waiting_question", "ready_review", "needs_attention", "handed_back"}
-)
-
-# Statuses that count as "this session finished" for a kind="session" assistant watch
-# (#1354): a turn handed back with nothing more expected, mirroring status.py's
-# ACTIVITY_STATUSES minus the "still needs you" ones already covered by PUSH_STATUSES.
-SESSION_FINISHED_STATUSES: frozenset[str] = frozenset({"done", "complete"})
 
 
 def is_push_worthy(status: str) -> bool:
@@ -11267,7 +11259,8 @@ class SessionOrchestrator:
         # the turn-end `handed_back` that follows carries the same ask and does not
         # re-fire; the next turn clears both the ask and the latch.
         ask: str | None = getattr(rec, "hand_back_reason", None) if rec is not None else None
-        if (not ask and self._is_permission_only_wait(session_id, status)
+        permission_only = not ask and self._is_permission_only_wait(session_id, status)
+        if (permission_only
                 and await push_mod.routes_event_class(
                     "permission_needed", **self._push_scope(rec, session_id))):
             # P2-R1: the card's own `permission_needed` push is this wait's alert (and
@@ -11283,13 +11276,26 @@ class SessionOrchestrator:
                 self._pushed.add(session_id)
                 name = rec.name if rec else session_id
                 detail = status if is_push_worthy(status) else f"asked you — {ask}"
+                title, body = f"{brand.NAME} — needs you", f"{name}: {detail}"
+                url = f"/session/{session_id}"
+                kind_fields = {"handBack": bool(ask) or status == "handed_back"}
+                # The live feed is not routed: the frame goes out whatever the rules
+                # do with the push. A permission-only wait never publishes one, even
+                # when P2-R4 falls the push back to needs_input — the card's own
+                # attention frame always went out.
+                if not permission_only:
+                    self._publish_attention(push_mod.attention_frame(
+                        "needs_input", title, body, url=url, session_id=session_id,
+                        kind_fields=kind_fields))
                 await push_mod.notify_event(
-                    "needs_input", f"{brand.NAME} — needs you", f"{name}: {detail}",
+                    "needs_input", title, body,
                     **self._push_scope(rec, session_id),
-                    url=f"/session/{session_id}", orch=self,
-                    kind_fields={"handBack": bool(ask) or status == "handed_back"})
-        else:
+                    url=url, orch=self, kind_fields=kind_fields)
+        elif session_id in self._pushed:
             self._pushed.discard(session_id)
+            tag = push_mod.notification_tag("needs_input", session_id)
+            if tag:
+                self._publish_attention(push_mod.attention_clear_frame(tag))
         await self._maybe_notify_session_finished(session_id, status)
 
     @staticmethod
@@ -11311,9 +11317,15 @@ class SessionOrchestrator:
                 and bool(registry.pending(session_id)))
 
     def _on_permission_card(self, perm_id: str, session_id: str, tool: str) -> None:
-        """PermissionRegistry ``on_card`` hook: push the new card off the caller's path.
-        Nothing is spawned once stop() has begun: it reaps ``_bg_tasks`` before it
-        closes the drivers, so a task spawned after that sweep would never be reaped."""
+        """PermissionRegistry ``on_card`` hook: publish the card's attention frame (every
+        card, before rule routing; synchronously, so it always precedes its own clear),
+        then push it off the caller's path. Nothing is spawned once stop() has begun: it
+        reaps ``_bg_tasks`` before it closes the drivers, so a task spawned after that
+        sweep would never be reaped."""
+        title, body, kind_fields = self._permission_card_alert(perm_id, session_id, tool)
+        self._publish_attention(push_mod.attention_frame(
+            "permission_needed", title, body, url=f"/session/{session_id}",
+            session_id=session_id, kind_fields=kind_fields))
         if self._shutting_down:
             return
         self._perm_push_tasks[perm_id] = self._spawn(
@@ -11325,7 +11337,9 @@ class SessionOrchestrator:
         every device, off the resolving call (it must never block or raise into it).
         Only a card whose push went out has anything to clear; and, as for
         ``_on_permission_card``, nothing is spawned once stop() has begun (its
-        driver close settles every card via deny_all after the task sweep)."""
+        driver close settles every card via deny_all after the task sweep). The live
+        feed's clear is published on every settle, pushed or not."""
+        self._publish_attention(push_mod.attention_clear_frame(push_mod.permission_tag(perm_id)))
         prior = self._perm_push_tasks.pop(perm_id, None)
         if prior is None or self._shutting_down:
             return
@@ -11338,14 +11352,37 @@ class SessionOrchestrator:
         own classification (``PermissionRegistry.requires_unlock``), not a second one.
         Returns whether a Web Push went out — the card's clear is sent only then."""
         rec = self._records.get(session_id)
-        name = rec.name if rec else session_id
+        title, body, kind_fields = self._permission_card_alert(perm_id, session_id, tool)
         return await push_mod.notify_event(
-            "permission_needed", f"{brand.NAME} — permission needed",
-            f"{name}: wants to use {tool}",
+            "permission_needed", title, body,
             **self._push_scope(rec, session_id),
             url=f"/session/{session_id}", fanout_when_unconfigured=True, orch=self,
-            kind_fields={"permId": perm_id, "tool": tool,
-                         "dangerous": PermissionRegistry.requires_unlock(tool)})
+            kind_fields=kind_fields)
+
+    def _permission_card_alert(self, perm_id: str, session_id: str,
+                               tool: str) -> tuple[str, str, dict]:
+        """(title, body, kind_fields) of a card's alert — shared by its push and its
+        attention frame so the two cannot drift."""
+        rec = self._records.get(session_id)
+        name = rec.name if rec else session_id
+        return (f"{brand.NAME} — permission needed", f"{name}: wants to use {tool}",
+                {"permId": perm_id, "tool": tool,
+                 "dangerous": PermissionRegistry.requires_unlock(tool)})
+
+    def _publish_attention(self, frame: dict) -> None:
+        """Publish an ``attention`` frame (:func:`push.attention_frame` /
+        :func:`push.attention_clear_frame`) on the lifecycle bus, before rule routing.
+        Callers — every needs-you push site plus the clears: the permission card and
+        settle hooks (``_on_permission_card`` / ``_on_permission_settled``), the
+        needs-you status path and its clear (``_maybe_push``), the decision digest
+        (``_pm_decision_needed_notify``), a child escalated to the human
+        (``_escalate_child_to_human``) and a snooze ended by its timer
+        (``wake_session``). Some run inside hooks that must not fail, so it never
+        raises."""
+        try:
+            self._publish_event(frame)
+        except Exception:
+            log.warning("attention.publish_failed kind=%s", frame.get("kind"), exc_info=True)
 
     @staticmethod
     async def _clear_permission_card(perm_id: str, prior: asyncio.Task) -> None:
@@ -18555,10 +18592,14 @@ class SessionOrchestrator:
             repo = await primary_repo_for_slug(db, slug)
         # A digest spans the product's held decisions, so it carries no single
         # proposalId: its tag is per product, and the next digest replaces it.
+        kind_fields = {"product": slug}
+        self._publish_attention(push_mod.attention_frame(
+            "decision_needed", title, body, url=url, session_id=None,
+            kind_fields=kind_fields))
         await push_mod.notify_event("decision_needed", title, body, repo=repo,
                                     automation=automation, url=url,
                                     fanout_when_unconfigured=True, orch=self,
-                                    kind_fields={"product": slug})
+                                    kind_fields=kind_fields)
 
     # ------------------------------------------------------------------
     # Needs-you Hygiene control loop (design 2026-10-14 §2)
@@ -28829,12 +28870,17 @@ class SessionOrchestrator:
             await record_audit(db, "session.child_escalated", SYSTEM_IDENTITY,
                                {"parentSessionId": parent_id, "childSessionId": child_id,
                                 "why": why}, via="session")
+        title = f"{brand.NAME} — needs you"
+        body = f"{name}: child session waiting on an answer, and {why} — answer it directly"
+        url, kind_fields = f"/session/{child_id}", {"handBack": True}
+        # The live feed is not routed: the frame goes out whatever the rules do with the push.
+        self._publish_attention(push_mod.attention_frame(
+            "needs_input", title, body, url=url, session_id=child_id, kind_fields=kind_fields))
         await push_mod.notify_event(
-            "needs_input", f"{brand.NAME} — needs you",
-            f"{name}: child session waiting on an answer, and {why} — answer it directly",
+            "needs_input", title, body,
             repo=getattr(rec, "repo", None), account=getattr(rec, "account", None),
             automation=getattr(rec, "origin", None), session_id=child_id,
-            url=f"/session/{child_id}", orch=self, kind_fields={"handBack": True})
+            url=url, orch=self, kind_fields=kind_fields)
 
     async def reply_to_child_session(self, parent_id: str, *, child_session_id: str,
                                      message: str, identity: str) -> dict:
@@ -31913,11 +31959,14 @@ class SessionOrchestrator:
             body = (f"{name}: snooze ended" + (f" — {snooze['reason']}" if snooze.get("reason") else "")
                     if delivered in (None, "sent") else
                     f"{name}: snooze ended but the session could not be resumed — open it")
+            title, url = f"{brand.NAME} — snooze ended", f"/session/{session_id}"
+            self._publish_attention(push_mod.attention_frame(
+                "needs_input", title, body, url=url, session_id=session_id, kind_fields=None))
             await push_mod.notify_event(
-                "needs_input", f"{brand.NAME} — snooze ended", body,
+                "needs_input", title, body,
                 repo=getattr(rec, "repo", None), account=getattr(rec, "account", None),
                 automation=getattr(rec, "origin", None), session_id=session_id,
-                url=f"/session/{session_id}", orch=self)
+                url=url, orch=self)
         return True
 
     async def _wake_due_snoozes_once(self, now: datetime | None = None) -> int:

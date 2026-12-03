@@ -168,6 +168,20 @@ fun interface ActionPerformer {
 }
 
 /**
+ * One answer, capped at [timeoutMs]: a timeout reads [ActionOutcome.Unreachable] and any failure
+ * [ActionOutcome.Failed] (a Keystore or provider failure costs this answer, never the process).
+ * The caller's own cancellation is always rethrown.
+ */
+suspend fun ActionPerformer.performCapped(request: ActionRequest, timeoutMs: Long = ActionReceiver.TIMEOUT_MS): ActionOutcome =
+    try {
+        withTimeoutOrNull(timeoutMs) { perform(request) } ?: ActionOutcome.Unreachable
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        ActionOutcome.Failed
+    }
+
+/**
  * Answers through the SPA's own endpoints (both on `DEVICE_ROUTE_ALLOW`), with the device token:
  * `POST /api/sessions/{id}/permissions/{permId}` `{decision}` and `POST /api/sessions/{id}/prompt`
  * `{text}`. One request per tap, never retried: the server decides whether the card is still
@@ -301,15 +315,7 @@ class ActionReceiver : BroadcastReceiver() {
             renderer: NotificationRenderer,
             timeoutMs: Long = TIMEOUT_MS,
         ) {
-            val outcome = try {
-                withTimeoutOrNull(timeoutMs) { performer.perform(request) } ?: ActionOutcome.Unreachable
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // A Keystore or provider failure costs this answer, never the process.
-                ActionOutcome.Failed
-            }
-            renderer.showOutcome(request, outcome)
+            renderer.showOutcome(request, performer.performCapped(request, timeoutMs))
         }
     }
 }

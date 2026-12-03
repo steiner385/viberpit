@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">ViberPit</string>
+    <string name="voice_tile_label">ViberPit voice</string>
 </resources>

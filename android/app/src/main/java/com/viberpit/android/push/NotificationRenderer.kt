@@ -145,21 +145,26 @@ class NotificationRenderer(
         )
     }
 
-    /** Opens the app at [path] on [origin] (validated again by [WebHostActivity] before it loads). */
-    private fun openIntent(origin: String, path: String?, tag: String): PendingIntent {
-        val intent = WebHostActivity.notificationIntent(context, origin, path).setData(uniqueUri(tag))
-        return PendingIntent.getActivity(
-            context,
-            0,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
-
-    private fun uniqueUri(tag: String): Uri =
-        Uri.Builder().scheme("viberpit-notification").authority("tag").appendPath(tag).build()
+    private fun openIntent(origin: String, path: String?, tag: String): PendingIntent = openIntent(context, origin, path, tag)
 
     companion object {
+        /**
+         * Immutable: opens the app at [path] on [origin] through the non-exported notification link
+         * (validated again by [WebHostActivity] before it loads). [tag] keeps one PendingIntent per notification.
+         */
+        fun openIntent(context: Context, origin: String, path: String?, tag: String): PendingIntent {
+            val intent = WebHostActivity.notificationIntent(context, origin, path).setData(uniqueUri(tag))
+            return PendingIntent.getActivity(
+                context,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        private fun uniqueUri(tag: String): Uri =
+            Uri.Builder().scheme("viberpit-notification").authority("tag").appendPath(tag).build()
+
         /** The tag of an untagged payload (sw.js uses the same), so those replace one another. */
         const val GENERIC_TAG = "viberpit"
         private const val SUCCESS_TIMEOUT_MS = 4_000L

@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { SessionActions } from './SessionActions'
 import * as hooks from '@/api/hooks'
@@ -18,6 +18,17 @@ vi.mock('@/api/hooks', () => ({
   useCancelCopilotAdd: vi.fn(() => ({ mutate: vi.fn(), isPending: false })),
   useAssessDispatch: vi.fn(() => ({ assess: vi.fn() })),
 }))
+
+const nativeVoice = {
+  available: false,
+  followedId: null as string | null,
+  voiceOn: false,
+  start: vi.fn(async () => {}),
+  stop: vi.fn(async () => {}),
+  follow: vi.fn(async () => {}),
+  unfollow: vi.fn(async () => {}),
+}
+vi.mock('@/native/useNativeVoice', () => ({ useNativeVoice: () => nativeVoice }))
 
 // mutate(id, opts) helpers that synchronously invoke the success/error callbacks,
 // so we can assert the archive-then-delete sequencing without async plumbing.
@@ -229,5 +240,53 @@ describe('SessionActions — Move to host (D-17)', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Move to host…' }))
     expect(onMoveHost).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+  })
+})
+
+describe('SessionActions — Follow on this phone (Android app)', () => {
+  beforeEach(() => {
+    ;(window as { ViberPitAndroid?: unknown }).ViberPitAndroid = { postMessage() {} }
+    vi.mocked(hooks.useCloseSession).mockReturnValue(successMutation() as unknown as ReturnType<typeof hooks.useCloseSession>)
+    vi.mocked(hooks.usePermanentDeleteSession).mockReturnValue(successMutation() as unknown as ReturnType<typeof hooks.usePermanentDeleteSession>)
+    Object.assign(nativeVoice, { available: true, followedId: null })
+  })
+  afterEach(() => { delete (window as { ViberPitAndroid?: unknown }).ViberPitAndroid })
+
+  it('follows the session with its name, and closes the menu', async () => {
+    const user = userEvent.setup()
+    render(<SessionActions sessionId="s1" sessionName="My Session" onDone={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: /more session actions/i }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Follow on this phone' }))
+    expect(nativeVoice.follow).toHaveBeenCalledWith('s1', 'My Session')
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+  })
+
+  it('offers "Stop following" for the followed session', async () => {
+    const user = userEvent.setup()
+    nativeVoice.followedId = 's1'
+    render(<SessionActions sessionId="s1" sessionName="My Session" onDone={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: /more session actions/i }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Stop following' }))
+    expect(nativeVoice.unfollow).toHaveBeenCalledTimes(1)
+    expect(nativeVoice.follow).not.toHaveBeenCalled()
+  })
+
+  it('shows no item when voice is unavailable', async () => {
+    const user = userEvent.setup()
+    nativeVoice.available = false
+    render(<SessionActions sessionId="s1" sessionName="My Session" onDone={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: /more session actions/i }))
+    await screen.findByRole('menuitem', { name: /delete permanently/i })
+    await act(async () => {})
+    expect(screen.queryByRole('menuitem', { name: /follow/i })).not.toBeInTheDocument()
+  })
+
+  it('shows no item outside the app', async () => {
+    const user = userEvent.setup()
+    delete (window as { ViberPitAndroid?: unknown }).ViberPitAndroid
+    render(<SessionActions sessionId="s1" sessionName="My Session" onDone={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: /more session actions/i }))
+    await act(async () => {})
+    expect(screen.queryByRole('menuitem', { name: /follow/i })).not.toBeInTheDocument()
   })
 })

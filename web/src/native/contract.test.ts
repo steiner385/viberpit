@@ -23,7 +23,7 @@ describe('android/bridge-contract.json', () => {
 
   it('every native method the web calls is declared', () => {
     const called = new Set<string>()
-    for (const f of ['bridge.ts', 'useDeviceTokenHandshake.ts']) {
+    for (const f of ['bridge.ts', 'useDeviceTokenHandshake.ts', 'useNativeVoice.ts']) {
       for (const m of readFileSync(here(f), 'utf8').matchAll(/\bbridge\.(\w+)\(/g)) called.add(m[1])
     }
     expect(called.size).toBeGreaterThan(0)

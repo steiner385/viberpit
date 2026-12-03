@@ -168,6 +168,27 @@ def _webpush_payload(title: str, body: str, url: str | None,
     return payload
 
 
+def attention_frame(event_class: str, title: str, body: str, *, url: str | None,
+                    session_id: str | None, kind_fields: dict | None) -> dict:
+    """The lifecycle-bus twin of a Web Push (Android Plan 3): ``{"type": "attention"}``
+    plus exactly the push payload :func:`notify_event` sends for the same event — the
+    same keys, tag and 140-character body bound, so there is no second shape. Like
+    the push, it never carries a tool input."""
+    return {"type": "attention",
+            **_webpush_payload(title, body, url,
+                               _structured_fields(event_class, session_id, kind_fields))}
+
+
+def _clear_payload(tag: str) -> dict:
+    """The one "drop the notification with ``tag``" shape (push and live feed)."""
+    return {"kind": "clear", "tag": tag}
+
+
+def attention_clear_frame(tag: str) -> dict:
+    """The lifecycle-bus twin of :func:`notify_cleared`'s payload."""
+    return {"type": "attention", **_clear_payload(tag)}
+
+
 async def notify(title: str, body: str, *, url: str | None = None,
                  fields: dict | None = None) -> None:
     """Fan a notification out to all sinks (webhook + web-push). Fire-and-forget; never raises.
@@ -192,7 +213,7 @@ async def notify_cleared(tag: str) -> None:
     clear is never noise, and a rule that let the original through must not be able
     to strand it. Fire-and-forget; never raises."""
     try:
-        await _webpush_sink({"kind": "clear", "tag": tag})
+        await _webpush_sink(_clear_payload(tag))
     except Exception:
         log.warning("notify_cleared.webpush_failed", exc_info=True)
 

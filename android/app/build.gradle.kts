@@ -41,11 +41,14 @@ kotlin {
     jvmToolchain(17)
 }
 
-/** Copies the one bridge contract (`android/bridge-contract.json`) onto the unit-test classpath. */
-abstract class CopyBridgeContract : DefaultTask() {
+/** Copies one file onto the unit-test classpath under [fileName]. */
+abstract class CopyTestResource : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
-    abstract val contract: RegularFileProperty
+    abstract val source: RegularFileProperty
+
+    @get:Input
+    abstract val fileName: Property<String>
 
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
@@ -54,20 +57,28 @@ abstract class CopyBridgeContract : DefaultTask() {
     fun copy() {
         val out = outputDir.get().asFile
         out.mkdirs()
-        contract.get().asFile.copyTo(File(out, "bridge-contract.json"), overwrite = true)
+        source.get().asFile.copyTo(File(out, fileName.get()), overwrite = true)
     }
 }
 
-val copyBridgeContract = tasks.register<CopyBridgeContract>("copyBridgeContract") {
-    contract.set(rootProject.layout.projectDirectory.file("bridge-contract.json"))
+/** The one bridge contract (`android/bridge-contract.json`). */
+val copyBridgeContract = tasks.register<CopyTestResource>("copyBridgeContract") {
+    source.set(rootProject.layout.projectDirectory.file("bridge-contract.json"))
+    fileName.set("bridge-contract.json")
 }
 
 androidComponents {
     onVariants { variant ->
         variant.unitTest?.sources?.resources?.addGeneratedSourceDirectory(
             copyBridgeContract,
-            CopyBridgeContract::outputDir,
+            CopyTestResource::outputDir,
         )
+        // The variant's merged manifest (libraries included), for the exported-component audit.
+        val copyManifest = tasks.register<CopyTestResource>("copy${variant.name.replaceFirstChar(Char::titlecase)}MergedManifest") {
+            source.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.MERGED_MANIFEST))
+            fileName.set("merged-AndroidManifest.xml")
+        }
+        variant.unitTest?.sources?.resources?.addGeneratedSourceDirectory(copyManifest, CopyTestResource::outputDir)
     }
 }
 

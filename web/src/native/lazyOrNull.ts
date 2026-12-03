@@ -7,7 +7,14 @@ import * as React from 'react'
  */
 export function lazyOrNull(
   load: () => Promise<{ default: () => React.ReactNode }>,
-): React.LazyExoticComponent<() => React.ReactNode> {
+): React.LazyExoticComponent<() => React.ReactNode>
+/** With props: name them explicitly, `lazyOrNull<Props>(…)`. */
+export function lazyOrNull<P extends object>(
+  load: () => Promise<{ default: (props: P) => React.ReactNode }>,
+): React.LazyExoticComponent<(props: P) => React.ReactNode>
+export function lazyOrNull<P extends object>(
+  load: () => Promise<{ default: (props: P) => React.ReactNode }>,
+): React.LazyExoticComponent<(props: P) => React.ReactNode> {
   return React.lazy(() =>
     load().catch((err: unknown) => {
       console.warn('native chunk failed to load', err)

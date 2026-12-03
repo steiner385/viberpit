@@ -784,6 +784,10 @@ def current_client_node(request: Request) -> str | None:
     return client_node_name(request)
 
 
+# The one socket a `device`-scope token may open (read-only watch mode).
+DEVICE_WATCH_WS_PATH = "/ws"
+
+
 async def require_ws_identity(websocket: WebSocket) -> str:
     """FastAPI WebSocket dependency — closes the socket with 1008 if no identity.
 
@@ -797,6 +801,12 @@ async def require_ws_identity(websocket: WebSocket) -> str:
     `websocket.state.via = "cli"` records how this connection authenticated so the
     message loop can audit permission answers `via="cli"` instead of the default
     (human-in-the-browser) `None`.
+
+    A `device`-scope token (the Android shell, Android plan 3) is admitted on
+    ``DEVICE_WATCH_WS_PATH`` only, and only as a watch: it sets
+    ``websocket.state.device_watch``, which makes ``/ws`` serve the read-only
+    ``server/bridge/device_watch.py`` loop instead of the attach/prompt machinery.
+    Every other path (``/ws/stt``) refuses it exactly as before.
     """
     from server.assistant.token import USER_PREFIX  # noqa: PLC0415
     # A display (kiosk) cookie is refused on EVERY socket, live or dead, before any other
@@ -808,9 +818,22 @@ async def require_ws_identity(websocket: WebSocket) -> str:
         raise HTTPException(status_code=403, detail="WebSocket: display scope is read-only")
     auth_header = websocket.headers.get("authorization", "")
     if auth_header.startswith("Bearer " + USER_PREFIX):
-        # The default `bearer` family already refuses a display or device token here;
-        # Plan 1 has no device WebSocket use, so `scope != "act"` keeps that explicit.
-        claims = await _validate_user_token(auth_header[len("Bearer "):])
+        token = auth_header[len("Bearer "):]
+        # The default `bearer` family refuses a display or device token, and
+        # `scope != "act"` refuses read below.
+        claims = await _validate_user_token(token)
+        if claims is None and websocket.url.path == DEVICE_WATCH_WS_PATH:
+            # A `device` token (Android plan 3) gets ONE socket: the read-only watch
+            # mode of `/ws` (`server/bridge/device_watch.py`), never `/ws/stt` or any
+            # other path. Same check as `_dispatch_device_token`, kill switch included
+            # (`_validate_user_token` returns None while `device_tokens_enabled` is off).
+            device = await _validate_user_token(token, family="device")
+            if device is not None:
+                websocket.state.via = "android-device"
+                websocket.state.auth_method = "bearer"
+                websocket.state.device_token_id = device.token_id
+                websocket.state.device_watch = True
+                return device.identity
         if claims is None or claims.scope != "act":
             await websocket.close(code=1008)
             raise HTTPException(status_code=403,

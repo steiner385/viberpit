@@ -33,7 +33,8 @@ def test_config_advertises_native_app_level():
                                    "VIBERPIT_ASSISTANT_TOKEN_MAX_DAYS"))
     import server.config as config
     assert block == {"apiLevel": 1, "deviceTokens": True, "deviceTokenMaxDays": 90,
-                     "push": {"webpush": bool(config.VAPID_PRIVATE_KEY), "actions": True}}
+                     "push": {"webpush": bool(config.VAPID_PRIVATE_KEY), "actions": True},
+                     "voiceWatch": True}
 
 
 def test_config_device_tokens_flag_off():

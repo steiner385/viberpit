@@ -22,6 +22,8 @@
    - it re-validates the token every 60 s and closes when the token is revoked;
    - at most 2 concurrent watch sockets per token.
 
+   **Accepted exposure:** the watch snapshot gives a device token every session's id and status (a 3-key projection). The browser socket for the same identity already broadcasts the same status frames, so this adds no new information to that identity.
+
    Every *answer* still goes over HTTP through `DEVICE_ROUTE_ALLOW`, audited `via="android-device"`. This is not an Android-only endpoint: it is the SPA's own `/ws` with a narrower mode for a narrower credential.
 3. **On-device recognition only.** Short commands and free-form replies both use the phone's `SpeechRecognizer`. Server Whisper (`/ws/stt`) is not wired up, so `/ws/stt` keeps refusing device tokens. *The autopilot chose this, not the owner; it is the recommended option, and it can be revisited.*
 4. **Voice never approves on "yes".** Approve needs the explicit verbs "approve" or "allow", and any negation voids the command. A Reply is read back and needs a spoken "send" before it posts.
@@ -324,7 +326,8 @@ Verify, before code depends on them, the Android behaviours this plan assumes (c
 - `VoiceTileService`:
   - The tile shows On/Off from `VoiceControl`, and a click toggles `Voice`.
   - When the server lacks `nativeApp.voiceWatch`, the tile is unavailable, with the subtitle "Server update needed".
-  - It uses the entry point Task 1 proved to work.
+  - It uses the entry point Task 1 proved to work. A tile click cannot start the `microphone` type from the background on API 36 (API 34/35 not measured, assumed the same; `startForeground` throws `SecurityException`; `specialUse` alone is fine). So for `Voice` mode the click calls `startActivityAndCollapse(PendingIntent.getActivity(…, FLAG_IMMUTABLE))` to a translucent, `excludeFromRecents`, non-exported activity (`VoiceStartActivity`) that calls `VoiceControl.start(this, Voice)` and finishes; on API 28–33 the same activity is used so there is one path. `FollowOnly` may start the service directly from the click. Spec "Spike findings - voice", items 1-4.
+  - **Controller ruling (after the spike):** no `MediaSession.setMediaButtonReceiver`. It only works with a `FLAG_MUTABLE` PendingIntent (items 11-13), which breaks the immutable-PendingIntent constraint, and it serves only the deferred "start voice from the headset while stopped". No silent audio track either: holding `STATE_PLAYING` with real playback would take audio focus from the user's music. The `MediaSession` is active only while the service runs in `Voice` mode. On API 36 it receives headset keys only while the app is the active player, so headset push-to-talk is best-effort, and the README lists it as "verify on a phone".
 
 - [ ] **Step 1: Write the failing tests:**
   - the service starts in the foreground with the `voice` channel, and its Stop PendingIntent is immutable and targets a non-exported component;

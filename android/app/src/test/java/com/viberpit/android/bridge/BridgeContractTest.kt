@@ -7,6 +7,12 @@ import com.viberpit.android.auth.TestTokenStores
 import com.viberpit.android.push.PushRecord
 import com.viberpit.android.push.PushRecordStore
 import com.viberpit.android.push.PushState
+import com.viberpit.android.voice.VoiceSupport
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -18,6 +24,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The Kotlin half of the contract check; `web/src/native/contract.test.ts` is the other half. */
 class BridgeContractTest {
@@ -125,6 +132,135 @@ class BridgeContractTest {
             assertFalse(reply.has("result"))
         }
         assertNull(runBlocking { store.get(server) })
+    }
+
+    private class FakeVoice(
+        var isSupported: Boolean = true,
+        var starts: Boolean = true,
+        val cache: SupportCache? = null,
+    ) : VoiceBridge {
+        val calls = mutableListOf<String>()
+
+        override fun supported(): Boolean = cache?.supported() ?: isSupported
+
+        override fun start(): Boolean = starts.also { calls += "start" }
+
+        override fun stop() {
+            calls += "stop"
+        }
+
+        override suspend fun follow(sessionId: String, title: String): Boolean = starts.also { calls += "follow:$sessionId:$title" }
+
+        override fun unfollow() {
+            calls += "unfollow"
+        }
+    }
+
+    @Test fun capabilitiesListVoiceOnlyWhenTheServerServesTheWatch() {
+        val voice = FakeVoice(isSupported = false)
+        val b = NativeBridge(server, store(), voice = voice)
+        assertEquals("[]", call(b, 1, "capabilities").getString("result"))
+        voice.isSupported = true
+        assertEquals("[\"voice\"]", call(b, 2, "capabilities").getString("result"))
+    }
+
+    /**
+     * The voice check is a network read that cannot be interrupted; capabilities() must never
+     * wait on it, or the web's 5 s call timeout drops "notifications" too.
+     */
+    @Test fun aStuckVoiceSupportCheckNeverHoldsUpCapabilities() {
+        val records = PushRecordStore.create(File(tmp.root, "p-${UUID.randomUUID()}.preferences_pb"))
+        runBlocking { records.put(server, PushRecord("https://ntfy.example/up", PushState.Active)) }
+        val gate = CompletableDeferred<VoiceSupport>()
+        val asks = AtomicInteger()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val cache = SupportCache(scope) { asks.incrementAndGet(); gate.await() }
+            val b = NativeBridge(server, store(), records, voice = FakeVoice(cache = cache))
+            val started = System.nanoTime()
+            assertEquals("[\"notifications\"]", call(b, 1, "capabilities").getString("result"))
+            assertEquals("[\"notifications\"]", call(b, 2, "capabilities").getString("result"))
+            assertTrue(System.nanoTime() - started < 1_000_000_000L)
+            assertEquals("one check in flight at a time", 1, asks.get())
+
+            gate.complete(VoiceSupport.Supported)
+            val deadline = System.currentTimeMillis() + 5_000
+            var caps = ""
+            while (System.currentTimeMillis() < deadline) {
+                caps = call(b, 3, "capabilities").getString("result")
+                if (caps.contains("voice")) break
+                Thread.sleep(10)
+            }
+            assertEquals("[\"notifications\",\"voice\"]", caps)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun anUnknownVoiceAnswerIsAskedAgain() {
+        val answers = ArrayDeque(listOf(VoiceSupport.Unknown, VoiceSupport.Supported))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val cache = SupportCache(scope) { synchronized(answers) { answers.removeFirst() } }
+            val deadline = System.currentTimeMillis() + 5_000
+            while (!cache.supported() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+            assertTrue(cache.supported())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun voiceMethodsReachTheVoiceSide() {
+        val voice = FakeVoice()
+        val b = NativeBridge(server, store(), voice = voice)
+        assertTrue(call(b, 1, "startVoice").has("result"))
+        assertTrue(call(b, 2, "stopVoice").has("result"))
+        assertTrue(call(b, 3, "followSession", "s1", "Fix the build").has("result"))
+        assertTrue(call(b, 4, "unfollowSession").has("result"))
+        assertEquals(listOf("start", "stop", "follow:s1:Fix the build", "unfollow"), voice.calls)
+    }
+
+    @Test fun aRefusedStartOrFollowIsAnError() {
+        val b = NativeBridge(server, store(), voice = FakeVoice(starts = false))
+        assertTrue(call(b, 1, "startVoice").has("error"))
+        assertTrue(call(b, 2, "followSession", "s1", "x").has("error"))
+    }
+
+    @Test fun followTitlesAreCappedPlainText() {
+        val voice = FakeVoice()
+        val b = NativeBridge(server, store(), voice = voice)
+        call(b, 1, "followSession", "s1", "a".repeat(200))
+        call(b, 2, "followSession", "s1", "  <b>Two</b>\nlines\u0000 ")
+        assertEquals(listOf("follow:s1:" + "a".repeat(80), "follow:s1:<b>Two</b> lines"), voice.calls)
+    }
+
+    @Test fun badFollowArgumentsAreRejected() {
+        val voice = FakeVoice()
+        val b = NativeBridge(server, store(), voice = voice)
+        for (args in listOf(
+            arrayOf<Any?>("", "x"),
+            arrayOf<Any?>(".", "x"),
+            arrayOf<Any?>("..", "x"),
+            arrayOf<Any?>(1, "x"),
+            arrayOf<Any?>("s1", 2),
+            arrayOf<Any?>("s".repeat(200), "x"),
+            // It becomes a path segment of the tap's deep link: one segment, nothing else.
+            arrayOf<Any?>("a/b", "x"),
+            arrayOf<Any?>("s1?x=1", "x"),
+            arrayOf<Any?>("s1#x", "x"),
+            arrayOf<Any?>("s 1", "x"),
+            arrayOf<Any?>("s1\\x", "x"),
+        )) {
+            val reply = call(b, 9, "followSession", *args)
+            assertTrue(args.toList().toString(), reply.has("error"))
+        }
+        assertTrue(voice.calls.isEmpty())
+    }
+
+    @Test fun voiceMethodsWithoutAVoiceSideAreErrors() {
+        val b = bridge()
+        for (m in listOf("startVoice", "stopVoice", "unfollowSession")) assertTrue(m, call(b, 1, m).has("error"))
+        assertTrue(call(b, 2, "followSession", "s1", "x").has("error"))
     }
 
     @Test fun malformedMessagesGetNoReply() {

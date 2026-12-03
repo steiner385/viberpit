@@ -5,7 +5,11 @@
     "bridgeVersion": [],
     "capabilities": [],
     "storeDeviceToken": ["tokenId", "token"],
-    "hasDeviceToken": []
+    "hasDeviceToken": [],
+    "startVoice": [],
+    "stopVoice": [],
+    "followSession": ["sessionId", "title"],
+    "unfollowSession": []
   },
   "webMethods": {
     "navigate": ["path"]

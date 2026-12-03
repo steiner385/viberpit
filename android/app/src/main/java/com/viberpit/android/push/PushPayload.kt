@@ -66,7 +66,8 @@ class PushPayload(
                 sessionId = o.id("sessionId"),
                 permId = o.id("permId"),
                 tool = o.text("tool"),
-                dangerous = o.opt("dangerous") == true,
+                // Fail closed: a permission that does not say it is safe is treated as dangerous.
+                dangerous = (o.opt("dangerous") as? Boolean) ?: (kind == PERMISSION_NEEDED),
                 proposalId = o.text("proposalId"),
                 product = o.text("product"),
                 handBack = o.opt("handBack") == true,

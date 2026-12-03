@@ -198,6 +198,16 @@ check that the notification is current.
 approved by voice while the phone is locked. The app says "That one needs you to unlock" and leaves
 the card pending. Deny is always allowed by voice.
 
+**Status: shipped (Plan 3).** Foreground voice service with the Quick Settings tile, web Voice/Follow
+controls and a headset push-to-talk while it runs; spoken attention items; spoken approve/deny/skip/
+reply with the dangerous-while-locked refusal; a live progress notification for a followed session;
+a read-only device-token watch on `/ws`. On-device recognition first, falling back to the phone's
+default recognizer (which may be network-backed); server Whisper is not wired. Deferred: "new prompt
+for <session>" (Plan 4, needs a session directory read), starting voice from a headset while stopped
+(Android does not route media buttons to a stopped app), voice answers to AskUserQuestion cards (route
+not on `DEVICE_ROUTE_ALLOW`). Worker-daemon sessions are covered since #3619 fanned every host's
+lifecycle events into the edge `/ws`.
+
 ### 6. Share sheet and widget
 
 - **Share target:** the app accepts text, URLs and images from any app. The user picks *new session*
@@ -360,3 +370,144 @@ downloads from Google and Maven Central worked from this host. Each line is a me
    Google account before promising lan-tier passkey sign-in (items 7, 8). Whether a server change
    is needed is undetermined; if a real device reports an `android:apk-key-hash:` origin,
    `expected_origins()` would need to admit it.
+
+## Spike findings - voice (2026-12-02)
+
+Throwaway Kotlin app (no AndroidX, AGP 8.13.1, `targetSdk` 36, `minSdk` 28; never committed) with a
+`TileService`, a `Service` declared `foregroundServiceType="microphone|specialUse"`, a framework
+`MediaSession`, a manifest `MEDIA_BUTTON` receiver and probes for `SpeechRecognizer`, `TextToSpeech` and
+`KeyguardManager`. The images are `android-36;google_apis;x86_64` (Android 16) and
+`android-33;google_apis;x86_64` (Android 13), run headless with `-no-window -no-audio`. **No
+`android-34` image exists on this host**, so API 34 was not measured; API 33 stands in for "before the
+FGS-type enforcement" and API 36 for "after". Tile clicks were driven with `adb shell cmd statusbar
+click-tile` (a simulated click, not a finger tap), and keys with `adb shell input keyevent`. Each line
+is a measured fact or "not measured - why".
+
+**Step 1 - tile to microphone foreground service**
+
+1. Measured, API 36: a tile click with the app in the background (launcher on top, process alive)
+   starts the service (`startForegroundService` returns), but `startForeground` with the `microphone`
+   type throws `SecurityException: Starting FGS with type microphone ... the app must be in the
+   eligible state/exemptions to access the foreground only permission`, with `RECORD_AUDIO` granted.
+   `microphone|specialUse` and `microphone` alone fail the same way; `specialUse` alone succeeds from the
+   same click. The same call with the app in the foreground succeeds, so the tile click itself is not
+   an exemption.
+2. Measured, API 36: a tile whose click calls `startActivityAndCollapse(PendingIntent.getActivity(...,
+   FLAG_IMMUTABLE))` to a translucent, `excludeFromRecents` activity that calls `startForegroundService`
+   and `finish()` starts the `microphone|specialUse` service (`dumpsys` shows types `0x40000080`). **This
+   is the entry point that works on API 36 (API 34/35 not measured)**; the tile must not start the microphone service itself.
+3. Measured, API 33: the direct tile click starts `microphone|specialUse`, `microphone` alone and
+   `specialUse` alone from the background without error, and the translucent-activity path works too. The
+   restriction in item 1 is inferred (not measured) to come from the API 34+ foreground-service enforcement.
+4. Measured, API 36: a `MEDIA_BUTTON` broadcast to a manifest receiver (see step 3, item 12) may start the
+   `microphone|specialUse` service from the background (`startForeground ok type=both`). A headset
+   button is therefore a second working entry point.
+5. Not measured - a tile click with the keyguard showing (swipe or PIN): `cmd statusbar click-tile`
+   delivered no `onClick` while the keyguard was up, and it was not retried by hand. Task 7 must check a
+   real tap on a locked phone, including whether `startActivityAndCollapse` needs `showWhenLocked` or an
+   `unlockAndRun`.
+6. Measured, API 33 and 36: with the service running, the screen off and the keyguard showing (swipe, and
+   PIN), `SpeechRecognizer.startListening` reaches `onReadyForSpeech`, and the service keeps running.
+   Not measured - that audio is actually captured: the emulator ran with no audio device and the host
+   has no loopback source, so every run ended with `onError=7` (`ERROR_NO_MATCH`) after about five
+   seconds of silence and no recognized text was ever seen. Real capture with the screen off needs a
+   physical phone.
+
+**Step 2 - recognizer, TTS and keyguard**
+
+7. Measured: `SpeechRecognizer.isRecognitionAvailable` and `isOnDeviceRecognitionAvailable` are both
+   `true` on both images, and `createOnDeviceSpeechRecognizer` returns a recognizer without throwing. But
+   on-device recognition is not usable out of the box: `startListening` on it fails immediately with
+   `ERROR_LANGUAGE_UNAVAILABLE` (13). `checkRecognitionSupport` reports 0 installed languages on both
+   images; API 36 lists 31 supported on-device languages including `en-US`, API 33 lists none. So
+   `isOnDeviceRecognitionAvailable` does not mean the model is installed.
+8. Measured: the fallback `createSpeechRecognizer` with no extras reaches `onReadyForSpeech` and then
+   `ERROR_NO_MATCH` (silent input). The same recognizer with `EXTRA_PREFER_OFFLINE=true` also fails with
+   error 13 on both images, so "prefer offline" does not fall back to online here; it fails. The default
+   recognition service is `com.google.android.tts/...GoogleTTSRecognitionService`; the other installed
+   implementation is `com.google.android.as/...AiAiSpeechRecognitionService`. Not measured: whether the
+   default path used the network (the emulator had a route to the internet) or accuracy of any kind.
+   `ListenerTest` and Task 6 must treat error 13 as "pick another recognizer", never as a retry.
+9. Measured, API 33 and 36: `TextToSpeech` initialises (`SUCCESS`, engine `com.google.android.tts`) and
+   speaks, with `onStart` and `onDone` firing, in every state tried: unlocked, swipe keyguard with the
+   screen off, and PIN keyguard with the screen off. Not measured: that sound was audible (no audio
+   device) and Bluetooth routing (step 5).
+10. Measured, `KeyguardManager`, identical on API 33 and 36:
+
+    | state | `isKeyguardLocked` | `isDeviceLocked` | `isKeyguardSecure` | `isDeviceSecure` |
+    |---|---|---|---|---|
+    | no lock screen (disabled), screen on or off | false | false | false | false |
+    | swipe lock, screen off or keyguard showing | true | false | false | false |
+    | PIN, screen off or keyguard showing | true | true | true | true |
+
+    So `isDeviceLocked` is the value that is `false` under a swipe lock; Task 6's `LockState` should use
+    `isDeviceLocked` (PIN-locked means true) if the rule is "locked means the PIN is needed", and
+    `isKeyguardLocked` if a swipe lock must also count as locked. The no-lock row came from
+    `locksettings set-disabled true`, the emulator's default.
+
+**Step 3 - media buttons**
+
+11. Measured, API 36: a framework `MediaSession` that is `setActive(true)` with a `STATE_PAUSED` or even
+    `STATE_PLAYING` playback state and a callback does **not** receive `KEYCODE_HEADSETHOOK` or
+    `KEYCODE_MEDIA_PLAY_PAUSE` (`dumpsys media_session` shows "Media button session is null"). It
+    receives both, `ACTION_DOWN` and `ACTION_UP`, only once the app is also playing audio (a silent
+    looping `AudioTrack` with `USAGE_MEDIA`) and the state is `STATE_PLAYING`. Delivery then continued with the
+    screen off and a PIN keyguard. Not measured: whether a quieter keep-alive than a silent `AudioTrack`
+    works, or what that does to battery. On API 33 a `STATE_PLAYING` session alone is enough (no audio
+    track), and keys also arrived with screen off and a PIN. Task 7 must keep a silent track or an
+    equivalent playing, and its `ListenerTest` cannot assume the session is the target by being active.
+12. Measured, API 33 and 36: after the session is released (service stopped), a key reaches the app only if
+    the session had called `setMediaButtonReceiver(PendingIntent)` while it was the media button
+    session. The system remembers that receiver ("Last MediaButtonReceiver"), and a later key is delivered
+    to it as a broadcast, **including when the app process was killed** (`am kill`; it was relaunched),
+    with `ACTION_DOWN` then `ACTION_UP` and the `KeyEvent` in `EXTRA_KEY_EVENT`. With no remembered
+    receiver, and just a manifest `MEDIA_BUTTON` receiver, nothing reaches the app. This is the deferred
+    long-press start path; it works.
+13. Measured: that `PendingIntent` must be `FLAG_MUTABLE`. With `FLAG_IMMUTABLE` the receiver is called but
+    `EXTRA_KEY_EVENT` is `null`, because the system cannot fill the key in. Plan 3's "immutable
+    PendingIntents" rule has to carve this one out: the receiver is non-exported (the system delivers
+    through the PendingIntent), carries no data of its own, and must ignore any intent without a
+    `KeyEvent` of the two expected codes.
+
+**Step 4 - today's `/ws` refusal of a device token**
+
+A dev edge on a free port (`VIBERPIT_DEV=1`, isolated HOME and SQLite file, `VIBERPIT_DEVICE_TOKENS_ENABLED=true`,
+`VIBERPIT_RULES_TRUST_LOCAL_HOST=true`) was stopped afterwards; `127.0.0.1:8787` was not touched. The
+token was a real `device`-scope token minted with `POST /api/assistant/tokens` (HTTP 201, from a loopback
+request the dev edge treats as a human). The upgrades were made from the host (curl and the Python
+`websockets` client), not from the emulator, with `Authorization: Bearer <token>` and no `Origin`.
+
+14. Measured: the upgrade is refused with **HTTP 403, empty body, and no WebSocket close frame**. The
+    socket is closed before it is accepted, so a client sees a failed handshake (the Python client
+    raises `InvalidStatus 403`), not a close code 1008. A well-formed but unknown `ccas2:` token, and a
+    request with no credential at all, get the same 403, so the status cannot tell "device token not yet
+    admitted" apart from "bad token". Task 3's change flips only the first case.
+15. Measured: the same socket with a plain browser identity (`Tailscale-User-Login`) and **no `Origin`**
+    connects, so a missing `Origin` is not what refuses the device token; today it is
+    `require_ws_identity` (`claims.scope != "act"` closes with 1008 and raises `HTTPException(403)`).
+    Side effect to expect in Task 3's tests and in the logs: each refusal also logs a
+    `RuntimeError: Unexpected ASGI message 'websocket.http.response.start', after sending
+    'websocket.close'` traceback (uvicorn websockets-sansio), because the code closes and then raises. The
+    client-visible result is still the 403 above. Task 5's `WatchSocket` must treat a failed handshake with
+    status 403 as the "server not updated yet" case, and 401 as unknown (never seen here).
+16. Not measured: a WebSocket from the emulator through `10.0.2.2` with OkHttp (the status comes from
+    the server, and the host client reaches the same code path). The `Origin` allowlist was not
+    exercised either, since no `Origin` is sent.
+
+**Step 5 - Bluetooth**
+
+17. Not measured - the emulator has no Bluetooth headset and none was available. Task 7's manual check on a
+    real phone must cover: SCO or LE Audio input through `AudioManager.setCommunicationDevice`, and TTS
+    output over A2DP (including the A2DP-to-SCO switch while listening, and returning to A2DP after). It
+    must also cover the headset button, since item 12's delivery was only exercised through
+    `input keyevent`, not a real AVRCP key.
+
+**Calls made - confirmed or overturned**
+
+- Plan 3's tile-starts-the-microphone-service assumption: **overturned on API 36**. The tile must open a
+  translucent activity (item 2) or the service must be started from a media-button receiver (item 4).
+- The `specialUse` type alone is fine from a tile on both versions (item 1, 3), which is what `FollowOnly`
+  needs.
+- Local on-device recognition: not available out of the box (item 7). Voice needs a recognizer that works
+  without a downloaded model or has the user install the language pack, and the loop must not stall on error 13.
+- The long-press start: confirmed, with a mutable `PendingIntent` (items 12, 13).
