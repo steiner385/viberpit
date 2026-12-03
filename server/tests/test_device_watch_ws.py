@@ -414,3 +414,71 @@ def test_native_app_voice_watch_flag():
         with _client() as c:
             body = c.get("/api/config", headers=_BROWSER).json()
             assert body["nativeApp"]["voiceWatch"] is True
+
+
+# ---------------------------------------------------------------------------
+# Snapshot failures stay quiet (no unhandled ASGI exception → no auto-error issue)
+# ---------------------------------------------------------------------------
+
+class _FailingListOrch(_FakeOrch):
+    def __init__(self, exc: Exception) -> None:
+        super().__init__()
+        self.exc = exc
+
+    async def list_sessions(self, *, include_assistant: bool = False) -> list:
+        self.calls.append("list_sessions")
+        raise self.exc
+
+
+@pytest.mark.parametrize("exc, code", [
+    (__import__("server.ipc.client", fromlist=["DaemonError"]).DaemonError(
+        "RuntimeError", "boom"), 1011),
+    (__import__("server.ipc.client", fromlist=["DaemonUnavailable"]).DaemonUnavailable(
+        "down"), 1013),
+])
+def test_snapshot_daemon_failure_closes_quietly(exc, code, caplog):
+    with patch.dict(os.environ, _ENV):
+        with _client() as c:
+            fake = _bind(c, _FailingListOrch(exc))
+            tok = _mint_and_insert(c, "u@example.com", "device")
+            with caplog.at_level("DEBUG"):
+                with c.websocket_connect("/ws", headers=_bearer(tok)) as ws:
+                    with pytest.raises(WebSocketDisconnect) as ei:
+                        ws.receive_json()
+                    assert ei.value.code == code
+                assert _wait_until(lambda: "unsubscribe_events" in fake.calls)
+    # WARNING files an auto-error issue: a daemon blip on a phone socket must not.
+    assert not [r for r in caplog.records if r.levelno >= 30], [
+        (r.name, r.levelname, r.getMessage()) for r in caplog.records if r.levelno >= 30]
+
+
+class _SendFailsSocket:
+    """A peer that left before the snapshot could be written."""
+
+    def __init__(self, exc: BaseException) -> None:
+        self.state = SimpleNamespace(device_token_id="tid-gone")
+        self.exc = exc
+        self.closed: list[int] = []
+        from starlette.websockets import WebSocketState
+        self.client_state = WebSocketState.CONNECTED
+        self.application_state = WebSocketState.CONNECTED
+
+    async def send_text(self, _data: str) -> None:
+        raise self.exc
+
+    async def close(self, code: int = 1000) -> None:
+        self.closed.append(code)
+
+
+@pytest.mark.parametrize("exc", [WebSocketDisconnect(code=1006),
+                                 RuntimeError("Cannot call send once a close message "
+                                              "has been sent.")])
+def test_snapshot_send_to_departed_peer_returns_quietly(exc, caplog):
+    fake = _FakeOrch()
+    sock = _SendFailsSocket(exc)
+    with caplog.at_level("DEBUG"):
+        asyncio.run(device_watch.serve_device_watch(sock, fake, token="unused"))  # type: ignore[arg-type]
+    assert sock.closed == []
+    assert fake.calls == ["subscribe_events", "list_sessions", "unsubscribe_events"]
+    assert "tid-gone" not in device_watch._open_watches
+    assert not [r for r in caplog.records if r.levelno >= 30]

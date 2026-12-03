@@ -36,12 +36,12 @@ import json
 import logging
 from typing import Any
 
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 
 from server.aio import cancel_and_reap
 from server.audit import redact_event
 from server.auth.middleware import _validate_user_token
-from server.ipc.client import DaemonUnavailable
+from server.ipc.client import DaemonError, DaemonUnavailable
 from server.sessions.status import status_phase
 from server.sessions.types import is_assistant
 
@@ -82,6 +82,7 @@ async def _snapshot(orchestrator) -> dict:
     records = await orchestrator.list_sessions()
     return {"type": "statusSnapshot", "sessions": [
         _status_entry(r.id, r.status) for r in records
+        # is_assistant: defence in depth — list_sessions() already excludes them by default.
         if not is_assistant(r) and r.status != "archived"]}
 
 
@@ -125,7 +126,16 @@ async def _serve(websocket: WebSocket, orchestrator, *, token: str,
         except DaemonUnavailable:
             log.info("ws.device_watch: session daemon unavailable")
             return _CLOSE_TRY_LATER
-        await websocket.send_text(json.dumps(snapshot))
+        except DaemonError as err:
+            # INFO, as ws.py logs a daemon RPC failure: WARNING would auto-file an issue
+            # for a blip the phone simply reconnects through.
+            log.info("ws.device_watch: snapshot failed (%s)", err.err_type)
+            return _CLOSE_INTERNAL
+        try:
+            await websocket.send_text(json.dumps(snapshot))
+        except (WebSocketDisconnect, RuntimeError):
+            # The peer left before the snapshot landed; nothing to close.
+            return None
 
         async def _forward() -> int | None:
             while True:
