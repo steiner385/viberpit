@@ -109,3 +109,60 @@ def test_session_factory_binds_owns_pr_only_for_a_factory_that_declares_it():
     orch._sdk_factory = fake
     orch._session_factory("s1")("/tmp", "/cfg", None, "default", None)
     assert seen["fake"]
+
+
+# ── #3650: a create the strict parser cannot attribute (piped, compound) ─────────────
+# The strict replay parser credits only a terminal, unpiped `gh pr create`. A session
+# that ran `git push && gh pr create … 2>&1 | grep ^https` was refused `gh pr ready` on
+# its OWN draft. Such a create is corroborated by GitHub instead: the PR's createdAt
+# falls inside the tool call's own window (an "already exists" URL never does).
+
+PIPED = ('git commit -m x && git push -u origin b && gh pr create --draft --title t '
+         '--body b 2>&1 | grep -E "^https"')
+CREATE_T0, CREATE_T1 = 1_000_000_000_000.0, 1_000_000_004_000.0
+
+
+def _piped(url, *, command=PIPED, ok=True, total=3):
+    return ReplayWindow(events=[
+        ToolCall("t", "c", "Bash", ToolKind.BASH, {"command": command}, ts=CREATE_T0),
+        ToolResult("c", ok, {"content": url}, ts=CREATE_T1)],
+        earliest_turn=0, total_turns=total)
+
+
+def _created_at(monkeypatch, value):
+    monkeypatch.setattr("server.github.pr_poller.pr_created_at",
+                        lambda repo, number: value)
+
+
+@pytest.mark.asyncio
+async def test_a_piped_compound_create_is_owned_when_github_dates_the_pr_inside_the_call(
+        monkeypatch):
+    _created_at(monkeypatch, CREATE_T0 + 2_000)
+    orch = _orch(branch=None, windows=[_piped("https://github.com/o/r/pull/30")])
+    assert await orch._session_opened_pr("s1", "o/r", 30, "cairnea/tend")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("created_at", [
+    CREATE_T0 - 3_600_000,   # an existing PR whose URL `gh pr create` echoed ("already exists")
+    CREATE_T1 + 3_600_000,
+    None,                    # GitHub unreadable: no evidence
+])
+async def test_a_piped_create_naming_a_pr_not_created_in_the_call_is_not_owned(
+        monkeypatch, created_at):
+    _created_at(monkeypatch, created_at)
+    orch = _orch(branch=None, windows=[_piped("https://github.com/o/r/pull/30")])
+    assert not await orch._session_opened_pr("s1", "o/r", 30, "someone/else")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command, ok", [
+    ("gh pr view 30 | grep ^https", True),                 # not a create at all
+    ('echo "gh pr create" && gh pr list --json url', True),  # prose, no create
+    (PIPED, False),                                        # failed tool result
+])
+async def test_only_a_successful_create_command_is_an_attempt(monkeypatch, command, ok):
+    _created_at(monkeypatch, CREATE_T0 + 1_000)
+    orch = _orch(branch=None, windows=[_piped("https://github.com/o/r/pull/30",
+                                              command=command, ok=ok)])
+    assert not await orch._session_opened_pr("s1", "o/r", 30, "someone/else")

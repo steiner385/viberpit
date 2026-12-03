@@ -1080,6 +1080,9 @@ _STOP_DRIVER_CLOSE_TIMEOUT_S = 10.0
 # gets its own, larger ceiling. Blowing even this is surfaced as a 504 by the caller,
 # never as a successful empty document (a silent empty export is worse than a slow one).
 TRANSCRIPT_EXPORT_CEILING_S = env_float("VIBERPIT_TRANSCRIPT_EXPORT_CEILING_S", 120.0, minimum=0.1)
+# Skew allowed between this host's tool-call timestamps and GitHub's PR ``createdAt``
+# when judging that a ``gh pr create`` call made the PR it printed (#3650).
+CREATE_CLOCK_SLACK_MS = 5_000.0
 
 # Ceiling on how long ensure_driver waits for an in-flight completion-driver release
 # before it gives up and builds the replacement driver anyway. That wait exists to
@@ -3026,7 +3029,7 @@ class SessionOrchestrator:
         same turn cursor as ``_recover_session_pr_links``: one full replay, then the
         unprocessed tail, re-reading the last turn because it may still be in progress.
         """
-        from server.sessions.artifacts import created_pr_refs
+        from server.sessions.artifacts import create_attempt_windows, created_pr_refs
         seen = getattr(self, "_created_pr_cache", {})
         cursor, refs = seen.get(session_id, (None, frozenset()))
         window = await self.transcript_window(
@@ -3042,7 +3045,27 @@ class SessionOrchestrator:
         refs = frozenset(refs | created_pr_refs(window.events))
         seen[session_id] = (window.total_turns, refs)
         self._created_pr_cache = seen
+        attempts = getattr(self, "_create_attempt_cache", {})
+        attempts.setdefault(session_id, {}).update(create_attempt_windows(window.events))
+        self._create_attempt_cache = attempts
         return set(refs)
+
+    async def _created_during_own_create(self, session_id: str, repo: str,
+                                         number: int) -> bool:
+        """Did GitHub create ``repo#number`` while one of this session's ``gh pr create``
+        calls was running? The corroborated proof for a create the strict parser cannot
+        attribute (piped through ``grep``, after ``git push &&``, ``2>&1``): a failed
+        create prints the URL of a PR that already exists, but that PR predates the
+        call. Reads the attempts ``_session_created_prs`` cached; failure → False."""
+        from server.github.pr_poller import pr_created_at
+        window = getattr(self, "_create_attempt_cache", {}).get(session_id, {}).get(
+            (repo.lower(), number))
+        if window is None:
+            return False
+        created_at = await asyncio.to_thread(pr_created_at, repo, number)
+        return (created_at is not None
+                and window[0] - CREATE_CLOCK_SLACK_MS <= created_at
+                <= window[1] + CREATE_CLOCK_SLACK_MS)
 
     async def _session_opened_pr(self, session_id: str, repo: str, number: int,
                                  head_ref: str) -> bool:
@@ -3050,7 +3073,8 @@ class SessionOrchestrator:
         (``draft_hold_guard``): only the session that opened a draft may mark it ready.
 
         Evidence, strongest first: a successful ``gh pr create`` for that PR in the
-        session's transcript; else the PR's head is the session's own worktree branch
+        session's transcript; else a ``gh pr create`` in any command shape whose output
+        names the PR and which GitHub dates inside that very call (#3650); else the PR's head is the session's own worktree branch
         in its own repo — covering a create the strict replay parser cannot attribute
         (piped through ``tee``, captured in ``$(…)``). A PR Doctor session gets no
         branch fallback: it is spawned ONTO the PR's existing branch, which is exactly
@@ -3060,6 +3084,9 @@ class SessionOrchestrator:
             return False
         created = await self._session_created_prs(session_id)
         if created and (repo.lower(), number) in created:
+            return True
+        if created is not None and await self._created_during_own_create(
+                session_id, repo, number):
             return True
         branch = rec.branch or ""
         return (rec.origin != "pr-doctor" and branch not in ("", "main", "master")
