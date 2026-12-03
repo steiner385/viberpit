@@ -87,8 +87,12 @@ async def test_client_delivers_gap_sentinel_to_subscribers(monkeypatch):
         try:
             stream = client.subscribe("s1", since=0)  # anchor predates oldest → gap
             got = []
+            # The FIRST frame covers the whole cold path — the reader's UDS websocket
+            # connect, the /info epoch reconcile, subscribe, and replay. A 2s budget
+            # flaked under xdist load (#3622); the assertions check content and order,
+            # not latency, so a generous bound is the correct fix.
             for _ in range(3):  # gap sentinel, then the 2 retained events
-                got.append(await asyncio.wait_for(stream.__anext__(), 2))
+                got.append(await asyncio.wait_for(stream.__anext__(), 10))
         finally:
             await client.aclose()
     assert got[0] == {"type": proto.GAP, "stream": "s1", "lost": 2, "oldest": 3}
