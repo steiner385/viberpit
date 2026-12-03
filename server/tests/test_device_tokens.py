@@ -23,7 +23,6 @@ from server.assistant.policy import (
     device_route_allowed, route_allowed,
 )
 from server.tests.test_assistant_external_token import _mint_and_insert
-from server.tests.test_ws_external_token import _closed_before_accept
 
 _ENV = {"VIBERPIT_DB_URL": "sqlite+aiosqlite:///:memory:", "VIBERPIT_DEV": "1",
         "VIBERPIT_TAILNET_ALLOWLIST": "", "VIBERPIT_SESSION_SECRET": "x" * 32,
@@ -248,11 +247,8 @@ def test_device_prompt_audit_row_carries_android_device_via():
     assert rows == [("u@example.com", "android-device"), ("u@example.com", None)], rows
 
 
-def test_device_token_refused_on_websocket():
-    with patch.dict(os.environ, _ENV):
-        with _client() as c:
-            tok = _mint_and_insert(c, "u@example.com", "device")
-            assert _closed_before_accept(c, _bearer(tok))
+# A device token on a WebSocket (admitted on /ws as a read-only watch, refused on
+# /ws/stt) is covered by test_device_watch_ws.py.
 
 
 def test_display_token_is_not_a_device_token():

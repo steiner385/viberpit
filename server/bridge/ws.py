@@ -67,6 +67,7 @@ from server.auth.identity import human_gate_via, human_sender, verify_identity
 from server.quick_replies import observe_reply
 from server.remote_sessions import service as remote_sessions_mod
 from server.auth.middleware import require_ws_identity
+from server.bridge.device_watch import serve_device_watch
 from server.config import get_settings
 from server.db import db_session
 from server.db.models import Session as DbSession
@@ -628,6 +629,15 @@ def build_ws_router(default_orchestrator: "InProcessOrchestratorAdapter") -> API
     ) -> None:
         await websocket.accept()
         log.debug("ws.connect identity=%s", identity)
+
+        if getattr(websocket.state, "device_watch", False):
+            # A `device`-scope token (require_ws_identity sets this only on /ws): the
+            # read-only watch loop, and none of the attach/prompt machinery below.
+            await serve_device_watch(
+                websocket,
+                getattr(websocket.app.state, "sessions", None) or default_orchestrator,
+                token=websocket.headers["authorization"][len("Bearer "):])
+            return
 
         # Set by require_ws_identity when this socket authenticated with a `ccas2:`
         # external token (Task 9.7, `ccswitch ask`) — None for the ordinary

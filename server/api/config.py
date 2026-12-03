@@ -134,5 +134,7 @@ async def get_config(request: Request, _identity: str = Depends(current_identity
             "deviceTokenMaxDays": settings.assistant_token_max_days,
             # Web Push delivery needs the VAPID key; notification actions are always on.
             "push": {"webpush": bool(config.VAPID_PRIVATE_KEY), "actions": True},
+            # The device token may open /ws as a read-only watch (Android plan 3).
+            "voiceWatch": True,
         }
     return body
