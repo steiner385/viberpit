@@ -385,10 +385,10 @@ is a measured fact or "not measured - why".
 2. Measured, API 36: a tile whose click calls `startActivityAndCollapse(PendingIntent.getActivity(...,
    FLAG_IMMUTABLE))` to a translucent, `excludeFromRecents` activity that calls `startForegroundService`
    and `finish()` starts the `microphone|specialUse` service (`dumpsys` shows types `0x40000080`). **This
-   is the entry point that works on API 34+**; the tile must not start the microphone service itself.
+   is the entry point that works on API 36 (API 34/35 not measured)**; the tile must not start the microphone service itself.
 3. Measured, API 33: the direct tile click starts `microphone|specialUse`, `microphone` alone and
    `specialUse` alone from the background without error, and the translucent-activity path works too. The
-   restriction in item 1 is new with the API 34+ foreground-service enforcement.
+   restriction in item 1 is inferred (not measured) to come from the API 34+ foreground-service enforcement.
 4. Measured, API 36: a `MEDIA_BUTTON` broadcast to a manifest receiver (see step 3, item 12) may start the
    `microphone|specialUse` service from the background (`startForeground ok type=both`). A headset
    button is therefore a second working entry point.
