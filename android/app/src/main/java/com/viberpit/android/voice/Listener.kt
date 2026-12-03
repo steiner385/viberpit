@@ -42,6 +42,7 @@ class AndroidListener(
     context: Context,
     private val focus: AudioFocusEvents,
     private val main: CoroutineContext = Dispatchers.Main.immediate,
+    private val route: (AudioManager) -> Route = ::routeBluetooth,
     private val recognizers: (Context, Boolean) -> SpeechRecognizer = ::createRecognizer,
 ) : Listener {
     private sealed interface Heard {
@@ -57,36 +58,54 @@ class AndroidListener(
 
     @Volatile private var onDeviceFailed = false
 
-    @Volatile private var active: CompletableDeferred<Heard>? = null
+    /** One listen; [stop] marks it so neither attempt (on-device nor fallback) outlives the stop. */
+    private class Attempt {
+        @Volatile var stopped = false
+
+        @Volatile var result: CompletableDeferred<Heard>? = null
+    }
+
+    @Volatile private var current: Attempt? = null
 
     override suspend fun listen(timeoutMs: Long): String? = withContext(main) {
+        val attempt = Attempt().also { current = it }
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
             .setAudioAttributes(ATTRIBUTES)
             .setOnAudioFocusChangeListener(focus.listener)
             .build()
         if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return@withContext null
-        val route = routeBluetooth()
+        var routed: Route? = null
         try {
-            var heard = recognize(onDevice = useOnDevice(), timeoutMs)
+            // Inside the try: routing can throw (a headset dropped since it was listed) and focus must still go back.
+            routed = route(audio)
+            var heard = recognize(onDevice = useOnDevice(), timeoutMs, attempt)
             if (heard == Heard.Unsupported) {
                 onDeviceFailed = true
-                heard = recognize(onDevice = false, timeoutMs)
+                heard = recognize(onDevice = false, timeoutMs, attempt)
             }
             (heard as? Heard.Text)?.text
         } finally {
-            route.restore()
-            audio.abandonAudioFocusRequest(request)
+            if (current === attempt) current = null
+            try {
+                routed?.restore()
+            } finally {
+                audio.abandonAudioFocusRequest(request)
+            }
         }
     }
 
     override fun stop() {
-        active?.complete(Heard.Nothing)
+        current?.let {
+            it.stopped = true
+            it.result?.complete(Heard.Nothing)
+        }
     }
 
     private fun useOnDevice(): Boolean =
         !onDeviceFailed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(app)
 
-    private suspend fun recognize(onDevice: Boolean, timeoutMs: Long): Heard {
+    private suspend fun recognize(onDevice: Boolean, timeoutMs: Long, attempt: Attempt): Heard {
+        if (attempt.stopped) return Heard.Nothing
         val recognizer = try {
             recognizers(app, onDevice)
         } catch (e: CancellationException) {
@@ -96,7 +115,9 @@ class AndroidListener(
         }
         val speaking = CompletableDeferred<Unit>()
         val result = CompletableDeferred<Heard>()
-        active = result
+        attempt.result = result
+        // Set-then-check pairs with stop()'s set-then-complete: a stop on either side is seen.
+        if (attempt.stopped) result.complete(Heard.Nothing)
         try {
             recognizer.setRecognitionListener(
                 object : RecognitionListener {
@@ -134,7 +155,7 @@ class AndroidListener(
                 if (started == null) null else result.await()
             } ?: Heard.Nothing
         } finally {
-            active = null
+            attempt.result = null
             recognizer.cancel()
             recognizer.destroy()
         }
@@ -146,31 +167,32 @@ class AndroidListener(
         .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, app.packageName)
 
-    private fun interface Route {
+    /** An input routing applied for one listen. */
+    fun interface Route {
         fun restore()
     }
 
-    /** Input from a connected Bluetooth headset for this listen; [Route.restore] undoes it. */
-    @Suppress("DEPRECATION") // startBluetoothSco / isBluetoothScoOn are the only way below API 31.
-    private fun routeBluetooth(): Route {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val headset = audio.availableCommunicationDevices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-            } ?: return Route {}
-            if (!audio.setCommunicationDevice(headset)) return Route {}
-            return Route { audio.clearCommunicationDevice() }
-        }
-        val connected = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-        if (!connected || !audio.isBluetoothScoAvailableOffCall) return Route {}
-        audio.startBluetoothSco()
-        audio.isBluetoothScoOn = true
-        return Route {
-            audio.isBluetoothScoOn = false
-            audio.stopBluetoothSco()
-        }
-    }
-
     companion object {
+        /** Input from a connected Bluetooth headset for this listen; [Route.restore] undoes it. */
+        @Suppress("DEPRECATION") // startBluetoothSco / isBluetoothScoOn are the only way below API 31.
+        fun routeBluetooth(audio: AudioManager): Route {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val headset = audio.availableCommunicationDevices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                } ?: return Route {}
+                if (!audio.setCommunicationDevice(headset)) return Route {}
+                return Route { audio.clearCommunicationDevice() }
+            }
+            val connected = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+            if (!connected || !audio.isBluetoothScoAvailableOffCall) return Route {}
+            audio.startBluetoothSco()
+            audio.isBluetoothScoOn = true
+            return Route {
+                audio.isBluetoothScoOn = false
+                audio.stopBluetoothSco()
+            }
+        }
+
         /** A listen that has started hearing speech ends by this cap regardless. */
         const val MAX_UTTERANCE_MS = 30_000L
 

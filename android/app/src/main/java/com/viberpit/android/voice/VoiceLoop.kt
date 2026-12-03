@@ -5,7 +5,9 @@ import com.viberpit.android.push.ActionPerformer
 import com.viberpit.android.push.PushPayload
 import com.viberpit.android.push.performCapped
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
@@ -13,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -22,6 +25,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * never at announce time) → act through [performer] → speak the outcome. An unclear answer is
  * asked once more, then the item is skipped. A clear frame for the item being handled stops both
  * adapters and says so; a focus loss stops them and retries the same item [focusRetryMs] later.
+ *
+ * Confinement: [run] executes entirely on `dispatcher.limitedParallelism(1)` whatever scope calls
+ * it, so frame handling, focus losses, push-to-talk and the item being handled never interleave
+ * except at suspension points (the identity check → decide → commit sequence has none). Pass a
+ * single-threaded dispatcher (default: main) to also pin it to one thread.
  *
  * Single-use: [run] once. Nothing heard or spoken is logged.
  */
@@ -35,7 +43,10 @@ class VoiceLoop(
     origin: String,
     private val clock: () -> Long = System::currentTimeMillis,
     private val focusRetryMs: Long = FOCUS_RETRY_MS,
+    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
+    private val confined = dispatcher.limitedParallelism(1)
+
     /** Why [run] returned. */
     enum class End {
         /** The user said "stop listening" / "voice off". */
@@ -64,6 +75,9 @@ class VoiceLoop(
         class Item(val item: PushPayload, val talk: Boolean) : Work {
             /** Set once the answer is on its way: a clear or focus loss no longer cancels it. */
             @Volatile var committed = false
+
+            /** Set once the user's answer settled the item (acted, refused, skipped): it is never asked again. */
+            @Volatile var decided = false
         }
     }
 
@@ -86,6 +100,10 @@ class VoiceLoop(
 
     suspend fun run(): End {
         check(used.compareAndSet(false, true)) { "VoiceLoop.run() is single-use" }
+        return withContext(confined) { loopScope() }
+    }
+
+    private suspend fun loopScope(): End {
         return coroutineScope {
             launch {
                 frames.collect { events.send(Event.Frame(it)) }
@@ -115,6 +133,7 @@ class VoiceLoop(
 
         /** The item last read out and still unanswered, for push-to-talk. */
         private var last: PushPayload? = null
+        private var lastAt = 0L
 
         suspend fun loop(): End {
             while (true) {
@@ -162,8 +181,8 @@ class VoiceLoop(
         private suspend fun focusLost() {
             val r = running ?: return
             val w = r.work
-            if (w is Work.Item && w.committed) {
-                speaker.stop() // the outcome is cut short; the answer itself stands
+            if (w is Work.Item && (w.committed || w.decided)) {
+                speaker.stop() // the trailing outcome / skip / refusal is cut short; the decision stands
                 return
             }
             interrupt(r)
@@ -191,15 +210,16 @@ class VoiceLoop(
 
         private fun startNext() {
             notices.removeFirstOrNull()?.let { return start(Work.Notice(it)) }
+            queue.expire(clock())
             if (talkWanted) {
                 talkWanted = false
-                val item = last
+                val item = last?.takeIf { clock() - lastAt <= AttentionQueue.MAX_AGE_MS }
+                last = null
                 if (item != null) {
                     queue.requeueFront(item)
                     queue.next()?.let { return start(Work.Item(it, talk = true)) }
                 }
             }
-            queue.expire(clock())
             queue.next()?.let { start(Work.Item(it, talk = false)) }
         }
 
@@ -219,7 +239,13 @@ class VoiceLoop(
         }
 
         /** True when the loop should end. */
-        private fun finished(work: Work, result: Result): Boolean {
+        private fun finished(work: Work, outcome: Result): Boolean {
+            // Failing after the user decided (e.g. the outcome could not be spoken) still settles the item.
+            val result = if (outcome == Result.Interrupted && work is Work.Item && work.decided) {
+                Result.Finished(queue.current, answered = work.committed)
+            } else {
+                outcome
+            }
             when (result) {
                 Result.Stop -> return true
                 Result.Interrupted -> {
@@ -227,7 +253,9 @@ class VoiceLoop(
                     pause()
                 }
                 is Result.Finished -> if (work is Work.Item) {
-                    last = if (result.answered) null else result.item
+                    // Answered, or cleared meanwhile (queue.current is the item until the next next()): nothing to talk back to.
+                    last = if (result.answered || queue.current == null) null else result.item
+                    lastAt = clock()
                     // Refreshed in place while it was wrapping up: that is a new question.
                     val current = queue.current
                     if (current != null && current !== result.item) queue.requeueFront(current)
@@ -279,29 +307,36 @@ class VoiceLoop(
             }
             when (val decision = policy.decide(item, command, lock.locked())) {
                 is VoiceDecision.Act -> {
+                    work.decided = true
                     work.committed = true
                     val outcome = performer.performCapped(decision.request)
                     speaker.speak(SpokenText.outcome(outcome))
                     return Result.Finished(item, answered = outcome.success || outcome == ActionOutcome.AlreadyAnswered)
                 }
                 is VoiceDecision.Refuse -> {
+                    work.decided = true
                     speaker.speak(decision.copy)
                     return Result.Finished(item, answered = false)
                 }
                 is VoiceDecision.ConfirmReply -> prompt = SpokenText.readBack(decision.text)
                 VoiceDecision.Next -> {
+                    work.decided = true
                     speaker.speak(SpokenText.skipped)
                     return Result.Finished(item, answered = false)
                 }
                 VoiceDecision.AskAgain -> {
                     if (asked) {
+                        work.decided = true
                         speaker.speak(SpokenText.skipped)
                         return Result.Finished(item, answered = false)
                     }
                     asked = true
                     prompt = SpokenText.announce(item, lock.locked())
                 }
-                VoiceDecision.StopLoop -> return Result.Stop
+                VoiceDecision.StopLoop -> {
+                    work.decided = true
+                    return Result.Stop
+                }
             }
         }
     }

@@ -145,6 +145,43 @@ class ListenerTest {
         assertTrue(audioManager.communicationDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
     }
 
+    private fun routed(route: (AudioManager) -> AndroidListener.Route) =
+        AndroidListener(context, AudioFocusEvents(), main = EmptyCoroutineContext, route = route) { c, onDevice ->
+            created += onDevice
+            AndroidListener.createRecognizer(c, onDevice)
+        }
+
+    @Test fun aFailingRouteStillReleasesFocus() = runTest {
+        // setCommunicationDevice throws when the headset dropped between listing and routing.
+        val l = routed { throw IllegalArgumentException("device gone") }
+        val heard = async { runCatching { l.listen() } }
+        runCurrent()
+        assertTrue(heard.await().isFailure)
+        assertTrue(created.isEmpty())
+        assertSame(audio.lastAudioFocusRequest.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+    }
+
+    @Test fun aFailingRestoreStillReleasesFocus() = runTest {
+        val l = routed { AndroidListener.Route { throw IllegalStateException("OEM") } }
+        val heard = async { runCatching { l.listen() } }
+        runCurrent()
+        latest().triggerOnResults(results("approve"))
+        assertTrue(heard.await().isFailure)
+        assertSame(audio.lastAudioFocusRequest.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+    }
+
+    @Test fun aStopBetweenTheOnDeviceFailureAndTheFallbackIsHonoured() = runTest {
+        ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+        val l = listener()
+        val heard = async { l.listen() }
+        runCurrent()
+        latest().triggerOnError(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
+        l.stop() // lands before the listen resumes into the fallback
+        runCurrent()
+        assertNull(heard.await())
+        assertEquals(listOf(true), created)
+    }
+
     @Test fun noHeadsetLeavesRoutingAlone() = runTest {
         val heard = async { listener().listen() }
         runCurrent()

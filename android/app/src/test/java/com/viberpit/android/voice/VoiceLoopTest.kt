@@ -5,6 +5,13 @@ import com.viberpit.android.push.ActionPerformer
 import com.viberpit.android.push.ActionRequest
 import com.viberpit.android.push.PushPayload
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.newSingleThreadContext
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -12,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -22,7 +30,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class)
 class VoiceLoopTest {
     private class FakeSpeaker : Speaker {
         val spoken = mutableListOf<String>()
@@ -30,10 +38,14 @@ class VoiceLoopTest {
 
         /** Called with each utterance; true makes it hang until [stop]. */
         var hangOn: (String) -> Boolean = { false }
+        var throwOn: (String) -> Boolean = { false }
+        val threads = mutableSetOf<String>()
         private var hanging: CompletableDeferred<Boolean>? = null
 
         override suspend fun speak(text: String): Boolean {
             spoken += text
+            threads += threadName()
+            if (throwOn(text)) throw IllegalStateException("engine died")
             if (hangOn(text)) {
                 val d = CompletableDeferred<Boolean>()
                 hanging = d
@@ -55,6 +67,7 @@ class VoiceLoopTest {
         val script = ArrayDeque<suspend () -> String?>()
         var listens = 0
         var stops = 0
+        val threads = mutableSetOf<String>()
         private var hanging: CompletableDeferred<String?>? = null
 
         fun say(vararg heard: String?) = heard.forEach { h ->
@@ -66,6 +79,7 @@ class VoiceLoopTest {
 
         override suspend fun listen(timeoutMs: Long): String? {
             listens++
+            threads += threadName()
             script.removeFirstOrNull()?.let { return it() }
             val d = CompletableDeferred<String?>()
             hanging = d
@@ -97,7 +111,7 @@ class VoiceLoopTest {
         }
     }
 
-    private class Harness(scope: TestScope) {
+    private class Harness(scope: TestScope, dispatcher: CoroutineDispatcher = StandardTestDispatcher(scope.testScheduler)) {
         val frames = Channel<WatchFrame>(Channel.UNLIMITED)
         val speaker = FakeSpeaker()
         val listener = FakeListener()
@@ -116,6 +130,7 @@ class VoiceLoopTest {
             },
             origin = ORIGIN,
             clock = { scope.testScheduler.currentTime },
+            dispatcher = dispatcher,
         )
 
         fun send(vararg f: WatchFrame) = f.forEach { frames.trySend(it) }
@@ -349,7 +364,127 @@ class VoiceLoopTest {
         assertNull(h.end)
     }
 
+    @Test fun theLoopRunsConfinedToItsDispatcherWhoeverCallsRun() = runBlocking {
+        val loopThread = newSingleThreadContext("vp-loop")
+        try {
+            val frames = Channel<WatchFrame>(Channel.UNLIMITED)
+            val speaker = FakeSpeaker()
+            val listener = FakeListener().apply { say("deny") }
+            val lockThreads = mutableSetOf<String>()
+            val performed = CompletableDeferred<String>()
+            val loop = VoiceLoop(
+                frames = frames.receiveAsFlow(),
+                speaker = speaker,
+                listener = listener,
+                lock = {
+                    synchronized(lockThreads) { lockThreads += threadName() }
+                    false
+                },
+                performer = {
+                    performed.complete(threadName())
+                    ActionOutcome.Denied
+                },
+                focus = object : FocusEvents {
+                    override val lost: Flow<Unit> = MutableSharedFlow()
+                },
+                origin = ORIGIN,
+                dispatcher = loopThread,
+            )
+            val job = launch(Dispatchers.IO) { loop.run() } // e.g. a service scope
+            frames.send(WatchFrame.Attention(perm(false)))
+            val performer = withTimeout(10_000) { performed.await() }
+            job.cancelAndJoin()
+            assertEquals("vp-loop", performer)
+            assertEquals(setOf("vp-loop"), lockThreads)
+            assertEquals(setOf("vp-loop"), speaker.threads)
+            assertEquals(setOf("vp-loop"), listener.threads)
+        } finally {
+            loopThread.close()
+        }
+    }
+
+    @Test fun anOutcomeThatFailsToSpeakDoesNotReaskTheAnsweredItem() = runTest {
+        val h = start()
+        h.speaker.throwOn = { it == "Denied" }
+        h.listener.say("deny", "deny")
+        h.attention(perm(false))
+        settle()
+        assertEquals(1, h.performer.calls.size)
+        assertEquals(1, h.speaker.spoken.count { it == SpokenText.announce(perm(false), false) })
+    }
+
+    @Test fun aFocusLossDuringTheTrailingSkipDoesNotReask() = runTest {
+        val h = start()
+        h.speaker.hangOn = { it == SpokenText.skipped }
+        h.listener.say("skip", "deny")
+        h.attention(perm(false))
+        advanceTimeBy(2_000) // announced, heard "skip", now saying "skipped"
+        h.focusLost.tryEmit(Unit)
+        settle()
+        assertEquals(1, h.speaker.spoken.count { it == SpokenText.announce(perm(false), false) })
+        assertTrue(h.performer.calls.isEmpty())
+    }
+
+    @Test fun aFocusLossDuringTheRefusalDoesNotReask() = runTest {
+        val h = start()
+        h.locked = true
+        h.speaker.hangOn = { it == "That one needs you to unlock." }
+        h.listener.say("approve", "deny")
+        h.attention(perm(true))
+        advanceTimeBy(2_000)
+        h.focusLost.tryEmit(Unit)
+        settle()
+        assertEquals(1, h.speaker.spoken.count { it == SpokenText.announce(perm(true), true) })
+        assertTrue(h.performer.calls.isEmpty())
+    }
+
+    @Test fun anItemClearedWhileItsAnswerIsInFlightIsNotPushToTalkTarget() = runTest {
+        val h = start()
+        h.performer.latencyMs = 2_000
+        h.performer.outcome = { ActionOutcome.Unreachable }
+        h.listener.say("deny")
+        h.attention(perm(false))
+        advanceTimeBy(2_000) // performing
+        h.attention(clear("perm:p1"))
+        settle()
+        val listens = h.listener.listens
+        h.listener.say("reply hello")
+        h.loop.pushToTalk()
+        settle()
+        assertEquals(listens, h.listener.listens)
+    }
+
+    @Test fun pushToTalkIgnoresAStaleLastItem() = runTest {
+        val h = start()
+        h.listener.say(null, null)
+        h.attention(input())
+        settle()
+        advanceTimeBy(11L * 60 * 1000)
+        val listens = h.listener.listens
+        h.listener.say("reply use main", "send")
+        h.loop.pushToTalk()
+        settle()
+        assertEquals(listens, h.listener.listens)
+        assertTrue(h.performer.calls.isEmpty())
+    }
+
+    @Test fun aReplyDictatedBeforeAFocusLossIsNotSentByALaterSend() = runTest {
+        val h = start()
+        var first = true
+        h.speaker.hangOn = { it == SpokenText.readBack("use main") && first.also { first = false } }
+        h.listener.say("reply use main", "send", null)
+        h.attention(input())
+        advanceTimeBy(2_000) // reading back
+        h.focusLost.tryEmit(Unit)
+        settle()
+        assertTrue(h.performer.calls.isEmpty())
+        assertEquals(SpokenText.skipped, h.speaker.spoken.last())
+    }
+
     private companion object {
+        /** Coroutine debug mode suffixes " @coroutine#N" to thread names. */
+        fun threadName(): String = Thread.currentThread().name.substringBefore(" @")
+
         const val ORIGIN = "https://vp.example"
     }
 }

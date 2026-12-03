@@ -73,9 +73,11 @@ class AttentionQueue(private val clock: () -> Long = System::currentTimeMillis) 
     private fun accepted(item: PushPayload): String? =
         item.tag?.takeIf { item.kind in KINDS }
 
-    private companion object {
-        const val MAX_ITEMS = 20
+    internal companion object {
+        private const val MAX_ITEMS = 20
+
+        /** How long an item stays worth reading out (also bounds push-to-talk's last item). */
         const val MAX_AGE_MS = 10L * 60 * 1000
-        val KINDS = setOf(PushPayload.PERMISSION_NEEDED, PushPayload.NEEDS_INPUT, PushPayload.DECISION_NEEDED)
+        private val KINDS = setOf(PushPayload.PERMISSION_NEEDED, PushPayload.NEEDS_INPUT, PushPayload.DECISION_NEEDED)
     }
 }
