@@ -93,6 +93,19 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
+        <!-- The home-screen widget. Exported because the platform delivers APPWIDGET_UPDATE to it
+             (its only action); it shows the active server's counts and host, nothing more. -->
+        <receiver
+            android:name=".widget.ViberPitWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/viberpit_widget_info" />
+        </receiver>
         <!-- Exported only to the system's tile host, behind its bind permission. -->
         <service
             android:name=".voice.VoiceTileService"

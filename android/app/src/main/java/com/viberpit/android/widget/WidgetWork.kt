@@ -2,6 +2,7 @@ package com.viberpit.android.widget
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import androidx.glance.appwidget.updateAll
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -44,10 +45,10 @@ object WidgetWork {
 
     @Volatile internal var store: (Context) -> WidgetStore = WidgetStore::get
 
-    private val noRedraw: suspend (Context) -> Unit = {}
+    private val glanceRedraw: suspend (Context) -> Unit = { ViberPitWidget().updateAll(it) }
 
-    /** Redraws the placed widgets from [WidgetStore.state]; the Glance widget (Task 7) sets it. */
-    @Volatile internal var redraw: suspend (Context) -> Unit = noRedraw
+    /** Redraws the placed widgets from [WidgetStore.state]. */
+    @Volatile internal var redraw: suspend (Context) -> Unit = glanceRedraw
 
     @Volatile internal var activeOrigin: suspend (Context) -> String? = ::activeServer
 
@@ -151,7 +152,7 @@ object WidgetWork {
         placed = ::anyPlaced
         refresh = ::refreshActive
         store = WidgetStore::get
-        redraw = noRedraw
+        redraw = glanceRedraw
         activeOrigin = ::activeServer
         workManager = WorkManager::getInstance
     }

@@ -54,6 +54,7 @@ import com.viberpit.android.server.ServerStore
 import com.viberpit.android.share.FileShareInbox
 import com.viberpit.android.ui.PushStatusBanner
 import com.viberpit.android.ui.openNtfyListing
+import com.viberpit.android.widget.WidgetWork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
@@ -179,7 +180,11 @@ class WebHostActivity : ComponentActivity() {
                     blessed,
                     tokens,
                     pushRecords,
-                    onTokenStored = { registerPush(blessed) },
+                    onTokenStored = {
+                        registerPush(blessed)
+                        // A widget showing "Sign in" asks again now, not at the next push or period.
+                        lifecycleScope.launch { WidgetWork.refreshSoon(applicationContext) }
+                    },
                     voice = voice,
                     share = shareInbox,
                 ),

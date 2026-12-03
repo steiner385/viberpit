@@ -103,6 +103,7 @@ dependencies {
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.coroutines.test)
     testImplementation(libs.work.testing)
+    testImplementation(libs.glance.appwidget.testing)
     // android.jar stubs org.json in plain JVM tests (ServerProbeTest); use the real one.
     testImplementation(libs.org.json)
 }
