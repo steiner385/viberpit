@@ -193,7 +193,7 @@ def _last_human_comment_at(node: dict) -> datetime | None:
 def _comment_owner_ids(node: dict) -> tuple[str, ...]:
     """Every session id an ownership marker in *node*'s recent comments names, in first-seen
     order. Author-agnostic on purpose: a marker can only SUPPRESS a dispatch, and only
-    while its session is live (``server.pm.session_ownership``)."""
+    while its session holds it (``server.pm.session_ownership``)."""
     from .session_ownership import marker_owners
     seen: dict[str, None] = {}
     for c in ((node.get("comments") or {}).get("nodes") or []):

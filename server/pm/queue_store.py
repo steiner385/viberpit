@@ -29,7 +29,8 @@ from .outcomes import (body_fingerprint, bounces_stmt, not_needed_stmt,
 from .queue import QueueRow
 from .reconcile_inputs import _aware
 from .session_ownership import (
-    MAX_ANCESTOR_DEPTH, missing_parents, owned_by_live_session, owner_marker,
+    MARKER_RELEASED_STATUSES, MAX_ANCESTOR_DEPTH, marker_owners, missing_parents,
+    owned_by_live_session, owner_marker,
 )
 
 # ``BacklogRunner.id``, as a literal: importing ``server.automations.backlog_runner``
@@ -118,6 +119,18 @@ def _ownership_nodes(db: Session, items: list[WorkItem]
     return nodes
 
 
+def marker_holders(db: Session, ids: Iterable[str]) -> frozenset[str]:
+    """THE "does this marker still hold" read (#3625, #3628): which of the session
+    *ids* named by ownership markers are not over (``MARKER_RELEASED_STATUSES``).
+    Shared by the queue loader and the runner's claim-time live check, so the two
+    cannot disagree about whose claim stands. One query, scoped to the named ids."""
+    wanted = set(ids)
+    if not wanted:
+        return frozenset()
+    return frozenset(db.scalars(select(DbSession.id).where(
+        DbSession.id.in_(wanted), DbSession.status.notin_(MARKER_RELEASED_STATUSES))))
+
+
 def load_queue_rows(db: Session, *, now: datetime,
                     claimed_refs: AbstractSet[str] = frozenset()) -> list[QueueRow]:
     """One ``QueueRow`` per open, board-linked issue across every onboarded product.
@@ -133,17 +146,17 @@ def load_queue_rows(db: Session, *, now: datetime,
     ``queue.skip_reason``.
     """
     rows: list[QueueRow] = []
-    # Only id + origin_ref are read here, so select those columns directly rather than
+    # Only origin_ref is read here, so select that column directly rather than
     # loading full Session ORM rows. Deliberately NOT the same definition as
     # reconcile_inputs (latest session per ref) — this is "any live session for
     # this ref" — they agree in practice because archiving always flips status to
     # a non-live value, so a ref never has both a live and a non-live session.
-    live = db.execute(select(DbSession.id, DbSession.origin_ref)
-                      .where(DbSession.status.in_(LIVE_SESSION_STATUSES))).all()
-    live_refs = {ref for _, ref in live if ref}
-    # #3076: a live session also owns the descendants of its origin ref, and any item
-    # (or ancestor) whose body carries its ownership marker.
-    live_ids = {sid for sid, _ in live}
+    # #3076: a live session also owns the descendants of its origin ref. An item (or
+    # ancestor) whose body carries an ownership marker is owned while the NAMED
+    # session holds it — read per product below (``marker_holders``), not from this
+    # set: an owner between turns is not live but still owns its plan (#3625).
+    live_refs = {ref for ref in db.scalars(
+        select(DbSession.origin_ref).where(DbSession.status.in_(LIVE_SESSION_STATUSES))) if ref}
 
     for product in list_product_views(db):
         if not product.gh_project_db_id:
@@ -201,6 +214,8 @@ def load_queue_rows(db: Session, *, now: datetime,
                 blockers.setdefault(d.src_ref, []).append(d.dst_ref)
 
         nodes = _ownership_nodes(db, [w for _, w in items])
+        owner_ids = marker_holders(
+            db, {sid for _ref, body, _parent in nodes.values() for sid in marker_owners(body)})
 
         product_slug = product.slug or product.project_id
         merged_prs = _merged_pr_refs(db, [w for _it, w in items])
@@ -220,7 +235,7 @@ def load_queue_rows(db: Session, *, now: datetime,
                 open_children=int(open_children.get(w.id, 0)),
                 open_blockers=tuple(sorted(blockers.get(ref, ()))),
                 live_session=owned_by_live_session(
-                    w.id, nodes=nodes, live_refs=live_refs, live_ids=live_ids),
+                    w.id, nodes=nodes, live_refs=live_refs, owner_ids=owner_ids),
                 claimed=ref in claimed_refs,
                 hold_kind=w.hold_kind,
                 bounces=bounces.get(ref, 0),

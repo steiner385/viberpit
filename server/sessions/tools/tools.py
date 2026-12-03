@@ -117,7 +117,8 @@ def build_session_tools(ctx: SessionToolContext) -> list[SdkMcpTool[Any]]:
                "runs there rather than /tmp, so they are still readable if a restart "
                "interrupts the run; and issueOwnerMarker: put it on its own line in the "
                "body of an issue or epic you file to implement yourself, so the Backlog "
-               "Runner leaves it and its sub-issues alone while this session is live. "
+               "Runner leaves it and its sub-issues alone until this session ends, is archived "
+               "or marks itself complete. "
                "Call it when you need to know how you were dispatched, how your child "
                "sessions are doing, or before filing issues for your own plan.",
                {"type": "object", "properties": {}, "required": []})

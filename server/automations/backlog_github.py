@@ -280,7 +280,8 @@ def _open_sub_issue_count(issue: dict | None) -> int:
 # Pre-dispatch live re-verification (spec 003 §7a safety net)                  #
 # --------------------------------------------------------------------------- #
 
-def verify_ready_live(refs: list[str], *, gh_run: GhRun = gitrepos._run_gh) -> bool | None:
+def verify_ready_live(refs: list[str], *, gh_run: GhRun = gitrepos._run_gh,
+                      owners_out: set[str] | None = None) -> bool | None:
     """Re-check a batch's issues against live GitHub right before the claim.
 
     The runner picks from the board mirror, which can lag GitHub by a sync
@@ -298,7 +299,13 @@ def verify_ready_live(refs: list[str], *, gh_run: GhRun = gitrepos._run_gh) -> b
     the check FAILS CLOSED — the caller treats ``None`` exactly like ``False``.
     A failing owner must therefore abort the whole check rather than being
     skipped, which would turn "unknown" into "no failing issue found".
+
+    ``owners_out`` collects the session ids named by ownership markers in each
+    issue's live body and its parent's (#3628) — the mirror's copy of a marker can
+    lag too. Whether a named session still holds its claim is a DB question, so the
+    caller answers it (``queue_store.marker_holders``).
     """
+    from server.pm.session_ownership import marker_owners
     by_repo: dict[str, list[str]] = {}
     for ref in refs:
         repo, number = _split_ref(ref)
@@ -314,7 +321,8 @@ def verify_ready_live(refs: list[str], *, gh_run: GhRun = gitrepos._run_gh) -> b
         for i, repo in enumerate(owner_repos):
             _owner, _, name = repo.partition("/")
             lookups = " ".join(
-                f"i{n}: issue(number: {n}) {{ state assignees(first: 1) {{ totalCount }} "
+                f"i{n}: issue(number: {n}) {{ state body parent {{ body }} "
+                "assignees(first: 1) { totalCount } "
                 "blockedBy(first: 50) { totalCount nodes { state } } }"
                 for n in by_repo[repo])
             parts.append(
@@ -347,6 +355,11 @@ def verify_ready_live(refs: list[str], *, gh_run: GhRun = gitrepos._run_gh) -> b
                 if not isinstance(issue, dict):
                     log.warning("backlog_github.verify_ready_unresolved ref=%s#%s", repo, n)
                     return None
+                if owners_out is not None:
+                    parent = issue.get("parent")
+                    owners_out.update(marker_owners(issue.get("body")))
+                    if isinstance(parent, dict):
+                        owners_out.update(marker_owners(parent.get("body")))
                 if issue.get("state") != "OPEN":
                     return False
                 if (issue.get("assignees") or {}).get("totalCount", 0):
