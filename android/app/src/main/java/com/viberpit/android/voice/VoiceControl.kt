@@ -38,13 +38,16 @@ enum class VoiceMode {
 enum class VoiceSupport { Supported, ServerTooOld, Unknown }
 
 /** Why voice stopped or would not start; [VoiceService.notice] has the copy. */
-enum class VoiceNotice { NoServer, SignIn, TokenUnreadable, Permissions, MicrophoneRefused, ServerTooOld, Disconnected }
+enum class VoiceNotice { NoServer, SignIn, TokenUnreadable, Permissions, MicrophoneRefused, ServerTooOld, Disconnected, RecognitionFailing }
 
 /** A running voice loop as the service holds it ([VoiceLoop] plus the adapters it owns). */
 interface VoiceSession {
     suspend fun run(): VoiceLoop.End
 
     fun pushToTalk()
+
+    /** Whether push-to-talk has something to talk back to ([VoiceLoop.hasTarget]); any thread. */
+    fun hasTarget(): Boolean
 
     fun close()
 }
@@ -100,6 +103,8 @@ internal class AndroidVoiceRuntime(context: Context) : VoiceRuntime {
             override suspend fun run(): VoiceLoop.End = loop.run()
 
             override fun pushToTalk() = loop.pushToTalk()
+
+            override fun hasTarget(): Boolean = loop.hasTarget()
 
             override fun close() = speaker.close()
         }

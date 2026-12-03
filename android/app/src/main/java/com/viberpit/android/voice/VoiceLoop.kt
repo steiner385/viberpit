@@ -1,5 +1,6 @@
 package com.viberpit.android.voice
 
+import android.util.Log
 import com.viberpit.android.push.ActionOutcome
 import com.viberpit.android.push.ActionPerformer
 import com.viberpit.android.push.PushPayload
@@ -26,6 +27,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * asked once more, then the item is skipped. A clear frame for the item being handled stops both
  * adapters and says so; a focus loss stops them and retries the same item [focusRetryMs] later.
  *
+ * Retries are bounded: an item interrupted [MAX_INTERRUPTIONS] times after it was read out in full
+ * (focus loss, a failed utterance, an adapter exception) is skipped, and [MAX_SETTLED_IN_A_ROW]
+ * items in a row skipped that way end [run] with [End.RecognitionFailing]. A refused announcement
+ * (focus refused, e.g. during a phone call) costs nothing. Only the cause is logged, via [log].
+ *
  * Confinement: [run] executes entirely on `dispatcher.limitedParallelism(1)` whatever scope calls
  * it, so frame handling, focus losses, push-to-talk and the item being handled never interleave
  * except at suspension points (the identity check → decide → commit sequence has none). Pass a
@@ -44,6 +50,7 @@ class VoiceLoop(
     private val clock: () -> Long = System::currentTimeMillis,
     private val focusRetryMs: Long = FOCUS_RETRY_MS,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val log: (String) -> Unit = { Log.i(TAG, it) },
 ) {
     private val confined = dispatcher.limitedParallelism(1)
 
@@ -57,6 +64,9 @@ class VoiceLoop(
 
         /** The watch flow completed without signing out (an origin it would not connect to). */
         FramesEnded,
+
+        /** Several items in a row could not be heard out: recognition (or the audio path) is not working here. */
+        RecognitionFailing,
     }
 
     private sealed interface Event {
@@ -73,6 +83,9 @@ class VoiceLoop(
 
         /** [talk]: started by push-to-talk, so the first listen comes without an announcement. */
         class Item(val item: PushPayload, val talk: Boolean) : Work {
+            /** Set once a prompt for it was spoken in full (push-to-talk: it was read out before). */
+            @Volatile var announced = talk
+
             /** Set once the answer is on its way: a clear or focus loss no longer cancels it. */
             @Volatile var committed = false
 
@@ -84,7 +97,8 @@ class VoiceLoop(
     private sealed interface Result {
         /** [item]: the instance it ended on (null when it was cleared); [answered]: the server took an answer. */
         class Finished(val item: PushPayload?, val answered: Boolean) : Result
-        data object Interrupted : Result
+        /** [cause] is content-free: "focus loss", "speak returned false" or an exception's class name. */
+        class Interrupted(val cause: String) : Result
         data object Stop : Result
     }
 
@@ -92,6 +106,20 @@ class VoiceLoop(
     private val policy = VoicePolicy(origin)
     private val events = Channel<Event>(Channel.UNLIMITED)
     private val used = AtomicBoolean(false)
+
+    /** The item last read out and still unanswered, for push-to-talk; written on the loop, read by [hasTarget]. */
+    @Volatile private var last: PushPayload? = null
+    @Volatile private var lastAt = 0L
+
+    /**
+     * Whether push-to-talk has something to talk back to: an item being handled, or one read out
+     * and still unanswered. Safe from any thread (the headset callback asks it on main).
+     */
+    fun hasTarget(): Boolean {
+        if (queue.current != null) return true
+        val at = lastAt
+        return last != null && clock() - at <= AttentionQueue.MAX_AGE_MS
+    }
 
     /** The headset button: listen once for Repeat, Skip or Reply (or Stop) about the last item read out. */
     fun pushToTalk() {
@@ -131,34 +159,52 @@ class VoiceLoop(
         private var paused = false
         private var pauseGeneration = 0
 
-        /** The item last read out and still unanswered, for push-to-talk. */
-        private var last: PushPayload? = null
-        private var lastAt = 0L
+        /** Counted interruptions per item tag (see [interrupted]). */
+        private val interruptions = HashMap<String, Int>()
+        private var settledInARow = 0
+
+        /** The NeedsYou sessions of the last snapshot; null before the first. */
+        private var needsYou: Set<String>? = null
 
         suspend fun loop(): End {
             while (true) {
                 if (running == null && !paused) startNext()
                 when (val e = events.receive()) {
                     is Event.Frame -> when (val f = e.frame) {
-                        is WatchFrame.Snapshot -> if (!greeted) {
-                            greeted = true
-                            notices.addLast(SpokenText.started(f.sessions.count { it.phase == Phase.NeedsYou }))
-                        }
+                            is WatchFrame.Snapshot -> snapshot(f)
                         is WatchFrame.Attention -> attention(f.payload)
                         WatchFrame.SignedOut -> return End.SignedOut
                         // Status / Connected / Reconnecting are for the service's own UI.
                         else -> Unit
                     }
                     Event.FramesEnded -> return End.FramesEnded
-                    Event.FocusLost -> focusLost()
+                    Event.FocusLost -> if (focusLost()) return End.RecognitionFailing
                     Event.PushToTalk -> if (running?.work !is Work.Item) talkWanted = true
                     is Event.Resume -> if (e.generation == pauseGeneration) paused = false
                     is Event.Done -> if (running?.work === e.work) {
                         running = null
-                        if (finished(e.work, e.result)) return End.Stopped
+                        finished(e.work, e.result)?.let { return it }
                     }
                 }
             }
+        }
+
+        /**
+         * The first snapshot is greeted with its count. A later one (a reconnect) names, once, the
+         * sessions that started waiting meanwhile with nothing queued for them: their cards were
+         * sent while the watch was down.
+         */
+        private fun snapshot(f: WatchFrame.Snapshot) {
+            val now = f.sessions.filter { it.phase == Phase.NeedsYou }.map { it.sessionId }.toSet()
+            val before = needsYou
+            needsYou = now
+            if (!greeted) {
+                greeted = true
+                notices.addLast(SpokenText.started(now.size))
+                return
+            }
+            val missed = (now - (before ?: emptySet())).count { !queue.hasSession(it) }
+            if (missed > 0) notices.addLast(SpokenText.moreWaiting(missed))
         }
 
         private suspend fun attention(payload: PushPayload) {
@@ -168,6 +214,7 @@ class VoiceLoop(
                 queue.offer(payload)
                 return
             }
+            interruptions.remove(tag)
             val head = queue.clear(tag)
             val r = running ?: return
             val w = r.work
@@ -178,16 +225,43 @@ class VoiceLoop(
             }
         }
 
-        private suspend fun focusLost() {
-            val r = running ?: return
+        /** True when the loop should end. */
+        private suspend fun focusLost(): Boolean {
+            val r = running ?: return false
             val w = r.work
             if (w is Work.Item && (w.committed || w.decided)) {
                 speaker.stop() // the trailing outcome / skip / refusal is cut short; the decision stands
-                return
+                return false
             }
             interrupt(r)
-            if (w is Work.Item) queue.current?.let(queue::requeueFront)
+            if (w is Work.Item) return interrupted(w, "focus loss")
             pause()
+            return false
+        }
+
+        /**
+         * [work] was cut short before the user decided. Retried after a pause, unless it was
+         * already interrupted [MAX_INTERRUPTIONS] times after being read out in full: then it is
+         * settled as skipped (it is still in the app). True when too many items in a row went that
+         * way and the loop should end.
+         */
+        private fun interrupted(work: Work.Item, cause: String): Boolean {
+            log("voice item interrupted: $cause")
+            pause()
+            val current = queue.current ?: return false
+            val tag = current.tag ?: return false
+            val count = (interruptions[tag] ?: 0) + if (work.announced) 1 else 0
+            if (count < MAX_INTERRUPTIONS) {
+                interruptions[tag] = count
+                queue.requeueFront(current)
+                return false
+            }
+            interruptions.remove(tag)
+            lastAt = clock()
+            last = current
+            if (++settledInARow >= MAX_SETTLED_IN_A_ROW) return true
+            notices.addFirst(SpokenText.skipped)
+            return false
         }
 
         /** Stops the adapters and waits for the work to unwind, so no stale stop() hits the next utterance. */
@@ -229,39 +303,42 @@ class VoiceLoop(
                     execute(work)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
                     // An adapter failure costs this attempt; the item is retried after a pause.
-                    Result.Interrupted
+                    Result.Interrupted(e.javaClass.simpleName)
                 }
                 events.send(Event.Done(work, result))
             }
             running = Running(work, job)
         }
 
-        /** True when the loop should end. */
-        private fun finished(work: Work, outcome: Result): Boolean {
+        /** How the loop ends, or null to go on. */
+        private fun finished(work: Work, outcome: Result): End? {
             // Failing after the user decided (e.g. the outcome could not be spoken) still settles the item.
-            val result = if (outcome == Result.Interrupted && work is Work.Item && work.decided) {
+            val result = if (outcome is Result.Interrupted && work is Work.Item && work.decided) {
                 Result.Finished(queue.current, answered = work.committed)
             } else {
                 outcome
             }
             when (result) {
-                Result.Stop -> return true
-                Result.Interrupted -> {
-                    if (work is Work.Item) queue.current?.let(queue::requeueFront)
+                Result.Stop -> return End.Stopped
+                is Result.Interrupted -> if (work is Work.Item) {
+                    if (interrupted(work, result.cause)) return End.RecognitionFailing
+                } else {
                     pause()
                 }
                 is Result.Finished -> if (work is Work.Item) {
+                    settledInARow = 0
+                    work.item.tag?.let(interruptions::remove)
                     // Answered, or cleared meanwhile (queue.current is the item until the next next()): nothing to talk back to.
-                    last = if (result.answered || queue.current == null) null else result.item
                     lastAt = clock()
+                    last = if (result.answered || queue.current == null) null else result.item
                     // Refreshed in place while it was wrapping up: that is a new question.
                     val current = queue.current
                     if (current != null && current !== result.item) queue.requeueFront(current)
                 }
             }
-            return false
+            return null
         }
     }
 
@@ -280,7 +357,10 @@ class VoiceLoop(
         var asked = false
         var prompt: String? = if (talk) null else SpokenText.announce(item, lock.locked())
         while (true) {
-            if (prompt != null && !speaker.speak(prompt)) return Result.Interrupted
+            if (prompt != null) {
+                if (!speaker.speak(prompt)) return Result.Interrupted("speak returned false")
+                work.announced = true
+            }
             if (!item.canAnswerPermission && !item.canReply) return Result.Finished(item, answered = false)
             val heard = listener.listen()
             // Always decide on the queue's own instance: a same-tag refresh is a different question.
@@ -342,7 +422,15 @@ class VoiceLoop(
     }
 
     private companion object {
+        const val TAG = "VoiceLoop"
+
         /** After a focus loss, the item is tried again this much later (and again, while focus is refused). */
         const val FOCUS_RETRY_MS = 3_000L
+
+        /** Interruptions after an item was read out in full before it is skipped. */
+        const val MAX_INTERRUPTIONS = 2
+
+        /** Items in a row skipped by [MAX_INTERRUPTIONS] before the loop gives up. */
+        const val MAX_SETTLED_IN_A_ROW = 3
     }
 }

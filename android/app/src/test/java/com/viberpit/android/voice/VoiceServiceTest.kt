@@ -331,6 +331,40 @@ class VoiceServiceTest {
         assertTrue(service.mediaSession!!.isActive)
     }
 
+    /** Nothing to talk back to: play/pause goes on to the user's music app instead of being swallowed. */
+    @Test fun aMediaButtonWithNothingToTalkBackToIsLetThrough() {
+        runtime.signIn(origin)
+        val service = start(VoiceMode.Voice)
+        awaitMain { runtime.sessions.size == 1 && service.mediaSession != null }
+        val session = runtime.sessions.single()
+        session.target = false
+
+        fun press(code: Int) = service.headset.onMediaButtonEvent(
+            Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, code)),
+        )
+
+        assertFalse(press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+        assertFalse(press(KeyEvent.KEYCODE_HEADSETHOOK))
+        assertEquals(0, session.pushes)
+
+        session.target = true
+        assertTrue(press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+        assertEquals(1, session.pushes)
+    }
+
+    @Test fun aLoopThatGaveUpOnRecognitionStopsWithANotice() {
+        runtime.signIn(origin)
+        val service = start(VoiceMode.Voice)
+        awaitMain { runtime.sessions.size == 1 }
+        runtime.sessions.single().end.complete(VoiceLoop.End.RecognitionFailing)
+        awaitMain { shadowOf(service).isStoppedBySelf }
+        assertEquals("Voice stopped: speech recognition isn't working on this phone.", text(posted()))
+        assertEquals(VoiceService.notice(VoiceNotice.RecognitionFailing), text(posted()))
+        assertEquals("voice", posted()!!.channelId)
+        assertTrue(posted()!!.contentIntent.isImmutable)
+        assertEquals(VoiceMode.Off, VoiceControl.mode.value)
+    }
+
     @Test fun destroyReleasesTheMediaSessionAndReportsOff() {
         runtime.signIn(origin)
         val service = start(VoiceMode.Voice)

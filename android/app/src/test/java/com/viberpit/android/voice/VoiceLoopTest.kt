@@ -39,6 +39,9 @@ class VoiceLoopTest {
         /** Called with each utterance; true makes it hang until [stop]. */
         var hangOn: (String) -> Boolean = { false }
         var throwOn: (String) -> Boolean = { false }
+
+        /** Called with each utterance; true refuses it (returns false at once, as during a phone call). */
+        var refuseOn: (String) -> Boolean = { false }
         val threads = mutableSetOf<String>()
         private var hanging: CompletableDeferred<Boolean>? = null
 
@@ -46,6 +49,7 @@ class VoiceLoopTest {
             spoken += text
             threads += threadName()
             if (throwOn(text)) throw IllegalStateException("engine died")
+            if (refuseOn(text)) return false
             if (hangOn(text)) {
                 val d = CompletableDeferred<Boolean>()
                 hanging = d
@@ -70,6 +74,9 @@ class VoiceLoopTest {
         val threads = mutableSetOf<String>()
         private var hanging: CompletableDeferred<String?>? = null
 
+        /** A recognizer that never works: every listen with no script left throws. */
+        var broken = false
+
         fun say(vararg heard: String?) = heard.forEach { h ->
             script.addLast {
                 delay(500)
@@ -81,6 +88,10 @@ class VoiceLoopTest {
             listens++
             threads += threadName()
             script.removeFirstOrNull()?.let { return it() }
+            if (broken) {
+                delay(500)
+                throw IllegalStateException("recognizer unavailable")
+            }
             val d = CompletableDeferred<String?>()
             hanging = d
             return d.await()
@@ -119,6 +130,7 @@ class VoiceLoopTest {
         val focusLost = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         var locked = false
         var end: VoiceLoop.End? = null
+        val logged = mutableListOf<String>()
         val loop = VoiceLoop(
             frames = frames.receiveAsFlow(),
             speaker = speaker,
@@ -131,6 +143,7 @@ class VoiceLoopTest {
             origin = ORIGIN,
             clock = { scope.testScheduler.currentTime },
             dispatcher = dispatcher,
+            log = { logged += it },
         )
 
         fun send(vararg f: WatchFrame) = f.forEach { frames.trySend(it) }
@@ -151,8 +164,12 @@ class VoiceLoopTest {
         runCurrent()
     }
 
-    private fun perm(dangerous: Boolean, id: String = "p1") = PushPayload(
-        PushPayload.PERMISSION_NEEDED, "Bash", "Run ls", "/s/s1", "perm:$id", "s1", id, "Bash", dangerous, null, null, false,
+    private fun perm(dangerous: Boolean, id: String = "p1", session: String = "s1") = PushPayload(
+        PushPayload.PERMISSION_NEEDED, "Bash", "Run ls", "/s/$session", "perm:$id", session, id, "Bash", dangerous, null, null, false,
+    )
+
+    private fun snapshot(vararg needsYou: String) = WatchFrame.Snapshot(
+        needsYou.map { SessionPhase(it, "awaiting_input", Phase.NeedsYou) } + SessionPhase("w", "running", Phase.Working),
     )
 
     private fun input(tag: String = "input:s1", body: String = "Which branch?") = PushPayload(
@@ -479,6 +496,143 @@ class VoiceLoopTest {
         settle()
         assertTrue(h.performer.calls.isEmpty())
         assertEquals(SpokenText.skipped, h.speaker.spoken.last())
+    }
+
+    // --- Bounded retries (a recognizer or audio path that never works must not loop forever) ---
+
+    @Test fun aListenerThatAlwaysFailsAnnouncesAnItemTwiceThenSkipsIt() = runTest {
+        val h = start()
+        h.listener.broken = true
+        h.attention(perm(false))
+        settle()
+        settle()
+        val a = SpokenText.announce(perm(false), false)
+        assertEquals(listOf(a, a, SpokenText.skipped), h.speaker.spoken)
+        assertNull(h.end)
+        // Content-free: the cause's class name only.
+        assertEquals(2, h.logged.size)
+        assertTrue(h.logged.all { "IllegalStateException" in it })
+        assertFalse(h.logged.any { "Run ls" in it || "recognizer unavailable" in it })
+    }
+
+    @Test fun repeatedFocusLossAfterTheAnnouncementAlsoSettlesTheItem() = runTest {
+        val h = start()
+        val a = SpokenText.announce(perm(false), false)
+        h.attention(perm(false))
+        repeat(3) {
+            advanceTimeBy(1_500) // announced, now listening (hangs)
+            h.focusLost.tryEmit(Unit)
+            runCurrent()
+            advanceTimeBy(3_000)
+        }
+        settle()
+        assertEquals(listOf(a, a, SpokenText.skipped), h.speaker.spoken)
+        assertTrue(h.logged.all { it.endsWith("focus loss") })
+    }
+
+    @Test fun aRefusedAnnouncementCostsNothing() = runTest {
+        val h = start()
+        val a = SpokenText.announce(perm(false), false)
+        var refusals = 5
+        h.speaker.refuseOn = { it == a && refusals-- > 0 } // a phone call: focus refused
+        h.listener.script.addLast { throw IllegalStateException("one hiccup") }
+        h.listener.say("deny")
+        h.attention(perm(false))
+        settle()
+        assertEquals(listOf(ActionRequest.deny(ORIGIN, "s1", "p1", "perm:p1", "/s/s1")), h.performer.calls)
+        assertFalse(SpokenText.skipped in h.speaker.spoken)
+    }
+
+    @Test fun anItemRequeuedForeverStillExpires() = runTest {
+        val h = start()
+        h.speaker.refuseOn = { true }
+        h.attention(perm(false))
+        advanceTimeBy(11L * 60 * 1000)
+        runCurrent()
+        val tries = h.speaker.spoken.size
+        assertTrue(tries > 10)
+        settle()
+        assertEquals(tries, h.speaker.spoken.size)
+    }
+
+    @Test fun threeItemsInARowSettledByFailuresEndTheRun() = runTest {
+        val h = start()
+        h.listener.broken = true
+        h.attention(perm(false, "p1"))
+        h.attention(perm(false, "p2"))
+        h.attention(perm(false, "p3"))
+        h.attention(perm(false, "p4"))
+        settle()
+        settle()
+        assertEquals(VoiceLoop.End.RecognitionFailing, h.end)
+        assertEquals(2, h.speaker.spoken.count { it == SpokenText.skipped })
+        // p1..p3 twice each; p4 never (every perm item reads the same text, so count them).
+        assertEquals(6, h.speaker.spoken.count { it == SpokenText.announce(perm(false, "p4"), false) })
+    }
+
+    @Test fun anAnsweredItemResetsTheConsecutiveFailureCount() = runTest {
+        val h = start()
+        h.listener.broken = true
+        h.attention(perm(false, "p1"))
+        h.attention(perm(false, "p2"))
+        settle()
+        settle()
+        h.attention(decision) // no listen: finishes normally
+        settle()
+        h.attention(perm(false, "p3"))
+        settle()
+        settle()
+        assertNull(h.end)
+    }
+
+    // --- Reconnects ---
+
+    @Test fun aReconnectWithANewWaitingSessionSaysSoOnce() = runTest {
+        val h = start()
+        h.send(WatchFrame.Connected, snapshot("s1"))
+        settle()
+        h.send(WatchFrame.Reconnecting(1), WatchFrame.Connected, snapshot("s1", "s2"))
+        settle()
+        h.send(WatchFrame.Reconnecting(1), WatchFrame.Connected, snapshot("s1", "s2"))
+        settle()
+        assertEquals(listOf(SpokenText.started(1), SpokenText.moreWaiting(1)), h.speaker.spoken)
+        h.send(WatchFrame.Reconnecting(1), WatchFrame.Connected, snapshot("s1", "s2", "s3", "s4"))
+        settle()
+        assertEquals(SpokenText.moreWaiting(2), h.speaker.spoken.last())
+    }
+
+    @Test fun aReconnectSaysNothingForASessionAlreadyQueued() = runTest {
+        val h = start()
+        h.send(WatchFrame.Connected, snapshot("s1"))
+        settle()
+        h.attention(perm(false, "p2", session = "s2"))
+        advanceTimeBy(2_000) // announced, listening (hangs): the item is current
+        h.send(WatchFrame.Reconnecting(1), WatchFrame.Connected, snapshot("s1", "s2"))
+        settle()
+        assertFalse(h.speaker.spoken.any { it == SpokenText.moreWaiting(1) })
+    }
+
+    // --- The headset button's target ---
+
+    @Test fun hasTargetIsTheItemBeingHandledOrTheLastOneReadOut() = runTest {
+        val h = start()
+        assertFalse(h.loop.hasTarget())
+        h.listener.say(null, null)
+        h.attention(input())
+        advanceTimeBy(1_500)
+        assertTrue(h.loop.hasTarget()) // being handled
+        settle()
+        assertTrue(h.loop.hasTarget()) // skipped: push-to-talk can still reply
+        advanceTimeBy(11L * 60 * 1000)
+        assertFalse(h.loop.hasTarget()) // too old
+    }
+
+    @Test fun hasTargetIsFalseOnceTheLastItemWasAnswered() = runTest {
+        val h = start()
+        h.listener.say("deny")
+        h.attention(perm(false))
+        settle()
+        assertFalse(h.loop.hasTarget())
     }
 
     private companion object {

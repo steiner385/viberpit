@@ -109,4 +109,9 @@ class SpokenTextTest {
         assertEquals("Voice is on. 1 session is waiting for you in the app.", SpokenText.started(1))
         assertEquals("Voice is on. 3 sessions are waiting for you in the app.", SpokenText.started(3))
     }
+
+    @Test fun moreWaiting() {
+        assertEquals("1 more session is waiting for you in the app.", SpokenText.moreWaiting(1))
+        assertEquals("2 more sessions are waiting for you in the app.", SpokenText.moreWaiting(2))
+    }
 }

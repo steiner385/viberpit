@@ -53,4 +53,9 @@ object SpokenText {
         1 -> "Voice is on. 1 session is waiting for you in the app."
         else -> "Voice is on. $needsYou sessions are waiting for you in the app."
     }
+
+    /** After a reconnect: sessions that started waiting while the watch was down (their cards were missed). */
+    fun moreWaiting(count: Int): String =
+        if (count == 1) "1 more session is waiting for you in the app."
+        else "$count more sessions are waiting for you in the app."
 }

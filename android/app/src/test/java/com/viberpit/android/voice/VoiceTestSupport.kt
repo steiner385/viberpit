@@ -81,6 +81,12 @@ internal class FakeSession(private val frames: Flow<WatchFrame>) : VoiceSession 
     /** Complete it to end the loop the way "stop" does ([VoiceLoop.End.Stopped]). */
     val stop = CompletableDeferred<Unit>()
 
+    /** Complete it to end the loop with any other [VoiceLoop.End]. */
+    val end = CompletableDeferred<VoiceLoop.End>()
+
+    /** What [hasTarget] answers: whether the headset button has something to talk back to. */
+    @Volatile var target = true
+
     override suspend fun run(): VoiceLoop.End = coroutineScope {
         val watching = async {
             var signedOut = false
@@ -93,12 +99,18 @@ internal class FakeSession(private val frames: Flow<WatchFrame>) : VoiceSession 
                 watching.cancel()
                 VoiceLoop.End.Stopped
             }
+            end.onAwait {
+                watching.cancel()
+                it
+            }
         }
     }
 
     override fun pushToTalk() {
         pushes++
     }
+
+    override fun hasTarget(): Boolean = target
 
     override fun close() {
         closed = true

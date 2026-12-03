@@ -11,7 +11,8 @@ class AttentionQueue(private val clock: () -> Long = System::currentTimeMillis) 
     private class Entry(val item: PushPayload, val at: Long)
 
     private val waiting = ArrayDeque<Entry>()
-    private var currentItem: PushPayload? = null
+    private var currentEntry: Entry? = null
+    private val currentItem: PushPayload? get() = currentEntry?.item
 
     /** The item last returned by [next] and not yet cleared or requeued; kept fresh on a same-tag offer. */
     val current: PushPayload? @Synchronized get() = currentItem
@@ -21,11 +22,11 @@ class AttentionQueue(private val clock: () -> Long = System::currentTimeMillis) 
     @Synchronized
     fun offer(item: PushPayload) {
         val tag = accepted(item) ?: return
+        val entry = Entry(item, clock())
         if (currentItem?.tag == tag) {
-            currentItem = item
+            currentEntry = entry
             return
         }
-        val entry = Entry(item, clock())
         val i = waiting.indexOfFirst { it.item.tag == tag }
         if (i >= 0) {
             waiting[i] = entry
@@ -39,7 +40,7 @@ class AttentionQueue(private val clock: () -> Long = System::currentTimeMillis) 
     @Synchronized
     fun clear(tag: String): Boolean {
         if (currentItem?.tag == tag) {
-            currentItem = null
+            currentEntry = null
             return true
         }
         val i = waiting.indexOfFirst { it.item.tag == tag }
@@ -50,19 +51,33 @@ class AttentionQueue(private val clock: () -> Long = System::currentTimeMillis) 
 
     @Synchronized
     fun next(): PushPayload? {
-        currentItem = waiting.removeFirstOrNull()?.item
+        currentEntry = waiting.removeFirstOrNull()
         return currentItem
     }
 
-    /** Puts [item] (typically [current], skipped for now) back at the front. */
+    /**
+     * Puts [item] (typically [current], skipped for now) back at the front. It keeps the arrival
+     * time of the entry it replaces, so [expire] still bounds an item that keeps being retried.
+     */
     @Synchronized
     fun requeueFront(item: PushPayload) {
         val tag = accepted(item) ?: return
-        if (currentItem?.tag == tag) currentItem = null
+        var at: Long? = null
+        if (currentItem?.tag == tag) {
+            at = currentEntry?.at
+            currentEntry = null
+        }
+        val i = waiting.indexOfFirst { it.item.tag == tag }
+        if (i >= 0) at = at ?: waiting[i].at
         waiting.removeAll { it.item.tag == tag }
-        waiting.addFirst(Entry(item, clock()))
+        waiting.addFirst(Entry(item, at ?: clock()))
         if (waiting.size > MAX_ITEMS) waiting.removeLast()
     }
+
+    /** Whether an item for [sessionId] is waiting or being handled. */
+    @Synchronized
+    fun hasSession(sessionId: String): Boolean =
+        currentItem?.sessionId == sessionId || waiting.any { it.item.sessionId == sessionId }
 
     /** Drops waiting items older than 10 minutes: a stale card is not worth interrupting for. */
     @Synchronized

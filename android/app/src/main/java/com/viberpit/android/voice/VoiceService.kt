@@ -86,8 +86,11 @@ class VoiceService : Service() {
     internal var mediaSession: MediaSession? = null
         private set
 
-    /** HEADSETHOOK / MEDIA_PLAY_PAUSE → the running loop's push-to-talk. */
-    internal val headset = HeadsetCallback { session?.pushToTalk() }
+    /** HEADSETHOOK / MEDIA_PLAY_PAUSE → the running loop's push-to-talk, when it has something to talk back to. */
+    internal val headset = HeadsetCallback(
+        hasTarget = { session?.hasTarget() == true },
+        pushToTalk = { session?.pushToTalk() },
+    )
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -219,6 +222,7 @@ class VoiceService : Service() {
                 VoiceLoop.End.Stopped -> VoiceControl.followed.value?.let { followOnly(it.title) } ?: stopQuietly()
                 VoiceLoop.End.SignedOut -> end(VoiceNotice.SignIn)
                 VoiceLoop.End.FramesEnded -> end(VoiceNotice.Disconnected)
+                VoiceLoop.End.RecognitionFailing -> end(VoiceNotice.RecognitionFailing)
             }
         } finally {
             if (session === loop) session = null
@@ -368,6 +372,7 @@ class VoiceService : Service() {
             VoiceNotice.ServerTooOld -> "Server update needed for voice"
             VoiceNotice.Disconnected -> "Voice stopped: couldn't connect to the server"
             VoiceNotice.MicrophoneRefused -> "Voice couldn't use the microphone. Start it from the tile or the app."
+            VoiceNotice.RecognitionFailing -> "Voice stopped: speech recognition isn't working on this phone."
         }
 
         fun startIntent(context: Context, mode: VoiceMode, title: String? = null): Intent =
@@ -389,11 +394,19 @@ class VoiceStopReceiver : BroadcastReceiver() {
     }
 }
 
-/** The headset button: one press (key down, not its repeats) is one push-to-talk. Other keys are not ours. */
-internal class HeadsetCallback(private val pushToTalk: () -> Unit) : MediaSession.Callback() {
+/**
+ * The headset button: one press (key down, not its repeats) is one push-to-talk. Other keys are
+ * not ours, and neither is play/pause while the loop has nothing to talk back to: returning false
+ * lets it through to the user's music app.
+ */
+internal class HeadsetCallback(
+    private val hasTarget: () -> Boolean,
+    private val pushToTalk: () -> Unit,
+) : MediaSession.Callback() {
     override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
         val key = IntentCompat.getParcelableExtra(mediaButtonIntent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) ?: return false
         if (key.keyCode != KeyEvent.KEYCODE_HEADSETHOOK && key.keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) return false
+        if (!hasTarget()) return false
         if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) pushToTalk()
         return true
     }

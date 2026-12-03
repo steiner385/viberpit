@@ -104,6 +104,26 @@ class AttentionQueueTest {
         assertEquals(1, queue.size)
     }
 
+    /** A requeued item keeps its arrival time: requeueing over and over never makes it immortal. */
+    @Test fun requeueFrontKeepsTheOriginalArrivalTime() {
+        queue.offer(item("a"))
+        repeat(4) {
+            now += 3 * 60_000L
+            queue.requeueFront(queue.next()!!)
+        }
+        queue.expire(now)
+        assertEquals(0, queue.size)
+    }
+
+    @Test fun hasSessionSeesWaitingAndCurrentItems() {
+        queue.offer(PushPayload(PushPayload.PERMISSION_NEEDED, "T", "b", null, "a", "s1", "p", null, false, null, null, false))
+        queue.offer(PushPayload(PushPayload.PERMISSION_NEEDED, "T", "b", null, "b", "s2", "p", null, false, null, null, false))
+        queue.next()
+        assertTrue(queue.hasSession("s1"))
+        assertTrue(queue.hasSession("s2"))
+        assertFalse(queue.hasSession("s3"))
+    }
+
     @Test fun sizeCountsWaitingItemsOnly() {
         queue.offer(item("a")); queue.offer(item("b"))
         assertEquals(2, queue.size)
