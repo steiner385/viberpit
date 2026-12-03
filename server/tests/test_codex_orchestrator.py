@@ -12,6 +12,8 @@ failure before this slice:
 """
 from __future__ import annotations
 
+import logging
+
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -685,22 +687,50 @@ async def test_engine_replay_window_hands_the_live_turn_to_the_stream(
 
 
 @pytest.mark.asyncio
-async def test_engine_replay_window_falls_back_to_the_claude_reader(
+async def test_engine_replay_window_answers_none_for_a_known_claude_session(
         tmp_path: Path) -> None:
-    """The method is engine-neutral: a Claude session with no transcript yet still
-    answers None, and one with a transcript replays off disk."""
+    """The attach only falls back here after ``transcript_source`` found no file, so
+    for a session this process knows is Claude the answer is already "no history".
+    Re-resolving repeated that miss as three sshfs globs that outran the edge's 30s
+    RPC read (#3648) — the projects tree must not be touched at all."""
     orch = _orch(tmp_path)
     orch._records["s1"] = _record("s1", tmp_path, engine=AgentEngine.CLAUDE_CODE)
-    assert await orch.engine_replay_window("s1") is None
+    with patch.object(orch, "_find_transcript") as find, \
+            patch.object(orch, "transcript_source") as source:
+        assert await orch.engine_replay_window("s1") is None
+    find.assert_not_called()
+    source.assert_not_called()
 
-    jsonl = tmp_path / "t.jsonl"
-    jsonl.write_text(
-        '{"type":"user","uuid":"u1","message":{"content":"hi"}}\n'
-        '{"type":"assistant","uuid":"a1","message":{"model":"opus",'
-        '"content":[{"type":"text","text":"yo"}]}}\n')
-    with patch.object(orch, "_find_transcript", return_value=str(jsonl)):
-        window = await orch.engine_replay_window("s1")
-    assert window is not None and window.total_turns == 1
+
+@pytest.mark.asyncio
+async def test_transcript_window_bounds_a_slow_transcript_resolution(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    """The ceiling covers the file RESOLUTION, not just the window read after it: a
+    glob wedged on the sshfs mount answers None within the ceiling (#3648)."""
+    import threading
+    import time
+
+    import server.sessions.orchestrator as orch_mod
+    monkeypatch.setattr(orch_mod, "_TRANSCRIPT_WINDOW_CEILING_S", 0.2)
+    orch = _orch(tmp_path)
+    orch._records["s1"] = _record("s1", tmp_path, engine=AgentEngine.CLAUDE_CODE)
+    release = threading.Event()
+
+    def wedged_glob(*_a, **_k):
+        release.wait(10)
+        return None
+
+    try:
+        with patch.object(orch, "_find_transcript", side_effect=wedged_glob), \
+                caplog.at_level(logging.INFO, logger=orch_mod.log.name):
+            t0 = time.monotonic()
+            assert await orch.transcript_window("s1", background=True) is None
+            assert time.monotonic() - t0 < 5
+    finally:
+        release.set()
+    timeouts = [r for r in caplog.records if "transcript_resolve" in r.getMessage()]
+    assert [r.levelno for r in timeouts] == [logging.INFO]
+    assert timeouts[0].exc_info is None
 
 
 @pytest.mark.asyncio

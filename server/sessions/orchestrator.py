@@ -33601,7 +33601,9 @@ class SessionOrchestrator:
                 )
         return path
 
-    async def _engine_replay(self, session_id: str) -> "EngineReplay | None":
+    async def _engine_replay(self, session_id: str, *,
+                             resolve_timeout_s: float | None = None,
+                             background: bool = False) -> "EngineReplay | None":
         """The read-back adapter for *session_id*'s own engine, or None.
 
         The one place replay dispatches on engine. Everything above it —
@@ -33621,6 +33623,15 @@ class SessionOrchestrator:
         glob it would otherwise fall through to can only ever answer None for a thread
         id). Costs one primary-key read on a review/export path, never on attach —
         attach goes through ``transcript_path``, which is in-memory.
+
+        ``resolve_timeout_s`` bounds the Claude file RESOLUTION, which is up to three
+        globs of the projects tree (``transcript_source``, ``transcript_path``,
+        ``_find_transcript``) when the file is missing — 9–15s each on the sshfs mount.
+        Unbounded, a missing transcript outran the edge's 30s RPC read even though the
+        callers' ceiling bounded the window read after it (#3648). A timeout answers
+        None ("no readable history"), logged on one line: it is an answer, not a fault.
+        The Codex arm is deliberately left unbounded — cancelling ``ensure`` mid-spawn
+        would leave a half-started app-server, and it is not a glob.
         """
         from server.sessions.replay import ClaudeTranscriptReplay
 
@@ -33634,9 +33645,22 @@ class SessionOrchestrator:
             return await self._codex_replay(session_id, ref=ref)
         # A live fork child before its first turn replays its source to the fork point;
         # anything else (an archived row included) resolves its own file as before.
-        path, until_uuid = await asyncio.to_thread(self.transcript_source, session_id)
-        if path is None:
-            path = await self.resolve_transcript_path(session_id)
+        async def _resolve() -> tuple[str | None, str | None]:
+            path, until_uuid = await asyncio.to_thread(self.transcript_source, session_id)
+            if path is None:
+                path = await self.resolve_transcript_path(session_id)
+            return path, until_uuid
+
+        try:
+            # wait_for cannot stop a to_thread glob already running; it bounds the
+            # caller, and the thread finishes (or wedges) on its own — the same
+            # limitation transcript_window documents for the window read.
+            path, until_uuid = await asyncio.wait_for(_resolve(), timeout=resolve_timeout_s)
+        except asyncio.TimeoutError:
+            log.log(logging.INFO if background else logging.WARNING,
+                    "session.transcript_resolve id=%s exceeded %.0fs — no history",
+                    session_id, resolve_timeout_s)
+            return None
         return ClaudeTranscriptReplay(path, until_uuid=until_uuid) if path else None
 
     async def _row_engine_ref(self, session_id: str) -> "_RowEngineRef | None":
@@ -33821,7 +33845,8 @@ class SessionOrchestrator:
         blank, so it logs at INFO instead of the WARNING the error sink files (#1712).
         """
         ceiling = _TRANSCRIPT_WINDOW_CEILING_S if timeout_s is None else timeout_s
-        replay = await self._engine_replay(session_id)
+        replay = await self._engine_replay(session_id, resolve_timeout_s=ceiling,
+                                           background=background)
         if replay is None:
             return None
         try:
@@ -33862,8 +33887,19 @@ class SessionOrchestrator:
         there is no file — which is exactly the Codex case.
 
         Same ceiling and the same None-means-error contract as ``transcript_window``.
+
+        A session this process KNOWS is Claude answers None at once: the caller only
+        gets here after ``transcript_source`` found no file, and the Claude arm of
+        ``_engine_replay`` would just repeat that miss — three sshfs globs that outran
+        the edge's 30s RPC read and logged a traceback per attach (#3648). An id with
+        no record or driver still resolves through the row, which is the only thing
+        that can say whether it is an archived Codex thread.
         """
-        replay = await self._engine_replay(session_id)
+        if ((session_id in self._drivers or session_id in self._records)
+                and self._engine_of(session_id) is AgentEngine.CLAUDE_CODE):
+            return None
+        replay = await self._engine_replay(session_id,
+                                           resolve_timeout_s=_TRANSCRIPT_WINDOW_CEILING_S)
         if replay is None:
             return None
         try:
