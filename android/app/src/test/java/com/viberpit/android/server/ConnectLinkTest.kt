@@ -45,6 +45,17 @@ class ConnectLinkTest {
     @Test fun twoServerParametersAreRefused() {
         refused("viberpit://connect?server=${Uri.encode("https://a.example")}&server=${Uri.encode("https://b.example")}")
         refused("viberpit://connect?server=${Uri.encode("https://a.example")}&server=${Uri.encode("https://a.example")}")
+        // An encoded name is still the same parameter: Uri decodes names but matches values raw.
+        refused("viberpit://connect?server=${Uri.encode("https://a.example")}&serv%65r=${Uri.encode("https://b.example")}")
+        refused("viberpit://connect?serv%65r=${Uri.encode("https://b.example")}&server=${Uri.encode("https://a.example")}")
+        refused("viberpit://connect?server=${Uri.encode("https://a.example")}&")
+    }
+
+    @Test fun anEncodedNameAloneIsStillTheOneServerParameter() =
+        assertEquals("https://b.example", ok("viberpit://connect?serv%65r=${Uri.encode("https://b.example")}"))
+
+    @Test fun aValueWithoutAnEqualsSignIsRefused() {
+        refused("viberpit://connect?server")
     }
 
     @Test fun anExtraParameterIsRefused() {
@@ -59,7 +70,8 @@ class ConnectLinkTest {
     }
 
     @Test fun anOverLongValueIsRefused() {
-        val atLimit = "https://" + "a".repeat(2048 - "https://".length - ".ts.net".length) + ".ts.net"
+        val prefix = "https://x.ts.net/"
+        val atLimit = prefix + "a".repeat(2048 - prefix.length)
         assertEquals(2048, atLimit.length)
         // At the limit it reaches the normalizer; one over never does.
         assertTrue(ConnectLink.parse(Uri.parse(link(atLimit)), false).isSuccess)
@@ -76,6 +88,13 @@ class ConnectLinkTest {
         refused("viberpit://connect?server=${Uri.encode("https://x.ts.net")}#frag")
         refused("viberpit:connect")
         refused(null)
+    }
+
+    @Test fun aHostLongerThanDnsAllowsIsRefused() {
+        val host253 = List(3) { "a".repeat(63) }.joinToString(".") + "." + "a".repeat(58) + ".ts"
+        assertEquals(253, host253.length)
+        assertEquals("https://$host253", ok(link("https://$host253")))
+        assertEquals("That server address is too long.", refused(link("https://a$host253")))
     }
 
     @Test fun theEmulatorHostIsDebugOnly() {

@@ -20,12 +20,13 @@ class ViberPitWidgetReceiver : GlanceAppWidgetReceiver() {
         super.onEnabled(context)
         WidgetWork.schedule(context)
         // refreshSoon never throws and waits only for WorkManager's enqueue.
-        val pending = goAsync()
+        // Null when called outside a delivered broadcast (as ActionReceiver allows): never NPE on a worker thread.
+        val pending: PendingResult? = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             try {
                 WidgetWork.refreshSoon(context.applicationContext)
             } finally {
-                pending.finish()
+                pending?.finish()
             }
         }
     }

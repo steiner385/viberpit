@@ -18,7 +18,7 @@ import { useMemo, useState } from 'react'
 import { encode } from 'uqr'
 import { inNativeApp } from '@/native/present'
 import { Button } from '@/ui/Button'
-import { connectLink, isLoopbackHost } from './connectLink'
+import { appAccepts, connectLink, isLoopbackHost } from './connectLink'
 
 /** One `M x y h1v1h-1z` square per dark module, on a white quiet zone. */
 function QrCode({ text, label }: { text: string; label: string }) {
@@ -49,6 +49,11 @@ export function AndroidAppCard({ origin = window.location.origin }: { origin?: s
       {isLoopbackHost(hostname) ? (
         <p className="text-sm text-ink-muted">
           Open Settings from the address your phone uses (your tailnet or public URL) to get a code.
+        </p>
+      ) : !appAccepts(origin) ? (
+        <p className="text-sm text-ink-muted">
+          The ViberPit app can&apos;t use this address: it needs https://, or http:// to a Tailscale IP
+          (100.64.0.0/10). Open Settings from such an address to get a code.
         </p>
       ) : (
         <div className="flex flex-wrap items-center gap-4">

@@ -1,8 +1,10 @@
 package com.viberpit.android.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.os.Looper
 import android.util.Log
 import androidx.test.core.app.ApplicationProvider
@@ -18,6 +20,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowBroadcastPendingResult
 
 /** The provider is exported (APPWIDGET_UPDATE), so any app can send it an explicit broadcast. */
 @RunWith(RobolectricTestRunner::class)
@@ -40,21 +44,50 @@ class ViberPitWidgetReceiverTest {
 
     private fun periodic() = wm.getWorkInfosForUniqueWork(WidgetWork.PERIODIC).get().filter { !it.state.isFinished }
 
-    /** APPWIDGET_DISABLED, as any app can send it to the exported receiver. Delivered directly: Robolectric routes no broadcast to it. */
-    private fun disable() {
-        ViberPitWidgetReceiver().onReceive(context, Intent(AppWidgetManager.ACTION_APPWIDGET_DISABLED))
+    /**
+     * Delivers [intent] the way the system would: Robolectric routes no broadcast to this receiver,
+     * so it is called directly, but with a real PendingResult attached and awaited.
+     *
+     * Without one, `goAsync()` returns null and Glance's own `goAsync` coroutine (its onUpdate
+     * runs the update on Dispatchers.Default) NPEs on `pendingResult.finish()` after the test has
+     * returned. kotlinx-coroutines-test collects that stray exception and fails whichever `runTest`
+     * starts next — ViberPitWidgetTest, about two runs in three.
+     */
+    private fun deliver(intent: Intent) {
+        val pending = pendingResult()
+        val receiver = ViberPitWidgetReceiver()
+        // Both are @hide; the system calls them around onReceive.
+        BroadcastReceiver::class.java.getMethod("setPendingResult", BroadcastReceiver.PendingResult::class.java)
+            .invoke(receiver, pending)
+        receiver.onReceive(context, intent)
+        // The system finishes the result when onReceive returns, unless the receiver took it (goAsync).
+        val kept = BroadcastReceiver::class.java.getMethod("getPendingResult").invoke(receiver) as BroadcastReceiver.PendingResult?
+        kept?.finish()
+        val done = Shadow.extract<ShadowBroadcastPendingResult>(pending).future
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!done.isDone) {
+            check(System.currentTimeMillis() < deadline) { "the broadcast never finished" }
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
         shadowOf(Looper.getMainLooper()).idle()
     }
 
+    /** `ShadowBroadcastPendingResult.create` is package-private; it is the only way to build a PendingResult here. */
+    private fun pendingResult(): BroadcastReceiver.PendingResult =
+        ShadowBroadcastPendingResult::class.java
+            .getDeclaredMethod("create", Int::class.java, String::class.java, Bundle::class.java, Boolean::class.java)
+            .apply { isAccessible = true }
+            .invoke(null, 0, null, null, false) as BroadcastReceiver.PendingResult
+
+    /** APPWIDGET_DISABLED, as any app can send it to the exported receiver. */
+    private fun disable() = deliver(Intent(AppWidgetManager.ACTION_APPWIDGET_DISABLED))
+
     /** APPWIDGET_UPDATE for one widget, as the platform (or any app) would send it. */
-    private fun update() {
-        ViberPitWidgetReceiver().onReceive(
-            context,
-            // AppWidgetProvider calls onUpdate only with at least one id.
-            Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE).putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, intArrayOf(1)),
-        )
-        shadowOf(Looper.getMainLooper()).idle()
-    }
+    private fun update() = deliver(
+        // AppWidgetProvider calls onUpdate only with at least one id.
+        Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE).putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, intArrayOf(1)),
+    )
 
     @Test fun aForgedDisableWhileAWidgetIsPlacedKeepsTheSchedule() {
         WidgetWork.schedule(context)

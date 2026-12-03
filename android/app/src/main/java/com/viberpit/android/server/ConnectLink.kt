@@ -25,8 +25,12 @@ object ConnectLink {
         if (uri.scheme != SCHEME || uri.host != HOST) return fail(NOT_A_LINK)
         if (uri.encodedUserInfo != null || uri.port != -1 || uri.fragment != null) return fail(NOT_A_LINK)
         if (!uri.encodedPath.isNullOrEmpty()) return fail(NOT_A_LINK)
-        if (uri.queryParameterNames != setOf(PARAM)) return fail(NOT_A_LINK)
-        val server = uri.getQueryParameters(PARAM).singleOrNull() ?: return fail(NOT_A_LINK)
+        // Parsed by hand: Uri decodes parameter names but matches values on the raw name, so
+        // `server=a&serv%65r=b` would read as one `server`. Exactly one pair, whose decoded name is `server`.
+        val pair = uri.encodedQuery?.split('&')?.singleOrNull() ?: return fail(NOT_A_LINK)
+        val eq = pair.indexOf('=')
+        if (eq < 0 || Uri.decode(pair.substring(0, eq)) != PARAM) return fail(NOT_A_LINK)
+        val server = Uri.decode(pair.substring(eq + 1))
         if (server.length > MAX_SERVER_LENGTH) return fail("That server address is too long.")
         return ServerUrl.normalize(server, debug)
     }

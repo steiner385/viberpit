@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { AndroidAppCard } from './AndroidAppCard'
-import { connectLink, isLoopbackHost } from './connectLink'
+import { appAccepts, connectLink, isLoopbackHost } from './connectLink'
 
 const SCAN = "Scan with your phone's camera to add this server in the ViberPit Android app."
 const LOOPBACK = 'Open Settings from the address your phone uses (your tailnet or public URL) to get a code.'
+const REFUSED = "The ViberPit app can't use this address: it needs https://, or http:// to a Tailscale IP (100.64.0.0/10). Open Settings from such an address to get a code."
 
 afterEach(() => {
   delete (window as { ViberPitAndroid?: unknown }).ViberPitAndroid
@@ -30,6 +31,13 @@ describe('isLoopbackHost', () => {
   })
 })
 
+describe('appAccepts (mirrors ServerUrl.normalize in the app)', () => {
+  it.each(['https://x.ts.net', 'https://example.com:8443', 'http://100.64.0.0', 'http://100.127.255.255:8787', 'http://100.101.102.103'])(
+    '%s is accepted', (o) => { expect(appAccepts(o)).toBe(true) })
+  it.each(['http://x.ts.net', 'http://192.168.1.5:8787', 'http://100.63.255.255', 'http://100.128.0.0', 'http://100.064.0.1',
+    'http://10.0.2.2:8787', 'ftp://x.ts.net'])('%s is refused', (o) => { expect(appAccepts(o)).toBe(false) })
+})
+
 describe('AndroidAppCard', () => {
   it('renders the QR of the connect link with the plain origin and a Copy button', async () => {
     const write = vi.fn(async () => {})
@@ -51,6 +59,13 @@ describe('AndroidAppCard', () => {
     expect(screen.getByRole('img', { name: 'QR code for http://100.64.0.1:8787' })).toBeInTheDocument()
     expect(screen.getByText('http://100.64.0.1:8787')).toHaveClass('select-all')
     expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull()
+  })
+
+  it('shows no code for a cleartext address the app would refuse', () => {
+    render(<AndroidAppCard origin="http://192.168.1.5:8787" />)
+    expect(screen.getByText(REFUSED)).toBeInTheDocument()
+    expect(screen.queryByRole('img')).toBeNull()
+    expect(screen.queryByText(SCAN)).toBeNull()
   })
 
   it('shows no code on a loopback address', () => {
