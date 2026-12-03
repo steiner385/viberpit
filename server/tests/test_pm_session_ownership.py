@@ -6,9 +6,9 @@ import pytest
 
 from server.db.models import Session as DbSession
 from server.pm.queue import skip_reason
-from server.pm.queue_store import load_queue_rows
-from server.pm.session_ownership import (MAX_ANCESTOR_DEPTH, marker_owners, owned_by_live_session,
-                                         owner_marker)
+from server.pm.queue_store import load_queue_rows, marker_holders
+from server.pm.session_ownership import (MARKER_RELEASED_STATUSES, MAX_ANCESTOR_DEPTH,
+                                         marker_owners, owned_by_live_session, owner_marker)
 from server.sessions.tools.context import SessionToolContext
 from server.sessions.tools.tools import build_session_tools
 from server.tests.test_pm_queue_store import NOW, _db, _item, _seed_product
@@ -27,19 +27,19 @@ def test_marker_round_trips_and_ignores_other_comments():
 def test_ownership_walk_inherits_from_ancestors_and_stops_on_a_cycle():
     nodes = {"leaf": ("r#3", "", "epic"), "epic": ("r#2", owner_marker(SID), "init"),
              "init": ("r#1", "", None)}
-    assert owned_by_live_session("leaf", nodes=nodes, live_refs=set(), live_ids={SID})
-    assert not owned_by_live_session("leaf", nodes=nodes, live_refs=set(), live_ids={"other"})
-    assert owned_by_live_session("leaf", nodes=nodes, live_refs={"r#1"}, live_ids=set())
+    assert owned_by_live_session("leaf", nodes=nodes, live_refs=set(), owner_ids={SID})
+    assert not owned_by_live_session("leaf", nodes=nodes, live_refs=set(), owner_ids={"other"})
+    assert owned_by_live_session("leaf", nodes=nodes, live_refs={"r#1"}, owner_ids=set())
     cyclic = {"a": ("r#1", "", "b"), "b": ("r#2", "", "a")}
-    assert not owned_by_live_session("a", nodes=cyclic, live_refs=set(), live_ids=set())
+    assert not owned_by_live_session("a", nodes=cyclic, live_refs=set(), owner_ids=set())
 
 
 def test_ownership_walk_is_depth_capped():
     depth = MAX_ANCESTOR_DEPTH + 1
     nodes = {f"n{i}": (f"r#{i}", "", f"n{i + 1}") for i in range(depth)}
     nodes[f"n{depth}"] = (f"r#{depth}", owner_marker(SID), None)
-    assert not owned_by_live_session("n0", nodes=nodes, live_refs=set(), live_ids={SID})
-    assert owned_by_live_session("n1", nodes=nodes, live_refs=set(), live_ids={SID})
+    assert not owned_by_live_session("n0", nodes=nodes, live_refs=set(), owner_ids={SID})
+    assert owned_by_live_session("n1", nodes=nodes, live_refs=set(), owner_ids={SID})
 
 
 def _plan(db, *, epic_body="", leaf_body="body"):
@@ -84,6 +84,44 @@ def test_claim_lapses_when_the_owning_session_is_no_longer_live():
     _plan(db, epic_body=owner_marker(SID))
     _session(db, SID, status="archived")
     assert _leaf_row(db).live_session is False
+
+
+@pytest.mark.parametrize("status", ["done", "waiting_external", "idle", "limited", "queued"])
+def test_marker_holds_while_its_owner_is_between_turns(status):
+    """#3625/#3628: a human-driven owner spends most of its life between turns or
+    parked on its own background subagents — not "live", still the plan's owner.
+    Liveness released the claim exactly while the owner was building."""
+    db = _db()
+    _plan(db, epic_body=f"Plan\n{owner_marker(SID)}", leaf_body=f"T4.2\n{owner_marker(SID)}")
+    _session(db, SID, status=status)
+    assert _leaf_row(db).live_session is True
+
+
+@pytest.mark.parametrize("status", sorted(MARKER_RELEASED_STATUSES))
+def test_marker_releases_once_its_owner_is_over(status):
+    db = _db()
+    _plan(db, epic_body=owner_marker(SID))
+    _session(db, SID, status=status)
+    assert _leaf_row(db).live_session is False
+
+
+def test_a_dispatched_session_between_turns_does_not_own_its_ref():
+    """The marker rule widened, the origin-ref rule did not: a runner session that
+    is ``done`` hands its ref back to the runner's own sweep, as before."""
+    db = _db()
+    _plan(db)
+    _session(db, SID, status="done", origin_ref=f"{REPO}#19162")
+    assert _leaf_row(db).live_session is False
+
+
+def test_marker_holders_reads_only_the_named_sessions():
+    db = _db()
+    _session(db, SID, status="done")
+    _session(db, "ended-1", status="ended")
+    _session(db, "busy-1", status="in_progress")
+    db.commit()
+    assert marker_holders(db, {SID, "ended-1", "missing"}) == {SID}
+    assert marker_holders(db, ()) == frozenset()
 
 
 def test_a_marker_naming_an_unknown_session_claims_nothing():

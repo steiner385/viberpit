@@ -12377,10 +12377,26 @@ class SessionOrchestrator:
         can lag GitHub by a sync interval, so the selected batch is re-verified
         live (open, unassigned, unblocked) immediately before the claim. Fails
         closed (§10): ``None`` from a transport/parse failure is a skip, never a
-        go. Off the event loop like every other gh call."""
+        go. Off the event loop like every other gh call.
+
+        The live bodies are re-read for ownership markers too (#3628): an issue, or
+        its parent, naming a session that still holds its claim is not ready — the
+        last word before the claim comment, whatever the mirror said."""
         from server.automations import backlog_github
-        return await asyncio.to_thread(
-            backlog_github.verify_ready_live, list(batch.issues), gh_run=self._gh_run)
+        from server.pm.queue_store import marker_holders
+        owners: set[str] = set()
+        ok = await asyncio.to_thread(
+            backlog_github.verify_ready_live, list(batch.issues), gh_run=self._gh_run,
+            owners_out=owners)
+        if ok is not True or not owners:
+            return ok
+        async with db_session() as db:
+            held = await db.run_sync(lambda s: marker_holders(s, owners))
+        if held:
+            log.info("backlog.verify_ready_owner_marker target=%s owners=%s",
+                     batch.primary, ",".join(sorted(held)))
+            return False
+        return True
 
     async def _backlog_batch_for(self, target: str):
         """Reconstruct the claimed Batch for *target* from its durable state

@@ -5,16 +5,18 @@ A session that the runner dispatched owns its ``origin_ref``. A human-created se
 — the usual home of a subagent-driven plan that files its own epic and leaves — has no
 ``origin_ref``, so it claims issues with ``OWNER_MARKER`` in the issue body instead. A
 claim on an epic covers every descendant, and lapses on its own once the session
-stops being live: the runner may then pick up whatever the plan left unfinished.
+is over (``MARKER_RELEASED_STATUSES``): the runner may then pick up whatever the
+plan left unfinished.
 
 The marker is read from untrusted issue bodies, but it can only ever SUPPRESS a
-dispatch, and only while the named session is live — never cause one."""
+dispatch, and only while the named session holds it — never cause one."""
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 
+from server.db.models import INACTIVE_SESSION_STATUSES
 from viberpit import brand
 
 OWNER_MARKER_RE = re.compile(
@@ -23,6 +25,15 @@ OWNER_MARKER_RE = re.compile(
 #: How far up the parent chain ownership is inherited (leaf → epic → initiative …).
 #: A cap rather than an unbounded walk: a mirrored parent cycle must not hang a tick.
 MAX_ANCESTOR_DEPTH = 5
+
+#: The session statuses that end a marker claim (#3625, #3628). A marker names a
+#: human-driven session, which spends most of its life between turns (``done``) or
+#: parked on its own background subagents (``waiting_external``) — outside
+#: ``LIVE_SESSION_STATUSES``, yet still the plan's owner, so liveness released the
+#: claim exactly while the owner was building. Only a session that is over releases
+#: it: ended, archived, or ``complete`` (it declared its objective met, so whatever
+#: is left is the runner's).
+MARKER_RELEASED_STATUSES: frozenset[str] = INACTIVE_SESSION_STATUSES | {"complete"}
 
 
 def owner_marker(session_id: str) -> str:
@@ -40,13 +51,14 @@ def owned_by_live_session(
     *,
     nodes: Mapping[str, tuple[str, str | None, str | None]],
     live_refs: AbstractSet[str],
-    live_ids: AbstractSet[str],
+    owner_ids: AbstractSet[str],
 ) -> bool:
-    """Whether a live session owns the item or any ancestor of it.
+    """Whether a session owns the item or any ancestor of it.
 
     ``nodes`` maps a work-item id to ``(ref, body, parent_id)``; an id absent from it
     ends the walk. A node is owned when a live session was dispatched on its ref
-    (``live_refs``) or its body carries a marker naming a live session (``live_ids``).
+    (``live_refs``) or its body carries a marker naming a session that still holds
+    its claim (``owner_ids``, see ``MARKER_RELEASED_STATUSES``).
     """
     seen: set[str] = set()
     current: str | None = item_id
@@ -55,7 +67,7 @@ def owned_by_live_session(
             return False
         seen.add(current)
         ref, body, parent = nodes[current]
-        if ref in live_refs or marker_owners(body) & live_ids:
+        if ref in live_refs or marker_owners(body) & owner_ids:
             return True
         current = parent
     return False

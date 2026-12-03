@@ -1710,7 +1710,7 @@ async def test_backlog_verify_ready_seam_threads_batch_issues_and_gh_run():
     orch._gh_run = sentinel_gh
     seen: list = []
 
-    def fake_verify(refs, *, gh_run):
+    def fake_verify(refs, *, gh_run, owners_out):
         seen.append((list(refs), gh_run))
         return None
 
@@ -1718,6 +1718,34 @@ async def test_backlog_verify_ready_seam_threads_batch_issues_and_gh_run():
     with patch("server.automations.backlog_github.verify_ready_live", fake_verify):
         assert await orch._backlog_verify_ready(batch) is None
     assert seen == [(["o/r#1", "o/r#2"], sentinel_gh)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,expected", [
+    ("done", False), ("waiting_external", False), ("in_progress", False),
+    ("complete", True), ("archived", True), (None, True)])
+async def test_backlog_verify_ready_refuses_an_issue_its_marker_owner_holds(
+        db_env, status, expected):
+    """#3628: right before the claim, a live-body marker naming a session that still
+    holds its claim — idle between turns included — makes the batch not ready. A
+    marker naming a session that is over (or unknown) does not."""
+    from server.automations.backlog_selection import Batch
+    from server.db.models import Session as DbSession
+    await init_db(db_env)
+    if status is not None:
+        async with db_session() as db:
+            db.add(DbSession(id="owner-1", name="s", account_name="a", cwd="/tmp",
+                             status=status))
+    orch = _bare_orch()
+    orch._gh_run = object()
+
+    def fake_verify(refs, *, gh_run, owners_out):
+        owners_out.add("owner-1")
+        return True
+
+    batch = Batch(primary="o/r#1", issues=["o/r#1"], repo="o/r")
+    with patch("server.automations.backlog_github.verify_ready_live", fake_verify):
+        assert await orch._backlog_verify_ready(batch) is expected
 
 
 @pytest.mark.asyncio

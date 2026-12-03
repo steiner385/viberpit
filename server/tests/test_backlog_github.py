@@ -87,6 +87,21 @@ def test_verify_ready_live_true_when_every_issue_is_open_unassigned_unblocked():
     assert gh.tokens == ["tok-o"]
 
 
+def test_verify_ready_live_collects_owner_markers_from_live_bodies():
+    """#3628: the claim-time check re-reads each issue's live body AND its parent's
+    (the epic) for ownership markers, so a mirror lag cannot hide one."""
+    leaf = {**_ready_issue(), "body": "T4.2\n<!-- viberpit:owner-session=leaf-sid -->",
+            "parent": {"body": "Epic\n<!-- viberpit:owner-session=epic-sid -->"}}
+    gh = FakeGh({("api", "graphql"): _proc(stdout=_verify_payload(
+        {"o/r": {"5": leaf, "6": {**_ready_issue(), "body": None, "parent": None}}}))})
+    owners: set[str] = set()
+    with _app_tokens():
+        assert verify_ready_live(["o/r#5", "o/r#6"], gh_run=gh, owners_out=owners) is True
+    assert owners == {"leaf-sid", "epic-sid"}
+    query = next(a for a in gh.calls[0] if a.startswith("query="))
+    assert "body parent { body }" in query
+
+
 def test_verify_ready_live_false_on_open_blocker():
     gh = FakeGh({("api", "graphql"): _proc(stdout=_verify_payload(
         {"o/r": {"5": _ready_issue(blockers=("CLOSED", "OPEN"))}}))})
