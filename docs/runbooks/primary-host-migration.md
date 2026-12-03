@@ -254,7 +254,11 @@ and installing host files").
    `deploy/README.md` § "Resource priority on a shared server"). Create role `$PGDB` and an
    empty database `$PGDB` with the old cluster's locale and encoding (resolve any collation
    version warning on the new cluster, do not copy it). Load the schema only:
-   `pg_dump --schema-only -d "$PGDB"` on the old primary → `psql` on the new.
+   `pg_dump --schema-only --no-publications --no-subscriptions --no-privileges -d "$PGDB"` on the
+   old primary → `psql -v ON_ERROR_STOP=1` on the new (with privileges, the dump's `GRANT` to the
+   replication role fails on the new primary, where that role does not exist). To re-seed after a
+   dropped subscription: `dropdb`, recreate as above, reload, and compare table, index,
+   constraint and sequence counts with the old primary before `CREATE SUBSCRIPTION`.
 2. **Logical replication, old → new.** On the old primary set `wal_level=logical` (a Postgres
    restart: do it when nothing is mid-turn, it blips every daemon's DB pool) and run
    `CREATE PUBLICATION viberpit_move FOR ALL TABLES;` in `$PGDB` — **only after** confirming
@@ -519,13 +523,21 @@ script and the held authority unit can stay (inert). No live config path changed
    then `systemctl disable --now viberpit-daemon.service` (it returns as a worker in step 6). Then
    every worker's daemon and the new primary's worker daemon (`systemctl stop`). Then
    `systemctl stop viberpit-mounts.service` on every host that has it (its `ExecStop` unmounts).
-4. **Data, with every writer stopped.**
+4. **Data, with every writer stopped.** Do the **files first** (move the pre-warmed copies into
+   place, final rsync, owner and form checks), and the Postgres catch-up, sequence sync and
+   `DROP SUBSCRIPTION` **last**, just before the GO/NO-GO: a file failure after the drop forces a
+   fresh 66 GB initial copy before the next attempt (2026-12-03 attempt 3). A bare mountpoint can
+   hide files a tool wrote before the mount existed (thready's `~/.claude` held three empty
+   directories from its first `claude` run); the move block below sets such a directory aside
+   instead of failing on `rmdir`.
    - Postgres: wait for `pg_stat_subscription` lag 0, then
      `ALTER SUBSCRIPTION viberpit_move DISABLE;`.
    - **Sync every sequence before the first write.** On the old primary generate the statements:
      `SELECT format('SELECT setval(%L, %s, %s);', schemaname || '.' || sequencename,
-     coalesce(last_value, 1), last_value IS NOT NULL) FROM pg_sequences;` and run the output on
-     the new primary.
+     coalesce(last_value, 1), CASE WHEN last_value IS NULL THEN 'false' ELSE 'true' END) FROM pg_sequences;`
+     and run the output on the new primary. (Not `%s` of `last_value IS NOT NULL`: `format`
+     renders that boolean as a bare `t`, so every line reads `setval(…, n, t)` and Postgres fails
+     with `column "t" does not exist` — the 2026-12-02 attempt 1 rollback.)
    - `DROP SUBSCRIPTION viberpit_move;`
    - Verify: row counts of `sessions`, `session_events` and `ci_test_result` match on both
      sides. `SELECT schemaname, sequencename, last_value FROM pg_sequences ORDER BY 1, 2;` returns
@@ -544,7 +556,7 @@ script and the held authority unit can stay (inert). No live config path changed
      ( set -e
        for d in .claude-accounts .claude avd-golden; do
          if mountpoint -q "/home/tony/$d"; then echo "STOP: /home/tony/$d still mounted"; exit 1; fi
-         if [ -e "/home/tony/$d" ]; then rmdir "/home/tony/$d"; fi
+         if [ -e "/home/tony/$d" ]; then rmdir "/home/tony/$d" 2>/dev/null || mv "/home/tony/$d" "/home/tony/$d.under-mount-$(date +%s)"; fi
          mv "/home/tony/.primary-migration-staging/$d" "/home/tony/$d"
        done
        if [ -e "$AUTH_STATE" ]; then rmdir "$AUTH_STATE"; fi
