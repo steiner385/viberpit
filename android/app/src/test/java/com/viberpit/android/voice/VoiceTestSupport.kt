@@ -1,0 +1,75 @@
+package com.viberpit.android.voice
+
+import android.os.Looper
+import com.viberpit.android.auth.DeviceToken
+import com.viberpit.android.auth.DeviceTokenStore
+import com.viberpit.android.auth.TestTokenStores
+import com.viberpit.android.server.ServerStore
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.fail
+import org.robolectric.Shadows.shadowOf
+import java.io.File
+import java.util.UUID
+
+/** A [VoiceRuntime] with real stores on temp files, a scripted watch and a scripted voice loop. */
+internal class FakeVoiceRuntime(dir: File) : VoiceRuntime {
+    override val tokens: DeviceTokenStore = TestTokenStores.create(File(dir, "t-${UUID.randomUUID()}.preferences_pb"))
+    override val servers: ServerStore = ServerStore.create(File(dir, "s-${UUID.randomUUID()}.preferences_pb"), tokens)
+
+    var support: VoiceSupport = VoiceSupport.Supported
+
+    /** What the server sends; close it to end the watch. */
+    val watch = Channel<WatchFrame>(Channel.UNLIMITED)
+    var framesOpened = 0
+    val sessions = mutableListOf<FakeSession>()
+
+    override suspend fun support(origin: String): VoiceSupport = support
+
+    override fun frames(origin: String): Flow<WatchFrame> {
+        framesOpened++
+        return watch.receiveAsFlow()
+    }
+
+    override fun session(origin: String, frames: Flow<WatchFrame>): VoiceSession = FakeSession(frames).also { sessions += it }
+
+    fun signIn(origin: String, active: Boolean = true) = runBlocking {
+        servers.add(origin, "Test")
+        if (active) servers.setActive(origin)
+        tokens.put(origin, DeviceToken("dev1", "ccas2:secret"))
+    }
+}
+
+/** Stands in for [VoiceLoop]: ends like it does on SignedOut / the end of the watch. */
+internal class FakeSession(private val frames: Flow<WatchFrame>) : VoiceSession {
+    @Volatile var pushes = 0
+    @Volatile var closed = false
+
+    override suspend fun run(): VoiceLoop.End {
+        var signedOut = false
+        frames.collect { if (it == WatchFrame.SignedOut) signedOut = true }
+        return if (signedOut) VoiceLoop.End.SignedOut else VoiceLoop.End.FramesEnded
+    }
+
+    override fun pushToTalk() {
+        pushes++
+    }
+
+    override fun close() {
+        closed = true
+    }
+}
+
+/** Runs the main looper until [condition] holds (DataStore answers on IO threads). */
+internal fun awaitMain(timeoutMs: Long = 5_000, condition: () -> Boolean) {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (System.currentTimeMillis() < deadline) {
+        shadowOf(Looper.getMainLooper()).idle()
+        if (condition()) return
+        Thread.sleep(10)
+    }
+    shadowOf(Looper.getMainLooper()).idle()
+    if (!condition()) fail("condition not met in ${timeoutMs}ms")
+}

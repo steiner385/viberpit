@@ -6,6 +6,10 @@
     <!-- Routing voice-loop input to a Bluetooth headset (setCommunicationDevice / startBluetoothSco). -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The voice service: microphone while voice is on, specialUse for the watch it holds open. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <application
         android:name=".ViberPitApplication"
@@ -46,6 +50,40 @@
             <intent-filter>
                 <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
             </intent-filter>
+        </service>
+        <!-- Voice: the loop and the device watch, on the active server (started by VoiceControl only). -->
+        <service
+            android:name=".voice.VoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Holds a read-only connection to the user's own ViberPit server open, so sessions that need the user are read aloud and session progress is shown while the app is in the background." />
+        </service>
+        <!-- The voice notification's Stop; reached only through the service's immutable PendingIntent. -->
+        <receiver
+            android:name=".voice.VoiceStopReceiver"
+            android:exported="false" />
+        <!-- The tile's foreground hop (API 34+ refuses a microphone service started from a tile). -->
+        <activity
+            android:name=".voice.VoiceStartActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- Exported only to the system's tile host, behind its bind permission. -->
+        <service
+            android:name=".voice.VoiceTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_notification"
+            android:label="@string/voice_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
         </service>
     </application>
 </manifest>

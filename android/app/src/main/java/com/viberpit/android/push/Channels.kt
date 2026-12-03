@@ -5,7 +5,7 @@ import android.app.NotificationManager
 import android.content.Context
 
 /**
- * One notification channel per kind of push. The ids are part of the user's settings (each
+ * One notification channel per kind of push, plus the voice service's own two. The ids are part of the user's settings (each
  * channel's sound, importance and on/off live under them), so they never change.
  */
 enum class Channel(val id: String, val label: String, val importance: Int) {
@@ -15,6 +15,12 @@ enum class Channel(val id: String, val label: String, val importance: Int) {
     DONE("done", "Finished sessions", NotificationManager.IMPORTANCE_LOW),
     CI("ci", "CI and PRs", NotificationManager.IMPORTANCE_DEFAULT),
     OTHER("other", "Other", NotificationManager.IMPORTANCE_LOW),
+
+    /** The voice service's ongoing notification and why it stopped. Not a push kind. */
+    VOICE("voice", "Voice", NotificationManager.IMPORTANCE_LOW),
+
+    /** A followed session's progress. Not a push kind. */
+    PROGRESS("progress", "Session progress", NotificationManager.IMPORTANCE_LOW),
 }
 
 object Channels {
