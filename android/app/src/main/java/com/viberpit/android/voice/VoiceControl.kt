@@ -130,8 +130,16 @@ object VoiceControl {
     /** `startForegroundService`; tests swap it (Robolectric never refuses a background start). */
     @Volatile internal var foregroundStarter: (Context, Intent) -> Unit = defaultForegroundStarter
 
+    /**
+     * The mode last asked for or reported, whichever came later: what follow/stop decide on. The
+     * service reports [mode] only after its active-server check, so in that window [mode] is
+     * still Off while a start is already on its way.
+     */
+    @Volatile private var intended = VoiceMode.Off
+
     internal fun report(mode: VoiceMode) {
         state.value = mode
+        intended = mode
     }
 
     /** The runtime permissions [VoiceMode.Voice] needs that are not granted. */
@@ -161,6 +169,7 @@ object VoiceControl {
         }
         return try {
             foregroundStarter(context, VoiceService.startIntent(context, mode, followTitle))
+            intended = mode
             true
         } catch (_: IllegalStateException) {
             // ForegroundServiceStartNotAllowedException (API 31+) and the pre-31 background-start refusal.
@@ -175,9 +184,10 @@ object VoiceControl {
      */
     fun stop(context: Context) {
         val followed = follow.value
-        if (mode.value == VoiceMode.Voice && followed != null) {
+        if (intended == VoiceMode.Voice && followed != null) {
             try {
                 context.startService(VoiceService.startIntent(context, VoiceMode.FollowOnly, followed.title))
+                intended = VoiceMode.FollowOnly
                 return
             } catch (_: IllegalStateException) {
                 // Not startable after all (the service just went away): stop instead.
@@ -191,22 +201,26 @@ object VoiceControl {
      * keeps running; a voice loop with a follow drops to [VoiceMode.FollowOnly], as in [stop].
      */
     fun stopVoice(context: Context) {
-        if (mode.value != VoiceMode.FollowOnly) stop(context)
+        if (intended != VoiceMode.FollowOnly) stop(context)
     }
 
     private fun stopService(context: Context) {
+        intended = VoiceMode.Off
         context.stopService(Intent(context, VoiceService::class.java))
     }
 
     /**
-     * Follows [sessionId] on [origin], replacing any earlier follow: added to a running voice
-     * loop, else [VoiceMode.FollowOnly] starts (so, like [start], callers must be in the
-     * foreground). False, and no follow, when the service could not start.
+     * Follows [sessionId] on [origin], replacing any earlier follow: added to a running (or
+     * starting) voice loop, else [VoiceMode.FollowOnly] starts (so, like [start], callers must be
+     * in the foreground). False, and no follow, when [origin] is not the active server or the
+     * service could not start.
      */
-    fun follow(context: Context, origin: String, sessionId: String, title: String): Boolean {
+    suspend fun follow(context: Context, origin: String, sessionId: String, title: String): Boolean {
+        // The watch runs on the active server only; a page of another server cannot follow there.
+        if (runtime(context).servers.active.first()?.origin != origin) return false
         val previous = follow.value
         follow.value = Followed(origin, sessionId, title, System.currentTimeMillis())
-        if (mode.value == VoiceMode.Voice) return true
+        if (intended == VoiceMode.Voice) return true
         if (start(context, VoiceMode.FollowOnly, title)) return true
         follow.value = previous
         return false
@@ -216,12 +230,12 @@ object VoiceControl {
     fun unfollow(context: Context) {
         follow.value?.let { ProgressNotifier.cancel(context, it) }
         follow.value = null
-        if (mode.value != VoiceMode.Voice) stopService(context)
+        if (intended != VoiceMode.Voice) stopService(context)
     }
 
     /** [followed]'s session finished: the follow is over (unless a newer one replaced it). */
     internal fun followEnded(context: Context, followed: Followed) {
-        if (follow.compareAndSet(followed, null) && mode.value != VoiceMode.Voice) stopService(context)
+        if (follow.compareAndSet(followed, null) && intended != VoiceMode.Voice) stopService(context)
     }
 
     /** The service is gone: the follow ends with it, and so does its ongoing progress line. */

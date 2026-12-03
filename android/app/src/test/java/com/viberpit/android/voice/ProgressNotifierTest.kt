@@ -118,6 +118,26 @@ class ProgressNotifierTest {
         assertNull(shown("s2"))
     }
 
+    @Test fun followingAnAlreadyFinishedSessionEndsTheFollowAtOnce() {
+        notifier.update(null, WatchFrame.Snapshot(listOf(phase("s1", Phase.Finished))))
+        assertTrue(notifier.follow(fix))
+        assertEquals("Fix the build · Finished", title(shown()))
+        assertFalse(ongoing(shown()!!))
+    }
+
+    /** The resting state of a session is finished: following one must not leave FollowOnly running. */
+    @Test fun theConsumerEndsAFollowOfAnAlreadyFinishedSession() = runBlocking {
+        val frames = Channel<WatchFrame>(Channel.UNLIMITED)
+        val job = launch { ProgressNotifier.watch(app, origin, frames.receiveAsFlow()) { now } }
+        frames.send(WatchFrame.Snapshot(listOf(phase("s1", Phase.Finished))))
+        repeat(5) { yield() }
+        VoiceControl.setFollowForTests(fix)
+        repeat(5) { yield() }
+        assertNull(VoiceControl.followed.value)
+        frames.close()
+        job.join()
+    }
+
     @Test fun followingAWorkingSessionStartsTheChronometerAtTheFollow() {
         notifier.update(null, WatchFrame.Snapshot(listOf(phase("s1", Phase.Working))))
         notifier.follow(fix)

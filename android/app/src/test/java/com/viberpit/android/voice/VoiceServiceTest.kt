@@ -218,6 +218,26 @@ class VoiceServiceTest {
         assertTrue(runtime.sessions.single().closed)
     }
 
+    /** The progress consumer shares the run's one socket, sees the first snapshot, and a switch never doubles it. */
+    @Test fun aConsumerSharesTheRunsOneWatchAcrossVoiceToFollowOnly() {
+        runtime.signIn(origin)
+        runtime.withConsumer = true
+        start(VoiceMode.Voice)
+        awaitMain { runtime.sessions.size == 1 && VoiceControl.mode.value == VoiceMode.Voice }
+        val snapshot = WatchFrame.Snapshot(listOf(SessionPhase("s1", "running", Phase.Working)))
+        runtime.watch.trySend(snapshot)
+        awaitMain { runtime.consumed.isNotEmpty() }
+        assertEquals(snapshot, runtime.consumed.first())
+        assertEquals(1, runtime.framesOpened)
+
+        VoiceControl.setFollowForTests(Followed(origin, "s1", "Fix the build", 1L))
+        runtime.sessions.single().stop.complete(Unit)
+        awaitMain { VoiceControl.mode.value == VoiceMode.FollowOnly && runtime.framesOpened == 2 && runtime.liveWatches.get() == 1 }
+        assertEquals(1, runtime.maxLiveWatches.get())
+        runtime.watch.trySend(WatchFrame.Status(SessionPhase("s1", "running", Phase.Other)))
+        awaitMain { runtime.consumed.size == 2 }
+    }
+
     @Test fun aStoppedVoiceLoopWithoutAFollowStopsTheService() {
         runtime.signIn(origin)
         val service = start(VoiceMode.Voice)

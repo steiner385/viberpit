@@ -11,12 +11,15 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.fail
 import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /** A [VoiceRuntime] with real stores on temp files, a scripted watch and a scripted voice loop. */
 internal class FakeVoiceRuntime(dir: File) : VoiceRuntime {
@@ -38,10 +41,28 @@ internal class FakeVoiceRuntime(dir: File) : VoiceRuntime {
         return support
     }
 
+    /** Watches being collected now, and the most ever at once (the server allows two per token). */
+    val liveWatches = AtomicInteger()
+    val maxLiveWatches = AtomicInteger()
+
+    /** Set to give each run one extra reader (as the progress notifier is); it records what it saw. */
+    var withConsumer = false
+    val consumed: MutableList<WatchFrame> = java.util.Collections.synchronizedList(mutableListOf())
+
     override fun frames(origin: String): Flow<WatchFrame> {
         framesOpened++
-        return watch.receiveAsFlow()
+        return flow {
+            maxLiveWatches.accumulateAndGet(liveWatches.incrementAndGet(), ::maxOf)
+            try {
+                emitAll(watch.receiveAsFlow())
+            } finally {
+                liveWatches.decrementAndGet()
+            }
+        }
     }
+
+    override fun consumers(origin: String, mode: VoiceMode): List<suspend (Flow<WatchFrame>) -> Unit> =
+        if (withConsumer) listOf { frames -> frames.collect { consumed += it } } else emptyList()
 
     override fun session(origin: String, frames: Flow<WatchFrame>): VoiceSession = FakeSession(frames).also { sessions += it }
 

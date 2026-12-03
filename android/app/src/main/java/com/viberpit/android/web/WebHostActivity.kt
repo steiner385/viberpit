@@ -159,13 +159,14 @@ class WebHostActivity : ComponentActivity() {
             // web handshake sees hasDeviceToken() == "false" and mints a fresh one.
             DeviceAuth(tokens).revalidate(blessed)
             observePush(blessed)
+            val voice = ActivityVoiceBridge(this@WebHostActivity, blessed, lifecycleScope).also { it.warm() }
             attachBridge(
                 NativeBridge(
                     blessed,
                     tokens,
                     pushRecords,
                     onTokenStored = { registerPush(blessed) },
-                    voice = ActivityVoiceBridge(this@WebHostActivity, blessed),
+                    voice = voice,
                 ),
                 blessed,
             )

@@ -73,13 +73,14 @@ class ProgressNotifier(context: Context, private val clock: () -> Long = System:
 
     /**
      * The follow changed without a frame (a new follow, or an unfollow): drops the old line and
-     * shows the new session from what the watch already said, if it said anything.
+     * shows the new session from what the watch already said, if it said anything. True, as for
+     * [update], when that session has already finished, which ends the follow.
      */
-    fun follow(followed: Followed?) {
-        if (followed == shown) return
+    fun follow(followed: Followed?): Boolean {
+        if (followed == shown) return false
         clear()
-        if (followed == null) return
-        phases[followed.sessionId]?.let { render(followed, it, followed.startedAt) }
+        if (followed == null) return false
+        return phases[followed.sessionId]?.let { render(followed, it, followed.startedAt) } ?: false
     }
 
     private fun render(followed: Followed, phase: Phase, at: Long): Boolean {
@@ -161,7 +162,13 @@ class ProgressNotifier(context: Context, private val clock: () -> Long = System:
         ) = coroutineScope {
             val notifier = ProgressNotifier(context, clock)
             fun mine(f: Followed?) = f?.takeIf { it.origin == origin }
-            val follows = launch { VoiceControl.followed.collect { notifier.follow(mine(it)) } }
+            // A follow of a session already finished (its usual resting state) ends at once, too.
+            val follows = launch {
+                VoiceControl.followed.collect { f ->
+                    val followed = mine(f)
+                    if (notifier.follow(followed) && followed != null) VoiceControl.followEnded(context, followed)
+                }
+            }
             try {
                 frames.collect { frame ->
                     val followed = mine(VoiceControl.followed.value)

@@ -10,7 +10,6 @@ import com.viberpit.android.web.NavigationPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -106,8 +105,8 @@ class NativeBridge(
     private suspend fun capabilities(): List<String> = buildList {
         val push = pushRecords?.let { withContext(Dispatchers.IO) { it.get(serverOrigin) } }
         if (push?.state == PushState.Active) add(BridgeContract.CAPABILITY_NOTIFICATIONS)
-        // Under the web's call timeout: a slow config read leaves voice out rather than failing the call.
-        if (voice != null && withTimeoutOrNull(SUPPORT_TIMEOUT_MS) { voice.supported() } == true) add(BridgeContract.CAPABILITY_VOICE)
+        // Never waits on the server's config: the cached answer (a check starts in the background).
+        if (voice?.supported() == true) add(BridgeContract.CAPABILITY_VOICE)
     }
 
     private class BadArgument(message: String) : Exception(message)
@@ -132,7 +131,6 @@ class NativeBridge(
         private const val MAX_TOKEN = 4096
         private const val MAX_TITLE = 80
         private val SESSION_ID = Regex("[A-Za-z0-9._:-]+")
-        private const val SUPPORT_TIMEOUT_MS = 3_000L
 
         /** A session title for a notification: plain text on one line, at most [MAX_TITLE] chars. */
         private fun plainTitle(value: Any?): String {
