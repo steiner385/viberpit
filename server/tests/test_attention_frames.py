@@ -232,7 +232,7 @@ async def test_permission_only_wait_unrouted_still_publishes_no_needs_input_fram
 
 
 @pytest.mark.asyncio
-async def test_decision_needed_publishes_proposal_id(db, sink, monkeypatch):
+async def test_decision_digest_frame_carries_the_product_tag(db, sink, monkeypatch):
     from server.sessions import push as push_mod
 
     # The builder carries a proposal's id and tag exactly as the push does.
@@ -257,6 +257,56 @@ async def test_decision_needed_publishes_proposal_id(db, sink, monkeypatch):
     assert "proposalId" not in frame
     [p] = _of_kind(sink, "decision_needed")
     assert {k: v for k, v in frame.items() if k != "type"} == p
+
+
+async def _ignore_everything() -> None:
+    from server.db import db_session
+    from server.db.models import NotificationRule
+    async with db_session() as s:
+        s.add(NotificationRule(enabled=True, event_class="*", action="ignore", priority=1))
+        await s.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ignored", [False, True])
+async def test_child_escalation_publishes_its_needs_input_frame(db, sink, ignored):
+    """A child escalated to the human (#2911) is a needs-you like any other: the live
+    feed gets the push's own payload, whatever the rules do with the push."""
+    if ignored:
+        await _ignore_everything()
+    orch = _orch("c1", name="child-task")
+    q = orch.subscribe_events()
+    await orch._escalate_child_to_human("c1", "p1", "its parent has ended")
+    [f] = _of_kind(_frames(q), "needs_input")
+    assert f["sessionId"] == "c1" and f["handBack"] is True
+    assert f["tag"] == "session:c1:needs"
+    if ignored:
+        assert sink == []
+    else:
+        [p] = _of_kind(sink, "needs_input")
+        assert {k: v for k, v in f.items() if k != "type"} == p
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ignored", [False, True])
+async def test_snooze_ended_publishes_its_needs_input_frame(db, sink, ignored):
+    from datetime import datetime, timezone
+
+    from server.sessions.snooze import build_snooze
+    if ignored:
+        await _ignore_everything()
+    orch = _orch()
+    orch._records["s1"].snooze = build_snooze(
+        until=None, reason="PR #9 to merge", by="user", now=datetime.now(timezone.utc))
+    q = orch.subscribe_events()
+    assert await orch.wake_session("s1", cause="timer") is True
+    [f] = _of_kind(_frames(q), "needs_input")
+    assert f["sessionId"] == "s1" and "snooze ended" in f["body"]
+    if ignored:
+        assert sink == []
+    else:
+        [p] = _of_kind(sink, "needs_input")
+        assert {k: v for k, v in f.items() if k != "type"} == p
 
 
 @pytest.mark.asyncio

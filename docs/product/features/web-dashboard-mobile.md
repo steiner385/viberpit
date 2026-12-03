@@ -105,9 +105,14 @@ the SPA's own endpoints only. Gated by `VIBERPIT_DEVICE_TOKENS_ENABLED`.
 The shell also runs a hands-free voice loop and a live progress notification for a followed
 session (`android/README.md`, "Voice loop and live progress"). It reads a device-token watch on
 `/ws` (status and attention frames only) and answers through the same HTTP endpoints as the web.
-Limits: it covers only sessions on the primary daemon until #3616 lands; recognition may use the
-phone's network-backed default recognizer; the web's Follow/Voice labels are page memory and can
-be stale after a reload or a tile/notification stop.
+Notification rules and quiet hours govern push only: while voice is on it reads every permission
+card, hand-back and decision, whatever the rules do with the push. A card interrupted twice after
+it was read out is skipped, and three such cards in a row stop voice ("speech recognition isn't
+working on this phone"). Limits: it covers only sessions on the primary daemon until #3616 lands;
+recognition may use the phone's network-backed default recognizer; the web's Follow/Voice labels
+are page memory and can be stale after a reload or a tile/notification stop. Still to verify on a
+phone: focus-retry barging into navigation or VoIP audio, headset PLAY_PAUSE passthrough, and the
+"speech recognition isn't working" stop (`android/README.md`, "Verify on a phone").
 
 **Notes** — Mobile ergonomics are a heavily-churned, first-class concern, not an
 afterthought: dedicated PRs cover mobile-responsive account cards and session action

@@ -125,8 +125,8 @@ from server.sessions import primary_lease
 from server.sessions import session_lease
 from server.sessions import push as push_mod
 # PUSH_STATUSES / SESSION_FINISHED_STATUSES live in status.py (one home, shared with
-# status_phase); re-exported from here for existing readers.
-from server.sessions.status import PUSH_STATUSES, SESSION_FINISHED_STATUSES  # noqa: F401
+# status_phase).
+from server.sessions.status import PUSH_STATUSES, SESSION_FINISHED_STATUSES
 from server.sessions import worktree_files
 from server.sessions import memory_files
 from server.sessions import dev_servers as _dev_servers
@@ -11371,8 +11371,14 @@ class SessionOrchestrator:
 
     def _publish_attention(self, frame: dict) -> None:
         """Publish an ``attention`` frame (:func:`push.attention_frame` /
-        :func:`push.attention_clear_frame`) on the lifecycle bus. Called from the
-        permission settle hook and the needs-you path, so it never raises."""
+        :func:`push.attention_clear_frame`) on the lifecycle bus, before rule routing.
+        Callers — every needs-you push site plus the clears: the permission card and
+        settle hooks (``_on_permission_card`` / ``_on_permission_settled``), the
+        needs-you status path and its clear (``_maybe_push``), the decision digest
+        (``_pm_decision_needed_notify``), a child escalated to the human
+        (``_escalate_child_to_human``) and a snooze ended by its timer
+        (``wake_session``). Some run inside hooks that must not fail, so it never
+        raises."""
         try:
             self._publish_event(frame)
         except Exception:
@@ -28864,12 +28870,17 @@ class SessionOrchestrator:
             await record_audit(db, "session.child_escalated", SYSTEM_IDENTITY,
                                {"parentSessionId": parent_id, "childSessionId": child_id,
                                 "why": why}, via="session")
+        title = f"{brand.NAME} — needs you"
+        body = f"{name}: child session waiting on an answer, and {why} — answer it directly"
+        url, kind_fields = f"/session/{child_id}", {"handBack": True}
+        # The live feed is not routed: the frame goes out whatever the rules do with the push.
+        self._publish_attention(push_mod.attention_frame(
+            "needs_input", title, body, url=url, session_id=child_id, kind_fields=kind_fields))
         await push_mod.notify_event(
-            "needs_input", f"{brand.NAME} — needs you",
-            f"{name}: child session waiting on an answer, and {why} — answer it directly",
+            "needs_input", title, body,
             repo=getattr(rec, "repo", None), account=getattr(rec, "account", None),
             automation=getattr(rec, "origin", None), session_id=child_id,
-            url=f"/session/{child_id}", orch=self, kind_fields={"handBack": True})
+            url=url, orch=self, kind_fields=kind_fields)
 
     async def reply_to_child_session(self, parent_id: str, *, child_session_id: str,
                                      message: str, identity: str) -> dict:
@@ -31948,11 +31959,14 @@ class SessionOrchestrator:
             body = (f"{name}: snooze ended" + (f" — {snooze['reason']}" if snooze.get("reason") else "")
                     if delivered in (None, "sent") else
                     f"{name}: snooze ended but the session could not be resumed — open it")
+            title, url = f"{brand.NAME} — snooze ended", f"/session/{session_id}"
+            self._publish_attention(push_mod.attention_frame(
+                "needs_input", title, body, url=url, session_id=session_id, kind_fields=None))
             await push_mod.notify_event(
-                "needs_input", f"{brand.NAME} — snooze ended", body,
+                "needs_input", title, body,
                 repo=getattr(rec, "repo", None), account=getattr(rec, "account", None),
                 automation=getattr(rec, "origin", None), session_id=session_id,
-                url=f"/session/{session_id}", orch=self)
+                url=url, orch=self)
         return True
 
     async def _wake_due_snoozes_once(self, now: datetime | None = None) -> int:

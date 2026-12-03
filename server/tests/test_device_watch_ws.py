@@ -27,6 +27,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from server.app import create_app
 from server.bridge import device_watch
+from server.ipc.client import DaemonError, DaemonUnavailable
 from server.tests.test_assistant_external_token import _mint_and_insert
 
 _ENV = {"VIBERPIT_DB_URL": "sqlite+aiosqlite:///:memory:", "VIBERPIT_DEV": "1",
@@ -431,10 +432,8 @@ class _FailingListOrch(_FakeOrch):
 
 
 @pytest.mark.parametrize("exc, code", [
-    (__import__("server.ipc.client", fromlist=["DaemonError"]).DaemonError(
-        "RuntimeError", "boom"), 1011),
-    (__import__("server.ipc.client", fromlist=["DaemonUnavailable"]).DaemonUnavailable(
-        "down"), 1013),
+    (DaemonError("RuntimeError", "boom"), 1011),
+    (DaemonUnavailable("down"), 1013),
 ])
 def test_snapshot_daemon_failure_closes_quietly(exc, code, caplog):
     with patch.dict(os.environ, _ENV):

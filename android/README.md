@@ -83,6 +83,15 @@ notification for a followed session.
 - **What is spoken.** Only `attention` items (permission, hand-back, decision) and the snapshot
   line on start. Never transcripts or status changes. Commands: approve/allow, deny, skip, reply
   (read back, needs a spoken "send"). "Yes" never approves, and any negation voids a command.
+- **Not governed by notification rules.** Notification rules and quiet hours govern push only:
+  while voice is on it reads every permission card, hand-back and decision as it arrives, whatever
+  the rules would do with the push. Turn voice off for quiet.
+- **Bounded retries.** An item interrupted twice after it was read out in full (focus loss, a
+  failed utterance, a recognizer error) is skipped ("Skipped. It's still in the app."); a refused
+  announcement (focus refused, e.g. during a call) costs nothing, and a retried item still expires
+  10 minutes after it arrived. Three items in a row skipped that way stop voice with "Voice
+  stopped: speech recognition isn't working on this phone." After a reconnect, sessions that
+  started waiting meanwhile are named once ("1 more session is waiting for you in the app.").
 - **Lock rule.** A dangerous permission cannot be approved by voice while the keyguard is
   showing (read at the moment of acting): the app says "That one needs you to unlock." and the card
   stays pending. Deny is always allowed.
@@ -94,7 +103,8 @@ notification for a followed session.
     lifecycle fan-in) lands.
   - Headset push-to-talk is best-effort: on API 36 the media session only receives keys while the
     app is the active player. Starting voice from a headset while the service is stopped is
-    deferred.
+    deferred. With nothing to talk back to (no item being handled or recently read out), play/pause
+    is passed through to the music app.
   - The web's Follow/Voice labels are page memory and can be stale after a reload or after a
     tile/notification stop.
   - The device watch snapshot exposes every session's id and status to a device token (a 3-key
@@ -121,5 +131,9 @@ a stand-in server; the real watch handler is covered by server tests.
 ### Verify on a phone
 
 Bluetooth SCO input and A2DP output; a real lock screen and a tile tap under the keyguard; the
-progress notification's chronometer; headset push-to-talk; how many times an unanswered card is
-re-announced (on the emulator it repeated about every 6 s because the recognizer errored).
+progress notification's chronometer; headset push-to-talk; headset PLAY_PAUSE passthrough to a
+music app when voice has nothing to talk back to; whether the 3 s focus retry barges into
+navigation prompts or a VoIP call; that a broken recognizer skips a card after two tries and, after
+three such cards, stops voice with "Voice stopped: speech recognition isn't working on this phone."
+(on the emulator, before the cap, a card repeated about every 6 s forever because the recognizer
+errored).
