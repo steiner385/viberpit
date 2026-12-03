@@ -663,7 +663,16 @@ script and the held authority unit can stay (inert). No live config path changed
    **If step 5 fails partway** (before step 6.1 releases the new authority; no write has reached
    the new primary): on every host where the install block ran, run its **undo** block; on the old
    primary, for each of the three directories, `rmdir` the empty mountpoint (it is not mounted
-   yet) and `mv "/home/tony/$d.pre-thready-20261202" "/home/tony/$d"`, and
+   yet) and `mv "/home/tony/$d.pre-thready-20261202" "/home/tony/$d"`. **If `rmdir` fails, the
+   directory is not empty:** a Claude process running outside the stopped daemon wrote into it
+   while the real one was aside. Never leave the real directory aside. Move the stray directory to
+   `"/home/tony/$d.stray-$(date +%s)"`, restore the real one, then merge the strays back by hand.
+   New files can be copied over (`rsync -a --ignore-existing`); a transcript `.jsonl` present on
+   both sides holds only appended lines and must be appended, not overwritten; freshly generated
+   config (`.credentials.json`, `settings.json`) must not replace the real files. Before the next
+   attempt, re-sync the new primary's staged `~/.claude`. A final rsync with `--delete` copies
+   whatever is live, a stub included. In the 2026-12-03 attempt 4 the `rmdir` failed silently, which
+   left dobby's real `~/.claude` aside for 25 minutes. Then also run
    `sudo systemctl disable viberpit-mounts.service` there (a no-op unless it was enabled);
    `systemctl daemon-reload` everywhere; then the **NO-GO** path above (old primary's authority released, its daemon, edge,
    controller and health timer `enable --now`).
