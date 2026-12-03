@@ -543,8 +543,10 @@ script and the held authority unit can stay (inert). No live config path changed
         sudo mv \"\$S\" \"\$S.prewarm\" && sudo mv \"\$S.new\" \"\$S\" && sudo rm -rf \"\$S.prewarm\""
      ```
 
-     Then on the new primary apply the `chown`/`stat` rule, check `~/.claude/CLAUDE.md` is still
-     the symlink into `~/.claude-accounts/shared/CLAUDE.md`, and the `~/.claude` git repo is intact.
+     Then on the new primary apply the `chown`/`stat` rule, check `~/.claude/CLAUDE.md` has the
+     same form as on the old primary (the symlink into `~/.claude-accounts/shared/CLAUDE.md` only
+     if `viberpit memory move` was run there; on dobby, 2026-12-02, it had not been and the file is
+     a regular file), and the `~/.claude` git repo is intact.
 
    **GO / NO-GO (owner):** counts and sequences match, the probe passed, every rsync exited 0,
    owners correct. **NO-GO** → on the old primary **release** its Codex authority, then
