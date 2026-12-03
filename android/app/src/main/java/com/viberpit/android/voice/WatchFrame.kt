@@ -59,10 +59,16 @@ sealed interface WatchFrame {
                     Snapshot((0 until arr.length()).mapNotNull { sessionPhase(arr.optJSONObject(it)) })
                 }
                 "status" -> sessionPhase(o)?.let(::Status)
-                "attention" -> PushPayload.parse(text)?.let(::Attention)
+                // PushPayload nulls an unsafe id and keeps the rest; here a present unsafe id drops the frame.
+                "attention" -> if (ID_KEYS.any { o.has(it) && !isSafe(o.opt(it)) }) null else PushPayload.parse(text)?.let(::Attention)
                 else -> null
             }
         }
+
+        private val ID_KEYS = listOf("sessionId", "permId")
+
+        /** A non-string id reads as absent in PushPayload; a string must pass [PushPayload.isSafeId]. */
+        private fun isSafe(v: Any?): Boolean = v !is String || PushPayload.isSafeId(v)
 
         private fun sessionPhase(o: JSONObject?): SessionPhase? {
             if (o == null) return null

@@ -6,6 +6,8 @@ import com.viberpit.android.auth.TestTokenStores
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -43,7 +45,9 @@ class WatchSocketTest {
         auth: DeviceAuth = DeviceAuth(store, client),
         origin: String = this.origin,
         clock: () -> Long = System::currentTimeMillis,
-    ) = WatchSocket(origin, store, auth, client, debug = true, sleep = { delays += it }, now = clock, random = { 0.5 })
+        rnd: Double = 0.5,
+        onSleep: () -> Unit = {},
+    ) = WatchSocket(origin, store, auth, client, debug = true, sleep = { delays += it; onSleep() }, now = clock, random = { rnd })
 
     private fun accept(onOpen: (WebSocket) -> Unit = {}, onMessage: (WebSocket, String) -> Unit = { _, _ -> }) =
         MockResponse().withWebSocketUpgrade(
@@ -76,6 +80,7 @@ class WatchSocketTest {
             }),
         )
         val got = socket(s).frames().firstN(3)
+        assertEquals(WatchFrame.Connected, got[0])
         assertEquals(WatchFrame.Status(SessionPhase("s1", "w", Phase.Working)), got[1])
         assertTrue(got[2] is WatchFrame.Attention)
     }
@@ -172,5 +177,72 @@ class WatchSocketTest {
         )
         socket(s).frames().first()
         withTimeout(10_000) { closed.await() }
+    }
+
+    @Test fun handshake403WithRevalidateTrueSignsOutAndStops() = runBlocking {
+        val s = store().also { it.put(origin, DeviceToken("i", "ccas2:aaa")) }
+        server.enqueue(MockResponse().setResponseCode(403))
+        server.enqueue(MockResponse().setResponseCode(401))
+        val got = withTimeout(10_000) { socket(s).frames().toList() }
+        assertEquals(listOf(WatchFrame.SignedOut), got)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun unavailableTokenNeitherConnectsNorSignsOutThenConnectsWhenPresent() = runBlocking {
+        val key = TestTokenStores.softwareKey()
+        val cipher = TestTokenStores.FlakyCipher(com.viberpit.android.auth.AesGcmTokenCipher { key })
+        val s = com.viberpit.android.auth.DeviceTokenStore.create(File(tmp.root, "u.preferences_pb"), cipher)
+        s.put(origin, DeviceToken("i", "ccas2:aaa"))
+        cipher.failWith = java.security.GeneralSecurityException("keystore busy")
+        server.enqueue(accept())
+        val got = socket(s, onSleep = { cipher.failWith = null }).frames().firstN(2)
+        assertEquals(listOf(WatchFrame.Reconnecting(1), WatchFrame.Connected), got)
+        assertEquals(1, server.requestCount)
+        assertEquals(listOf(1_000L), delays.take(1))
+    }
+
+    @Test fun lookupExceptionBacksOffInsteadOfEndingTheFlow() = runBlocking {
+        val key = TestTokenStores.softwareKey()
+        val cipher = TestTokenStores.FlakyCipher(com.viberpit.android.auth.AesGcmTokenCipher { key })
+        val s = com.viberpit.android.auth.DeviceTokenStore.create(File(tmp.root, "x.preferences_pb"), cipher)
+        s.put(origin, DeviceToken("i", "ccas2:aaa"))
+        cipher.failWith = IllegalStateException("provider exploded")
+        server.enqueue(accept())
+        val got = socket(s, onSleep = { cipher.failWith = null }).frames().firstN(2)
+        assertEquals(listOf(WatchFrame.Reconnecting(1), WatchFrame.Connected), got)
+    }
+
+    @Test fun jitterStaysWithinTwentyPercent() = runBlocking {
+        for ((rnd, expected) in listOf(0.0 to 800L, 1.0 to 1_200L)) {
+            delays.clear()
+            val s = store().also { it.put(origin, DeviceToken("i", "ccas2:aaa")) }
+            server.enqueue(accept(onOpen = { it.close(1013, null) }))
+            socket(s, rnd = rnd).frames().firstN(2)
+            assertEquals(listOf(expected), delays.take(1))
+        }
+    }
+
+    @Test fun stalledCollectorOverflowsAndReconnects() = runBlocking {
+        val s = store().also { it.put(origin, DeviceToken("i", "ccas2:aaa")) }
+        server.enqueue(
+            accept(onOpen = { ws -> repeat(3_000) { ws.send("""{"type":"status","sessionId":"s","status":"w","phase":"working"}""") } }),
+        )
+        val gate = CompletableDeferred<Unit>()
+        var statuses = 0
+        val releaser = kotlinx.coroutines.GlobalScope.launch {
+            kotlinx.coroutines.delay(1_000)
+            gate.complete(Unit)
+        }
+        val got = withTimeout(20_000) {
+            socket(s).frames()
+                .onEach {
+                    if (it == WatchFrame.Connected) gate.await()
+                    if (it is WatchFrame.Status) statuses++
+                }
+                .first { it is WatchFrame.Reconnecting }
+        }
+        releaser.cancel()
+        assertEquals(WatchFrame.Reconnecting(1), got)
+        assertTrue("bounded, got $statuses", statuses < 3_000)
     }
 }

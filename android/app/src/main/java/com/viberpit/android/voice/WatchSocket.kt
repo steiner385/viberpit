@@ -5,6 +5,7 @@ import com.viberpit.android.auth.DeviceAuth
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TokenLookup
 import com.viberpit.android.server.ServerUrl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -25,7 +26,6 @@ import kotlin.math.min
  * Only [DeviceAuth.revalidate] may clear a token: a handshake refusal (401/403) or a 1008 close
  * triggers it, and only a real 401 there ends the flow with [WatchFrame.SignedOut].
  *
- * An [origin] that [ServerUrl.normalize] does not admit yields an empty flow and no request.
  */
 class WatchSocket(
     private val origin: String,
@@ -34,7 +34,7 @@ class WatchSocket(
     client: OkHttpClient,
     private val debug: Boolean = BuildConfig.DEBUG,
     private val sleep: suspend (Long) -> Unit = { delay(it) },
-    private val now: () -> Long = System::currentTimeMillis,
+    private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     /** Uniform in [0, 1). */
     private val random: () -> Double = Math::random,
 ) {
@@ -51,11 +51,23 @@ class WatchSocket(
         data class Ended(val code: Int?, val httpCode: Int?) : Event
     }
 
+    /**
+     * Cold: collecting connects, cancelling closes. An origin [ServerUrl.normalize] does not admit
+     * yields an empty flow and no request (fails closed).
+     */
     fun frames(): Flow<WatchFrame> = channelFlow {
         if (ServerUrl.normalize(origin, debug).getOrNull() != origin) return@channelFlow
         var attempt = 0
         while (true) {
-            when (tokens.lookup(origin)) {
+            val lookup = try {
+                tokens.lookup(origin)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // DataStore / Keystore trouble: same as Unavailable, never SignedOut.
+                TokenLookup.Unavailable
+            }
+            when (lookup) {
                 TokenLookup.Absent -> {
                     send(WatchFrame.SignedOut)
                     return@channelFlow
@@ -82,31 +94,37 @@ class WatchSocket(
     /** One connection: forwards frames until it ends, then reports how it ended. */
     private suspend fun connectOnce(emit: suspend (WatchFrame) -> Unit): End {
         // The http(s) form of the URL: OkHttp upgrades it to ws(s), and DeviceAuth's same-origin check sees it.
-        val request = auth.authorize(origin, Request.Builder().url("$origin/ws").build())
+        val request = try {
+            auth.authorize(origin, Request.Builder().url("$origin/ws").build())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return End(false, 0)
+        }
         if (request.header("Authorization") == null) return End(false, 0)
-        val events = Channel<Event>(Channel.UNLIMITED)
+        val events = Channel<Event>(INBOUND_CAPACITY)
         val socket = http.newWebSocket(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    events.trySend(Event.Opened)
+                    offer(webSocket, events, Event.Opened)
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    events.trySend(Event.Text(text))
+                    offer(webSocket, events, Event.Text(text))
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     webSocket.close(NORMAL_CLOSE, null)
-                    events.trySend(Event.Ended(code, null))
+                    offer(webSocket, events, Event.Ended(code, null))
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    events.trySend(Event.Ended(code, null))
+                    offer(webSocket, events, Event.Ended(code, null))
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    events.trySend(Event.Ended(null, response?.code))
+                    offer(webSocket, events, Event.Ended(null, response?.code))
                 }
             },
         )
@@ -132,6 +150,14 @@ class WatchSocket(
         }
     }
 
+    /** A stalled collector must not grow memory: on overflow drop the socket; the loop then backs off and reconnects. */
+    private fun offer(webSocket: WebSocket, events: Channel<Event>, event: Event) {
+        if (events.trySend(event).isFailure) {
+            webSocket.cancel()
+            events.close()
+        }
+    }
+
     /** 1, 2, 4 … s capped at 60 s, ±20 % jitter. */
     private fun backoffMs(attempt: Int): Long {
         val base = min(MAX_BACKOFF_MS, BASE_BACKOFF_MS shl min(attempt - 1, 10))
@@ -139,6 +165,7 @@ class WatchSocket(
     }
 
     private companion object {
+        const val INBOUND_CAPACITY = 256
         const val PING_S = 30L
         const val BASE_BACKOFF_MS = 1_000L
         const val MAX_BACKOFF_MS = 60_000L

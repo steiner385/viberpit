@@ -37,6 +37,13 @@ class WatchFrameTest {
         assertTrue(clear.payload.isClear)
     }
 
+    @Test fun attentionWithPresentButUnsafeIdIsDropped() {
+        assertNull(WatchFrame.parse("""{"type":"attention","kind":"needs_input","tag":"t","sessionId":".."}"""))
+        assertNull(WatchFrame.parse("""{"type":"attention","kind":"permission_needed","tag":"t","sessionId":"s","permId":"."}"""))
+        assertNull(WatchFrame.parse("""{"type":"attention","kind":"needs_input","tag":"t","sessionId":""}"""))
+        assertTrue(WatchFrame.parse("""{"type":"attention","kind":"needs_input","tag":"t"}""") is WatchFrame.Attention)
+    }
+
     @Test fun unknownOrMalformedIsNull() {
         assertNull(WatchFrame.parse("""{"type":"mystery"}"""))
         assertNull(WatchFrame.parse("not json"))
