@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useSessionDraft, NEW_SESSION_DRAFT_ID } from '@/features/sessions/composer/useSessionDraft'
+import { appendShared, useSessionDraft, NEW_SESSION_DRAFT_ID, type DraftAttachment } from '@/features/sessions/composer/useSessionDraft'
 import { Sparkles, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { GithubRepo } from '@/api/hooks'
@@ -15,7 +15,7 @@ import { getDispatchToggle, setDispatchToggle } from '@/lib/dispatchToggles'
 import { caretLineEdges } from '@/lib/caretLineEdges'
 import { DISPATCH_PROMPT_ID } from '@/lib/detachKeyGuard'
 import { isGatedTier, modelName } from '@/session/modelName'
-import { useImageAttachments } from '@/features/sessions/composer/useImageAttachments'
+import { toastRefused, useImageAttachments } from '@/features/sessions/composer/useImageAttachments'
 import { AttachmentChips } from '@/features/sessions/composer/AttachmentChips'
 import { MicButton } from '@/features/sessions/composer/MicButton'
 import { PlusMenu, type PlusMenuEntry } from '@/features/sessions/composer/PlusMenu'
@@ -24,9 +24,11 @@ import { DispatchError } from './dispatchError'
 import { useRepoSuggestion, type UseRepoSuggestionOptions } from './useRepoSuggestion'
 import { Checkbox } from '@/ui/Checkbox'
 
-/** What the shell asks the bar to set up from outside (⌘K): a preset to select
- *  (D-14), or a repo and branch to start on (D-19). A fresh object per request. */
+/** What the shell asks the bar to set up from outside: a preset to select (⌘K, D-14),
+ *  a repo and branch to start on (⌘K, D-19), or a share from another app (text and
+ *  already-uploaded attachments). A fresh object per request. */
 export type DispatchRequest = { kind: 'preset'; id: string } | { kind: 'branch'; repo: string; branch: string }
+  | { kind: 'share'; text: string; attachments: DraftAttachment[] }
 
 export interface DispatchBarProps {
   repos: GithubRepo[]
@@ -336,15 +338,22 @@ export function DispatchBar({
     if (p.initialPrompt && text.trim() === '') setText(p.initialPrompt)
   }
 
-  // ⌘K's requests, taken while rendering, once per request object: a branch at once;
-  // "New session from preset: <name>" as soon as the list holds it (an empty list may
-  // still be loading). The effect only tells the shell it can drop the request.
+  // Outside requests, taken while rendering, once per request object: a branch at once;
+  // a share at once — its text after the prompt (`appendShared`), its attachments
+  // adopted, not persisted (see the draft above); "New session from preset: <name>" as
+  // soon as the list holds it (an empty list may still be loading). The effects tell
+  // the shell it can drop the request and the user what the attachment cap refused.
   const [takenRequest, setTakenRequest] = useState<DispatchRequest | null>(null)
+  const [refused, setRefused] = useState<[number] | null>(null)
   if (dispatchRequest && dispatchRequest !== takenRequest) {
     if (dispatchRequest.kind === 'branch') {
       setTakenRequest(dispatchRequest)
       setRepo(dispatchRequest.repo)
       setBranchPick(dispatchRequest)
+    } else if (dispatchRequest.kind === 'share') {
+      setTakenRequest(dispatchRequest)
+      setText(appendShared(text, dispatchRequest.text))
+      setRefused([att.adopt(dispatchRequest.attachments)])
     } else {
       const p = presets.find((x) => x.id === dispatchRequest.id)
       if (p || presets.length > 0) {
@@ -356,6 +365,7 @@ export function DispatchBar({
   useEffect(() => {
     if (takenRequest) onDispatchRequestHandled?.()
   }, [takenRequest, onDispatchRequestHandled])
+  useEffect(() => { if (refused) toastRefused(refused[0]) }, [refused])
 
   /** Insert a template's server-rendered text at the caret, replacing any selection.
    *  Variables take their declared defaults; an unset one stays as `{{name}}`. */

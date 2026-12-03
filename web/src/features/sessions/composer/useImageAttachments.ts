@@ -1,7 +1,9 @@
 // web/src/features/sessions/composer/useImageAttachments.ts
 import { useCallback, useState } from 'react'
 import type { AgentEngine } from '@/api/types'
+import { toast } from 'sonner'
 import { maybeConvertHeic } from './heicConvert'
+import type { DraftAttachment } from './useSessionDraft'
 
 export const ALLOWED = [
   'image/png', 'image/jpeg', 'image/gif', 'image/webp',
@@ -29,67 +31,65 @@ export type Attachment = {
 let _tmpId = 0
 const _nextKey = () => `att-${_tmpId++}`
 
+// Error chips never render a thumbnail (see AttachmentChips), so only a
+// successful upload allocates an object URL — no orphaned blob: URLs.
+const _failed = (file: File, error: string): Attachment =>
+  ({ key: _nextKey(), mime: file.type, name: file.name, previewUrl: '', error })
+
+/** A chip for an attachment already uploaded — a restored draft, a shared payload. */
+export const draftChip = (a: DraftAttachment): Attachment =>
+  ({ key: _nextKey(), id: a.id, mime: a.mime, name: a.name, previewUrl: `/api/attachments/${a.id}` })
+
+/** The one-line notice for attachments refused past `MAX_IMAGES`. */
+export const toastRefused = (n: number) => {
+  if (n) toast(`${n} file${n > 1 ? 's' : ''} not attached (max ${MAX_IMAGES})`)
+}
+
+/** One file through the gates (HEIC conversion, `ALLOWED`, the engine, `MAX_BYTES`)
+ *  and `POST /api/attachments`. A refusal or failure comes back as `error`. */
+export async function uploadAttachmentFile(original: File, opts?: { engine?: AgentEngine }): Promise<Attachment> {
+  let file: File
+  try {
+    file = await maybeConvertHeic(original)
+  } catch {
+    return _failed(original, 'Couldn’t read photo')
+  }
+  if (!ALLOWED.includes(file.type)) return _failed(file, 'Unsupported file type')
+  if (opts?.engine === 'codex' && CODEX_UNSUPPORTED.has(file.type)) return _failed(file, 'Not supported by Codex sessions')
+  if (file.size > MAX_BYTES) return _failed(file, 'File too large (max 10 MB)')
+  try {
+    const form = new FormData()
+    form.append('file', file)
+    const resp = await fetch('/api/attachments', { method: 'POST', body: form })
+    if (!resp.ok) throw new Error('upload failed')
+    const ref = await resp.json()
+    return {
+      key: _nextKey(), id: ref.id, mime: ref.mediaType || file.type,
+      name: ref.filename || file.name, previewUrl: URL.createObjectURL(file) }
+  } catch {
+    return _failed(file, 'Upload failed')
+  }
+}
+
 export function useImageAttachments(initial?: Attachment[], opts?: { engine?: AgentEngine }) {
   const [attachments, setAttachments] = useState<Attachment[]>(initial ?? [])
-  const unsupportedForEngine = opts?.engine === 'codex' ? CODEX_UNSUPPORTED : undefined
+  const engine = opts?.engine
 
   const addFiles = useCallback(async (files: FileList | File[]) => {
-    const list = Array.from(files)
     let accepted = attachments.length
-    for (const original of list) {
-      if (accepted >= MAX_IMAGES) break
-      let file: File
-      try {
-        file = await maybeConvertHeic(original)
-      } catch {
-        setAttachments((a) => [...a, {
-          key: _nextKey(), mime: original.type, name: original.name,
-          previewUrl: '', error: 'Couldn’t read photo' }])
-        accepted++
-        continue
-      }
-      // Error chips never render a thumbnail (see AttachmentChips), so only a
-      // successful upload allocates an object URL — no orphaned blob: URLs.
-      if (!ALLOWED.includes(file.type)) {
-        setAttachments((a) => [...a, {
-          key: _nextKey(), mime: file.type, name: file.name,
-          previewUrl: '', error: 'Unsupported file type' }])
-        accepted++
-        continue
-      }
-      if (unsupportedForEngine?.has(file.type)) {
-        setAttachments((a) => [...a, {
-          key: _nextKey(), mime: file.type, name: file.name,
-          previewUrl: '', error: 'Not supported by Codex sessions' }])
-        accepted++
-        continue
-      }
-      if (file.size > MAX_BYTES) {
-        setAttachments((a) => [...a, {
-          key: _nextKey(), mime: file.type, name: file.name,
-          previewUrl: '', error: 'File too large (max 10 MB)' }])
-        accepted++
-        continue
-      }
-      const key = _nextKey()
-      try {
-        const form = new FormData()
-        form.append('file', file)
-        const resp = await fetch('/api/attachments', { method: 'POST', body: form })
-        if (!resp.ok) throw new Error('upload failed')
-        const ref = await resp.json()
-        setAttachments((a) => [...a, {
-          key, id: ref.id, mime: ref.mediaType || file.type,
-          name: ref.filename || file.name, previewUrl: URL.createObjectURL(file) }])
-        accepted++
-      } catch {
-        setAttachments((a) => [...a, {
-          key, mime: file.type, name: file.name,
-          previewUrl: '', error: 'Upload failed' }])
-        accepted++
-      }
+    for (const file of Array.from(files)) {
+      if (accepted++ >= MAX_IMAGES) break
+      const a = await uploadAttachmentFile(file, { engine })
+      setAttachments((x) => [...x, a])
     }
-  }, [attachments.length, unsupportedForEngine])
+  }, [attachments.length, engine])
+
+  /** Add already-uploaded refs up to `MAX_IMAGES`; returns how many were refused. */
+  const adopt = useCallback((refs: DraftAttachment[]): number => {
+    const taken = refs.slice(0, Math.max(0, MAX_IMAGES - attachments.length))
+    setAttachments((x) => [...x, ...taken.map(draftChip)])
+    return refs.length - taken.length
+  }, [attachments.length])
 
   const remove = useCallback((key: string) => {
     setAttachments((a) => {
@@ -111,5 +111,5 @@ export function useImageAttachments(initial?: Attachment[], opts?: { engine?: Ag
       .map((a) => a.id as string),
     [attachments])
 
-  return { attachments, addFiles, remove, clear, refs }
+  return { attachments, addFiles, adopt, remove, clear, refs }
 }
