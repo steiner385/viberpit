@@ -56,6 +56,18 @@ class PrDoctor:
                          "re-enqueues an armed PR that was silently dropped from the queue."),
         ConfigField(key="auto_fix_failing_ci", label="Auto-fix failing CI",
                     type="bool", default=True, help="Spawns a session to fix failing CI jobs."),
+        ConfigField(key="auto_fix_queue_group_failures", label="Auto-fix merge-queue group failures",
+                    type="bool", default=True,
+                    help="When a PR that is green on its own head breaks its merge-queue "
+                         "group, find the culprit and spawn a fix session on its branch. "
+                         "Innocent PRs in the group are left alone."),
+        ConfigField(key="queue_group_mutate_queue", label="Let PR Doctor dequeue and re-queue",
+                    type="bool", default=True,
+                    help="Allows the merge-queue moves a group failure calls for: dequeue "
+                         "the culprit so innocent PRs merge, re-queue once to rule out a "
+                         "flake, and re-queue half a batch to split it. Never moves a "
+                         "hold:human PR. Turn off for a repo whose queue mutations must "
+                         "go through a lock."),
         ConfigField(key="auto_resolve_conflicts", label="Auto-resolve merge conflicts",
                     type="bool", default=False, help="Risky — spawns a session to rebase/resolve."),
         ConfigField(key="auto_fix_comment_commands", label="Auto-fix @claude review comments",

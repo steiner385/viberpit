@@ -1,0 +1,445 @@
+"""PR Doctor merge-queue group failures (#3617): pure attribution + planning, the
+GraphQL parse, and the orchestrator's per-repo handler driven with fakes."""
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from server.automations import pr_doctor_engine as engine
+from server.automations import pr_doctor_queue as q
+from server.github.pr_status import PullRequestInfo
+from server.sessions.orchestrator import SessionOrchestrator
+
+REPO = "o/r"
+
+
+def _e(number, position, *, group="g1", head=None, failed=(), pending=False, paths=(),
+       files=(), hold=False):
+    return q.GroupEntry(number=number, position=position, state="AWAITING_CHECKS",
+                        group_sha=group, head_sha=head or f"h{number}",
+                        head_ref=f"feat/{number}", node_id=f"PR_{number}",
+                        failed_jobs=tuple(failed), pending=pending,
+                        failure_paths=tuple(paths), files=tuple(files), human_hold=hold)
+
+
+def _snap(*entries, main_failed=()):
+    return q.QueueSnapshot(REPO, tuple(entries), main_sha="m",
+                           main_failed_jobs=frozenset(main_failed))
+
+
+# --- attribute ----------------------------------------------------------------
+
+def test_no_failed_group_is_no_attribution():
+    assert q.attribute(_snap(_e(1, 1), _e(2, 2, pending=True))) is None
+
+
+def test_first_failing_entry_behind_passed_groups_is_the_culprit():
+    # #1's group passed, so main+#1 is green: #2 (its own group) broke it, and #3
+    # (behind, failing only because it stacks on #2) is innocent.
+    snap = _snap(_e(1, 1, group="g1"), _e(2, 2, group="g2", failed=["test: server (1/2)"]),
+                 _e(3, 3, group="g3", failed=["test: server (1/2)"]))
+    att = q.attribute(snap)
+    assert (att.verdict, att.culprit, att.evidence) == (q.CULPRIT, 2, q.ISOLATED)
+    assert att.candidates == (2,) and att.innocent == (3,)
+    assert att.jobs == ("test: server (1/2)",)
+
+
+def test_main_red_on_the_same_jobs_blames_no_pr():
+    snap = _snap(_e(1, 1, failed=["server"]), _e(2, 2, failed=["server"]),
+                 main_failed=["server"])
+    att = q.attribute(snap)
+    assert att.verdict == q.MAIN and att.culprit is None
+    assert set(att.innocent) == {1, 2}
+
+
+def test_rollup_only_red_is_not_a_failure():
+    assert q.failed_group_jobs([("CI / ci-gate", "failure"), ("server", "success")]) == ()
+
+
+def test_batch_member_whose_diff_touches_the_failing_test_is_blamed():
+    red = {"failed": ["server"], "paths": ["server/tests/test_users.py"]}
+    snap = _snap(
+        _e(1, 1, group="g", files=["docs/a.md"], **red),
+        _e(2, 2, group="g", files=["server/routes/users.py"], **red),
+        _e(3, 3, group="g", files=["web/x.ts"], **red))
+    att = q.attribute(snap)
+    assert (att.verdict, att.culprit, att.evidence) == (q.CULPRIT, 2, q.FILES)
+    assert att.innocent == (1, 3)
+
+
+def test_two_diffs_touching_the_failure_is_a_pair_fixed_on_the_later():
+    red = {"failed": ["server"], "paths": ["server/tests/test_users.py"]}
+    snap = _snap(
+        _e(1, 1, group="g", files=["server/routes/users.py"], **red),
+        _e(2, 2, group="g", files=["server/tests/test_users.py"], **red))
+    att = q.attribute(snap)
+    assert (att.verdict, att.culprit, att.earlier) == (q.PAIR, 2, 1)
+
+
+def test_batch_without_evidence_is_unknown():
+    snap = _snap(*(_e(n, n, group="g", failed=["x"]) for n in (1, 2, 3)))
+    att = q.attribute(snap)
+    assert att.verdict == q.UNKNOWN and att.candidates == (1, 2, 3)
+
+
+def test_entry_ahead_still_running_stays_a_suspect():
+    snap = _snap(_e(1, 1, group="g1"), _e(2, 2, group="g2", pending=True),
+                 _e(3, 3, group="g3", failed=["x"]))
+    assert q.attribute(snap).candidates == (2, 3)
+
+
+def test_overlap_score_matches_stems():
+    assert q.overlap_score(("a/foo.ts",), ("b/foo.test.ts",)) == 1
+    assert q.overlap_score(("a/foo.ts",), ("a/foo.ts",)) == 2
+    assert q.overlap_score(("a/index.ts",), ("b/index.test.ts",)) == 0
+
+
+# --- plan_group ---------------------------------------------------------------
+
+def _culprit_snap(group="g2"):
+    return _snap(_e(1, 1, group="g1"), _e(2, 2, group=group, failed=["server"]),
+                 _e(3, 3, group="g3", failed=["server"]))
+
+
+def test_isolated_culprit_without_mutation_is_fixed_straight_away():
+    snap = _culprit_snap()
+    plan = q.plan_group(q.attribute(snap), snap, {}, mutate=False)
+    assert plan.fix == 2 and plan.dequeue == () and plan.requeue == () and plan.report
+
+
+def test_isolated_culprit_is_requeued_once_then_fixed_and_dequeued():
+    snap = _culprit_snap()
+    att = q.attribute(snap)
+    first = q.plan_group(att, snap, {}, mutate=True)
+    assert first.requeue == (2,) and first.probe == 2 and first.fix is None
+    mem = q.Memory({})
+    mem.add_probe(snap.entries[1], att.group_sha, att.jobs, "t")
+    mem.mark_reported(att.group_sha)
+    # Same group still showing: waiting on the retry, nothing reported again.
+    waiting = q.plan_group(att, snap, mem.row, mutate=True)
+    assert waiting.fix is None and waiting.requeue == () and not waiting.report
+    # The retry failed again at the same head (new group): a real break.
+    again = _culprit_snap(group="g2b")
+    second = q.plan_group(q.attribute(again), again, mem.row, mutate=True)
+    assert second.fix == 2 and second.dequeue == (2,) and second.report
+
+
+def test_file_evidence_skips_the_flake_probe():
+    snap = _snap(_e(1, 1, group="g1"),
+                 _e(2, 2, group="g2", failed=["server"], paths=["a/foo.test.ts"],
+                    files=["a/foo.ts"]))
+    plan = q.plan_group(q.attribute(snap), snap, {}, mutate=True)
+    assert plan.fix == 2 and plan.dequeue == (2,) and plan.probe is None
+
+
+def test_held_culprit_is_fixed_but_never_moved_in_the_queue():
+    snap = _snap(_e(1, 1, group="g1"), _e(2, 2, group="g2", failed=["server"], hold=True))
+    plan = q.plan_group(q.attribute(snap), snap, {}, mutate=True)
+    assert plan.fix == 2 and plan.requeue == () and plan.dequeue == () and plan.probe is None
+
+
+def test_main_verdict_plans_nothing_but_a_report():
+    snap = _snap(_e(1, 1, failed=["server"]), main_failed=["server"])
+    plan = q.plan_group(q.attribute(snap), snap, {}, mutate=True)
+    assert plan.report and plan.fix is None and plan.requeue == () and plan.dequeue == ()
+
+
+def test_unknown_batch_requeues_the_later_half_once_and_never_a_held_pr():
+    snap = _snap(_e(1, 1, group="g", failed=["x"]), _e(2, 2, group="g", failed=["x"]),
+                 _e(3, 3, group="g", failed=["x"], hold=True),
+                 _e(4, 4, group="g", failed=["x"]))
+    att = q.attribute(snap)
+    assert q.plan_group(att, snap, {}, mutate=True).requeue == (4,)
+    assert q.plan_group(att, snap, {"reported": ["g"]}, mutate=True).requeue == ()
+    assert q.plan_group(att, snap, {}, mutate=False).requeue == ()
+
+
+def test_flake_is_a_probe_whose_retry_passed_at_the_same_head():
+    mem = {"probes": {"2": {"head": "h2", "group": "g2", "jobs": ["server"]}}}
+    passed = _snap(_e(1, 1, group="g1"), _e(2, 2, group="g2b"))
+    assert q.flakes_from(passed, mem, {}) == [{"pr": 2, "head": "h2", "jobs": ["server"]}]
+    still = _snap(_e(2, 2, group="g2", failed=["server"]))
+    assert q.flakes_from(still, mem, {}) == []
+    assert q.flakes_from(_snap(), mem, {2: "h2"})[0]["pr"] == 2  # merged unchanged
+    assert q.stale_probes(_snap(), mem, {2: "other"}) == ["2"]
+
+
+def test_memory_is_bounded():
+    mem = q.Memory({})
+    for i in range(q.MAX_REPORTED + 5):
+        mem.mark_reported(f"g{i}")
+    assert len(mem.row["reported"]) == q.MAX_REPORTED
+    for i in range(q.MAX_FLAKES + 5):
+        mem.add_flake({"pr": i}, "t")
+    assert len(mem.row["flakes"]) == q.MAX_FLAKES
+
+
+def test_attributed_pr_only_names_a_blamed_pr():
+    snap = _culprit_snap()
+    mem = q.Memory({})
+    mem.attribute_jobs(q.attribute(snap), "t")
+    assert q.attributed_pr(mem.row, "CI / server") == 2
+    main = _snap(_e(1, 1, failed=["server"]), main_failed=["server"])
+    mem.attribute_jobs(q.attribute(main), "t")
+    assert q.attributed_pr(mem.row, "server") is None
+    assert q.attributed_pr(None, "server") is None
+
+
+def test_describe_names_culprit_and_action():
+    snap = _culprit_snap()
+    att = q.attribute(snap)
+    text = q.describe(REPO, att, q.plan_group(att, snap, {}, mutate=False), mutate=False)
+    assert "caused by #2" in text and "fixing #2" in text and "1 other PR(s) cleared" in text
+
+
+# --- GraphQL --------------------------------------------------------------------
+
+def test_query_is_balanced_and_names_the_repo():
+    text = q.build_queue_query("cairnea/KinDash")
+    assert text.count("{") == text.count("}")
+    assert 'owner: "cairnea"' in text and "mergeQueue" in text and "annotations" in text
+
+
+def test_parse_queue_response():
+    def run(name, conclusion, status="COMPLETED", paths=()):
+        return {"__typename": "CheckRun", "name": name, "status": status,
+                "conclusion": conclusion,
+                "annotations": {"nodes": [{"path": p} for p in paths]}}
+
+    resp = {"data": {"repository": {
+        "defaultBranchRef": {"target": {"oid": "m1", "statusCheckRollup": {"contexts": {
+            "nodes": [run("lint", "FAILURE"), run("server", "SUCCESS")]}}}},
+        "mergeQueue": {"entries": {"nodes": [
+            {"position": 1, "state": "MERGEABLE",
+             "headCommit": {"oid": "g1", "statusCheckRollup": {"contexts": {"nodes": [
+                 run("server", "SUCCESS")]}}},
+             "pullRequest": {"id": "PR_a", "number": 10, "headRefOid": "h10",
+                             "headRefName": "feat/a", "labels": {"nodes": []},
+                             "files": {"nodes": [{"path": "a.py"}]}}},
+            {"position": 2, "state": "UNMERGEABLE",
+             "headCommit": {"oid": "g2", "statusCheckRollup": {"contexts": {"nodes": [
+                 run("CI / test: server (1/2)", "FAILURE",
+                     paths=["server/tests/test_x.py", ".github/workflows/ci.yml"]),
+                 run("CI / ci-gate", "FAILURE"),
+                 run("web", None, status="IN_PROGRESS"),
+                 {"__typename": "StatusContext", "context": "legacy", "state": "PENDING"}]}}},
+             "pullRequest": {"id": "PR_b", "number": 11, "headRefOid": "h11",
+                             "headRefName": "feat/b",
+                             "labels": {"nodes": [{"name": "hold:human"}]},
+                             "files": {"nodes": [{"path": "server/x.py"}]}}},
+            {"position": 3, "state": "QUEUED", "headCommit": None, "pullRequest": None},
+        ]}}}}}
+    snap = q.parse_queue_response(resp, REPO)
+    assert snap.main_sha == "m1" and snap.main_failed_jobs == frozenset({"lint"})
+    first, second = snap.entries
+    assert first.passed and first.files == ("a.py",) and first.node_id == "PR_a"
+    assert second.failed_jobs == ("test: server (1/2)",)
+    assert second.failure_paths == ("server/tests/test_x.py",)
+    assert second.pending and second.human_hold and not second.passed
+
+
+def test_parse_tolerates_an_empty_answer():
+    snap = q.parse_queue_response({}, REPO)
+    assert snap.entries == () and snap.main_failed_jobs == frozenset()
+
+
+def test_session_fix_kind_is_gated_by_its_own_flag_and_attempt_cap():
+    cfg = {"auto_fix_queue_group_failures": True, "max_attempts": 2}
+    assert isinstance(engine.plan_recovery(q.KIND, "auto", cfg, {}), engine.SessionFix)
+    assert isinstance(engine.plan_recovery(q.KIND, "auto", {}, {}), engine.Propose)
+    assert isinstance(engine.plan_recovery(q.KIND, "auto", cfg, {"total_attempts": 2}),
+                      engine.GiveUp)
+
+
+def test_prompt_names_the_jobs_and_the_pair_partner():
+    from server.sessions.pr_fix import build_queue_group_fix_prompt
+    pr = PullRequestInfo(number=2, url="u", state="open", checks="passing", title="t",
+                         head_ref="feat/2", in_merge_queue=True, auto_merge_enabled=True)
+    text = build_queue_group_fix_prompt(REPO, pr, jobs=("server",), paths=("a/b.py",),
+                                        earlier=1, group_sha="abcdef0123456789")
+    assert "`server`" in text and "o/r#1" in text and "`a/b.py`" in text
+    assert "abcdef012345" in text and "HEAD:feat/2" in text
+
+
+# --- orchestrator wiring ----------------------------------------------------------
+
+class _Ctx:
+    def __init__(self):
+        self.states: dict[str, dict] = {}
+        self.events: list[dict] = []
+
+    async def get_target_state(self, target):
+        return dict(self.states.get(target) or {})
+
+    async def set_target_state(self, target, state):
+        self.states[target] = dict(state)
+
+    async def compare_target_state(self, target, expected, state, **_kw):
+        self.states[target] = dict(state)
+        return True
+
+    async def emit(self, level, summary, *, kind=None, target=None, session_id=None,
+                   detail=None):
+        self.events.append({"level": level, "summary": summary, "kind": kind,
+                            "target": target, "detail": detail})
+
+
+class _Orch:
+    _pr_doctor_queue_repo = SessionOrchestrator._pr_doctor_queue_repo
+    _pr_doctor_queue_fix = SessionOrchestrator._pr_doctor_queue_fix
+    _pr_doctor_give_up = SessionOrchestrator._pr_doctor_give_up
+    _pr_doctor_report_skip = SessionOrchestrator._pr_doctor_report_skip
+
+    def __init__(self, snaps, prs):
+        self._snaps = list(snaps)
+        self._prs = {p.head_ref: p for p in prs}
+        self._pr_doctor_ctx = _Ctx()
+        self._cicd_ctx = _Ctx()
+        self.mutations: list[tuple[str, int]] = []
+        self.fixes: list[dict] = []
+
+    async def _pr_doctor_queue_snapshot(self, repo):
+        return self._snaps.pop(0) if len(self._snaps) > 1 else self._snaps[0]
+
+    async def _backlog_pr_doctor_active(self, repo):
+        return True
+
+    async def _pr_autofix_paused_session(self, repo, branch):
+        return None
+
+    def _pr_doctor_owning_rec(self, repo, branch):
+        return None
+
+    def _pr_doctor_info_for(self, repo, branch):
+        return self._prs.get(branch)
+
+    async def _pr_doctor_queue_mutation(self, repo, entry, op):
+        self.mutations.append((op, entry.number))
+        return True
+
+    async def _pr_doctor_session_fix(self, repo, branch, info, kind, rec, *,
+                                     expected_state=None, recheck_live=False, queue=None):
+        target = f"{repo}#{info.number}"
+        state = engine.record_attempt(engine.apply_rearm(expected_state or {}, info),
+                                      engine.SessionFix(kind), info.head_sha)
+        self._pr_doctor_ctx.states[target] = state
+        self.fixes.append({"target": target, "kind": kind, "queue": queue})
+        return "spawned", "s1", None
+
+    async def tick(self, config, mode="auto"):
+        prs = list(self._prs.values())
+        row = await self._cicd_ctx.get_target_state(q.row_key(REPO))
+        await self._pr_doctor_queue_repo(REPO, prs, mode, config, row)
+
+
+def _info(number, head=None, state="open"):
+    return PullRequestInfo(number=number, url=f"https://github.com/o/r/pull/{number}",
+                           state=state, checks="passing", title=f"pr {number}",
+                           head_sha=head or f"h{number}", head_ref=f"feat/{number}",
+                           in_merge_queue=True, auto_merge_enabled=True)
+
+
+CFG = {"auto_fix_queue_group_failures": True, "max_attempts": 3}
+
+
+@pytest.mark.asyncio
+async def test_culprit_gets_a_fix_session_and_is_dequeued_innocents_untouched():
+    snap = _culprit_snap()
+    orch = _Orch([snap], [_info(1), _info(2), _info(3)])
+    await orch.tick({**CFG, "queue_group_mutate_queue": False})
+    assert [f["target"] for f in orch.fixes] == ["o/r#2"]
+    assert orch.fixes[0]["kind"] == q.KIND and orch.fixes[0]["queue"]["jobs"] == ("server",)
+    assert orch.mutations == []  # mutation toggle off: the fix's own push dequeues it
+    reports = [e for e in orch._pr_doctor_ctx.events if e["kind"] == q.KIND]
+    assert len(reports) == 1 and reports[0]["target"] == "o/r#2"
+    assert reports[0]["detail"]["innocent"] == [3]
+    assert not any(e["target"] in ("o/r#1", "o/r#3") for e in orch._pr_doctor_ctx.events)
+    row = orch._cicd_ctx.states[q.row_key(REPO)]
+    assert row["innocent"] == [3] and q.attributed_pr(row, "server") == 2
+
+    # Same group next sweep: no second report, no second session (per-head dedupe).
+    await orch.tick({**CFG, "queue_group_mutate_queue": False})
+    assert len(orch.fixes) == 1
+    assert len([e for e in orch._pr_doctor_ctx.events if e["kind"] == q.KIND]) == 1
+
+
+@pytest.mark.asyncio
+async def test_culprit_with_evidence_is_dequeued_when_mutation_is_allowed():
+    snap = _snap(_e(1, 1, group="g1"),
+                 _e(2, 2, group="g2", failed=["server"], paths=["a/foo.test.ts"],
+                    files=["a/foo.ts"]))
+    orch = _Orch([snap], [_info(1), _info(2)])
+    await orch.tick({**CFG, "queue_group_mutate_queue": True})
+    assert [f["target"] for f in orch.fixes] == ["o/r#2"]
+    assert orch.mutations == [("dequeue", 2)]
+
+
+@pytest.mark.asyncio
+async def test_main_regression_blames_no_pr():
+    snap = _snap(_e(1, 1, failed=["server"]), _e(2, 2, failed=["server"]),
+                 main_failed=["server"])
+    orch = _Orch([snap], [_info(1), _info(2)])
+    await orch.tick({**CFG, "queue_group_mutate_queue": True})
+    assert orch.fixes == [] and orch.mutations == []
+    (report,) = [e for e in orch._pr_doctor_ctx.events if e["kind"] == q.KIND]
+    assert report["target"] == REPO and report["detail"]["verdict"] == q.MAIN
+    assert q.attributed_pr(orch._cicd_ctx.states[q.row_key(REPO)], "server") is None
+
+
+@pytest.mark.asyncio
+async def test_flaky_group_failure_is_requeued_once_and_recorded():
+    failing = _culprit_snap()
+    passed = _snap(_e(1, 1, group="g1"), _e(2, 2, group="g2b"), _e(3, 3, group="g3b"))
+    orch = _Orch([failing, failing, passed], [_info(1), _info(2), _info(3)])
+    cfg = {**CFG, "queue_group_mutate_queue": True}
+    await orch.tick(cfg)
+    assert orch.mutations == [("dequeue", 2), ("enqueue", 2)] and orch.fixes == []
+    await orch.tick(cfg)  # retry still running: no second re-queue
+    assert orch.mutations == [("dequeue", 2), ("enqueue", 2)]
+    await orch.tick(cfg)  # retry passed with no change: a flake
+    assert orch.fixes == []
+    flakes = [e for e in orch._pr_doctor_ctx.events if e["kind"] == "queue_flake"]
+    assert len(flakes) == 1 and flakes[0]["target"] == "o/r#2"
+    assert [e["kind"] for e in orch._cicd_ctx.events] == ["queue_flake"]
+    row = orch._cicd_ctx.states[q.row_key(REPO)]
+    assert row["flakes"][0]["pr"] == 2 and not row.get("probes")
+
+
+@pytest.mark.asyncio
+async def test_max_attempts_is_respected_with_a_single_gave_up():
+    orch = _Orch([_culprit_snap()], [_info(1), _info(2), _info(3)])
+    orch._pr_doctor_ctx.states["o/r#2"] = {"total_attempts": 3}
+    for _ in range(3):
+        await orch.tick({**CFG, "queue_group_mutate_queue": False})
+    assert orch.fixes == []
+    gave_up = [e for e in orch._pr_doctor_ctx.events if e["kind"] == "gave_up"]
+    assert len(gave_up) == 1 and gave_up[0]["target"] == "o/r#2"
+
+
+@pytest.mark.asyncio
+async def test_propose_mode_never_spawns():
+    orch = _Orch([_culprit_snap()], [_info(1), _info(2), _info(3)])
+    await orch.tick({**CFG, "queue_group_mutate_queue": True}, mode="propose")
+    assert orch.fixes == [] and orch.mutations == []
+    assert any(e["kind"] == "skipped" and "proposed" in e["summary"]
+               for e in orch._pr_doctor_ctx.events)
+
+
+@pytest.mark.asyncio
+async def test_stale_cache_head_defers_the_fix():
+    orch = _Orch([_culprit_snap()], [_info(1), _info(2, head="older"), _info(3)])
+    await orch.tick({**CFG, "queue_group_mutate_queue": False})
+    assert orch.fixes == []
+
+
+def test_entry_is_frozen():
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        _e(1, 1).number = 2  # type: ignore[misc]
+
+
+def test_config_defaults_turn_the_kind_and_queue_moves_on():
+    from server.automations.pr_doctor import PrDoctor
+    defaults = {f.key: f.default for f in PrDoctor.config_schema}
+    assert defaults["auto_fix_queue_group_failures"] is True
+    assert defaults["queue_group_mutate_queue"] is True

@@ -104,6 +104,26 @@ flaky-test / advisory-check findings but does not autonomously rewrite workflows
   unparseable output) they fail closed with 409 `PR_HUMAN_HOLD_UNKNOWN`. Disable auto-merge is always
   allowed. The SDLC synthesizer's auto-merge arm also goes through `ready_merge`, so it is refused on a held PR or one whose hold state is unknown: it records `outcome: "refused"` and retries after `ARM_REFUSED_RETRY_S`, and each arm costs one extra label read. Each attempt, refused or not, writes a `pr.merge`, `pr.auto_merge_disabled` or
   `pr.ready_merge` audit row, and neither new route is on the Assistant's allowlist.
+- **Merge-queue group failures (#3617).** A PR green on its own head can still break its
+  merge-queue group, and then every PR in the group reads "Queue group failed". Each PR Doctor sweep
+  reads the queue of any repo with such a PR (one GraphQL call: entries, group checks with their
+  annotation paths, changed files, main's head checks) and attributes the failure
+  (`server/automations/pr_doctor_queue.py`). The queue already bisects: entry *k* is tested as main
+  plus entries 1..k, so a passed group ahead proves those PRs innocent. The first failing entry is
+  the culprit unless it shares a batch or sits behind an entry still running; then the PR whose diff
+  touches the failing paths is blamed, two such PRs are a semantic conflict fixed on the later one,
+  and no evidence means half the batch is re-queued to split it. Jobs also red on main blame no PR.
+  The culprit gets a `queue_group_failed` fix session on its own branch, gated by
+  **Auto-fix merge-queue group failures** (default on) and the usual `max_attempts` / single
+  `gave_up`. One feed event per group names the culprit and the action. Innocent PRs get no
+  event and show `queue-blocked` on the Pipeline page instead of failed. Queue moves (dequeue the
+  culprit, re-queue it once to rule out a flake, split a batch) need **Let PR Doctor dequeue and
+  re-queue**, on by default (owner decision, 2026-12-03), and never touch a `hold:human` PR. This
+  departs from the CI/CD Doctor spec's no-queue-mutation rule for PR Doctor only; CI/CD Doctor
+  still never mutates the queue. Turned off, the fix session's push takes the culprit out of the
+  queue instead. A retry that passes unchanged is
+  recorded as a flake. Verdicts live in CI/CD Doctor's `queue-attribution:<repo>` target state,
+  so its systemic-red loop reports a red it would call `unknown` as `poisoner` naming that PR.
 - Known open gaps: #838 (cicd ingest drops whole batches on `ci_job` PK collisions — needs a
   dialect-agnostic upsert); #821/#822/#823 (serialize + cap + speed up the self-hosted server
   test suite that feeds this pipeline).

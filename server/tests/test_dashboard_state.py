@@ -629,3 +629,23 @@ def test_queue_view_sim_p90_floored_by_history_less_time_waited():
     assert sim["p50Secs"] == 600
     assert sim["p90Secs"] == 6000
     assert sim["historyP90Secs"] == 7200
+
+
+def test_dashboard_state_pr_doctor_cleared_group_members_are_not_failed():
+    # #3617: PR Doctor blamed #10 for the failed group; #11 shares the red car
+    # (and its own merge checks are red) but is an innocent bystander.
+    failing_merge = CheckGroup(kind="merge", checks=(_row(conclusion="failure"),),
+                               total_seconds=0, cost_usd=None)
+    prs = {"o/r": [PipelinePr(pr=_pr(number=n, in_merge_queue=True,
+                                     check_groups=(failing_merge,)))
+                   for n in (10, 11)]}
+    queues = {"o/r": [
+        _entry(pr_number=10, position=1, batch_head_oid="a", group_checks="failing"),
+        _entry(pr_number=11, position=2, batch_head_oid="a", group_checks="failing",
+               state="UNMERGEABLE"),
+    ]}
+    st = dashboard_state(prs, queues, {}, {"o/r": False}, generated_at="x",
+                         queue_cleared_ctx={"o/r": {11}})
+    assert _failed_buckets(st) == {10: "group-failed"}
+    by_num = {p["number"]: p for p in st["repos"][0]["prs"]}
+    assert by_num[11]["stage"]["substate"] == "queue-blocked"

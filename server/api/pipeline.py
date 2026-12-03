@@ -295,6 +295,7 @@ async def _build_state(orch, deploy_status_fn: DeployStatusFn | None = None) -> 
     deploy_ctx, timeline_ctx = await _deploy_ctx(orch, prs_by_repo, controller_status)
     workflow_impact_ctx = await _workflow_impact_ctx(prs_by_repo)
     lane_health = lane_health_ctx(controller_status)
+    cleared = await _queue_cleared_ctx(prs_by_repo)
     return dashboard_state(
         prs_by_repo, queues, trains, has_deploy,
         generated_at=datetime.now(timezone.utc).isoformat(),
@@ -303,6 +304,7 @@ async def _build_state(orch, deploy_status_fn: DeployStatusFn | None = None) -> 
         timeline_ctx=timeline_ctx,
         workflow_impact_ctx=workflow_impact_ctx,
         lane_health_ctx=lane_health,
+        queue_cleared_ctx=cleared,
     )
 
 
@@ -387,6 +389,36 @@ def _get_impact_resolver():
         from server.pipeline.workflow_impact import GhBlobs, WorkflowImpactResolver
         _impact_resolver = WorkflowImpactResolver(GhBlobs(), _history_ci_graph)
     return _impact_resolver
+
+
+async def _queue_cleared_ctx(prs_by_repo: dict[str, list]) -> dict[str, set[int]]:
+    """Per repo, the queued PRs PR Doctor cleared of a failed merge group (#3617).
+
+    PR Doctor's attribution names the culprit; every other PR in the failed group
+    is innocent and must not read "Queue group failed". Read only for repos that
+    have such a PR, so frames without a failed group never touch the DB.
+    Fail-open: an unreadable row leaves the board as it was."""
+    from server.automations.pr_doctor_queue import row_key
+    from server.pipeline.dashboard_state import group_failed
+    repos = [repo for repo, plist in prs_by_repo.items()
+             if any(p.pr.in_merge_queue and group_failed(p.pr) for p in plist)]
+    if not repos:
+        return {}
+    try:
+        from sqlalchemy import select
+
+        from server.db import db_session
+        from server.db.models import AutomationTargetState
+        async with db_session() as db:
+            rows = (await db.execute(select(AutomationTargetState).where(
+                AutomationTargetState.automation_id == "cicd-doctor",
+                AutomationTargetState.target.in_([row_key(r) for r in repos])))).scalars().all()
+    except Exception:
+        log.debug("pipeline.queue_cleared_read_failed", exc_info=True)
+        return {}
+    by_key = {row.target: row.state or {} for row in rows}
+    return {r: {int(n) for n in (by_key.get(row_key(r)) or {}).get("innocent") or []}
+            for r in repos}
 
 
 async def _workflow_impact_ctx(

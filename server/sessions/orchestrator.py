@@ -222,7 +222,9 @@ from server.mcp_scope import store as mcp_scope_store
 from server.mcp_scope.apply import disabled_for_session, tool_rules_for_session
 from server.mcp_scope.resolve import servers_wire as mcp_servers_wire
 from server.hostname import self_host_name  # noqa: F401 — re-exported; the fleet identity lives in server.hostname
-from server.sessions.pr_fix import build_conflict_fix_prompt, build_pr_fix_prompt
+from server.sessions.pr_fix import (
+    build_conflict_fix_prompt, build_pr_fix_prompt, build_queue_group_fix_prompt,
+)
 
 log = logging.getLogger(__name__)
 
@@ -20302,6 +20304,11 @@ class SessionOrchestrator:
             except Exception:
                 degraded = True
                 log.warning("orchestrator._pr_doctor_sweep_step_failed", exc_info=True)
+        try:
+            await self._pr_doctor_queue_groups()
+        except Exception:
+            degraded = True
+            log.warning("orchestrator._pr_doctor_queue_groups_failed", exc_info=True)
         # Stash a live summary on the ctx so ``PrDoctor.status(ctx)`` renders
         # "watching N failing PR(s)" instead of always "idle" (parity with the
         # backlog runner's ``_stash_counts``). Delegates to ``automation_actionable``
@@ -20783,20 +20790,224 @@ class SessionOrchestrator:
             await self._pr_doctor_ctx.emit("info", f"proposed {action.kind} fix for {target}",
                                           kind="proposed", target=target)
         if isinstance(action, engine.GiveUp):
-            # A read-only decision cannot overwrite a concurrently acquired state.
-            token = st.get("ownership_token")
-            if token:
-                await self._pr_doctor_ctx.compare_target_state(target, st,
-                                                               {**rearmed, "gave_up": True})
-            # Once per (target, head, failure) episode (#3595): without this every
-            # sweep tick re-emitted the warn (40+ in an hour) and re-notified.
-            gave_up_seen: set = self.__dict__.setdefault("_pr_doctor_gave_up_seen", set())
-            key = (target, info.head_sha, failure_mode)
-            if key not in gave_up_seen:
-                gave_up_seen.add(key)
-                await self._pr_doctor_ctx.emit("warn", f"gave up auto-fixing {target}",
-                                              kind="gave_up", target=target)
+            await self._pr_doctor_give_up(target, st, rearmed, info.head_sha, failure_mode)
         return False
+
+    async def _pr_doctor_give_up(self, target: str, st: dict, rearmed: dict,
+                                 head_sha: str, failure_mode: str | None) -> None:
+        """Record and report a GiveUp — shared by the per-PR step and the merge-queue
+        group path (#3617), so both emit ONE ``gave_up`` per episode."""
+        # A read-only decision cannot overwrite a concurrently acquired state.
+        token = st.get("ownership_token")
+        if token:
+            await self._pr_doctor_ctx.compare_target_state(target, st,
+                                                           {**rearmed, "gave_up": True})
+        # Once per (target, head, failure) episode (#3595): without this every
+        # sweep tick re-emitted the warn (40+ in an hour) and re-notified.
+        gave_up_seen: set = self.__dict__.setdefault("_pr_doctor_gave_up_seen", set())
+        key = (target, head_sha, failure_mode)
+        if key not in gave_up_seen:
+            gave_up_seen.add(key)
+            await self._pr_doctor_ctx.emit("warn", f"gave up auto-fixing {target}",
+                                          kind="gave_up", target=target)
+
+    # --- merge-queue group failures (#3617) ---------------------------------------
+
+    async def _pr_doctor_queue_groups(self) -> None:
+        """Attribute and recover failed merge-queue groups, once per repo per sweep.
+
+        A PR green on its own head never classifies (``classify`` reads the head
+        rollup), so a failed group used to sit until a human looked. Only repos with
+        a population PR whose merge group failed, or a pending flake probe, cost the
+        one GraphQL read; the rest of the work is ``pr_doctor_queue``'s pure rules."""
+        from server.automations import pr_doctor_engine as engine
+        from server.automations import pr_doctor_queue as q
+        from server.pipeline.dashboard_state import group_failed
+
+        if not await self._pr_doctor_enabled():
+            return
+        mode = await self._pr_autofix_mode()
+        config = await self._pr_doctor_config()
+        if mode == "off":
+            return
+        for repo, prs in self._pr_population.all().items():
+            if not any(engine.repo_in_scope(repo, i.url, config.get("enabled_repos"))
+                       for i in prs):
+                continue
+            failed = any(i.in_merge_queue and group_failed(i) for i in prs
+                         if not engine.target_terminal(i))
+            row = await self._cicd_ctx.get_target_state(q.row_key(repo))
+            if not failed and not row.get("probes"):
+                continue
+            try:
+                await self._pr_doctor_queue_repo(repo, prs, mode, config, row)
+            except Exception:
+                log.warning("pr_doctor.queue_repo_failed repo=%s", repo, exc_info=True)
+
+    async def _pr_doctor_queue_repo(self, repo: str, prs, mode: str, config: dict,
+                                    row: dict) -> None:
+        from datetime import datetime, timezone
+
+        from server.automations import pr_doctor_queue as q
+        snap = await self._pr_doctor_queue_snapshot(repo)
+        if snap is None:
+            return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        mem = q.Memory(dict(row))
+        merged = {i.number: i.head_sha for i in prs if i.state == "merged"}
+        open_heads = {i.number: i.head_sha for i in prs if i.state not in ("merged", "closed")}
+        flakes = q.flakes_from(snap, mem.row, merged)
+        for flake in flakes:
+            mem.add_flake(flake, now_iso)
+            mem.drop_probe(str(flake["pr"]))
+        for key in q.stale_probes(snap, mem.row, open_heads):
+            mem.drop_probe(key)
+        att = q.attribute(snap)
+        if att is None:
+            mem.row["innocent"] = []  # no failed group left: nobody to clear
+        plan = None
+        mutate = (mode == "auto" and bool(config.get("auto_fix_queue_group_failures"))
+                  and bool(config.get("queue_group_mutate_queue")))
+        if att is not None:
+            plan = q.plan_group(att, snap, mem.row, mutate=mutate)
+            mem.attribute_jobs(att, now_iso)
+            if plan.report:
+                mem.mark_reported(att.group_sha)
+            if plan.probe is not None:
+                entry = next(e for e in snap.entries if e.number == plan.probe)
+                mem.add_probe(entry, att.group_sha, att.jobs, now_iso)
+        # Persist first: a crash after a side effect must not replay it.
+        if mem.row != row:
+            await self._cicd_ctx.set_target_state(q.row_key(repo), mem.row)
+
+        for flake in flakes:
+            target = f"{repo}#{flake['pr']}"
+            summary = (f"{target} passed its merge-queue retry unchanged — flaky "
+                       f"{', '.join(flake['jobs']) or 'group checks'}")
+            # Recorded for CI/CD Doctor too: the flake belongs to the job, not the PR.
+            for ctx in (self._pr_doctor_ctx, self._cicd_ctx):
+                await ctx.emit("info", summary, kind="queue_flake", target=target,
+                               detail=flake)
+        if att is None or plan is None:
+            return
+        if plan.report:
+            blamed = att.culprit
+            await self._pr_doctor_ctx.emit(
+                "warn", q.describe(repo, att, plan, mutate=mutate), kind=q.KIND,
+                target=f"{repo}#{blamed}" if blamed else repo,
+                detail={"verdict": att.verdict, "jobs": list(att.jobs), "culprit": blamed,
+                        "earlier": att.earlier, "candidates": list(att.candidates),
+                        "innocent": list(att.innocent), "group_sha": att.group_sha,
+                        "evidence": att.evidence, "fix": plan.fix,
+                        "requeue": list(plan.requeue)})
+        if (plan.requeue or plan.fix is not None) \
+                and not await self._backlog_pr_doctor_active(repo):
+            return
+        by_number = {e.number: e for e in snap.entries}
+        for n in plan.requeue:
+            if await self._pr_doctor_queue_mutation(repo, by_number[n], "dequeue"):
+                await self._pr_doctor_queue_mutation(repo, by_number[n], "enqueue")
+        if plan.fix is None:
+            return
+        entry = by_number[plan.fix]
+        if await self._pr_doctor_queue_fix(repo, att, entry, mode, config):
+            for n in plan.dequeue:
+                await self._pr_doctor_queue_mutation(repo, by_number[n], "dequeue")
+
+    async def _pr_doctor_queue_fix(self, repo: str, att, entry, mode: str,
+                                   config: dict) -> bool:
+        """Hand the culprit a fix session through the normal per-PR budget:
+        ``plan_recovery`` on ITS target state (so ``max_attempts`` and one
+        ``gave_up`` hold) and the same ``acted_at_head`` dedupe as the step."""
+        from server.automations import pr_doctor_engine as engine
+        from server.automations import pr_doctor_queue as q
+        info = self._pr_doctor_info_for(repo, entry.head_ref)
+        if info is None or info.number != entry.number or engine.target_terminal(info) \
+                or (info.head_sha and info.head_sha != entry.head_sha):
+            return False  # the cache has not caught up with the queue; next sweep
+        target = f"{repo}#{info.number}"
+        st = await self._pr_doctor_ctx.get_target_state(target)
+        rearmed = engine.apply_rearm(st, info)
+        action = engine.plan_recovery(q.KIND, mode, config, rearmed)
+        if isinstance(action, engine.GiveUp):
+            await self._pr_doctor_give_up(target, st, rearmed, info.head_sha, q.KIND)
+            return False
+        if isinstance(action, engine.Propose):
+            await self._pr_doctor_report_skip(
+                target, q.KIND, info.head_sha, "proposed",
+                f"proposed {q.KIND} fix for {target}")
+            return False
+        if not isinstance(action, engine.SessionFix):
+            return False
+        if engine.acted_at_head(rearmed, action, info.head_sha):
+            return False
+        if await self._pr_autofix_paused_session(repo, entry.head_ref) is not None:
+            await self._pr_doctor_report_skip(
+                target, q.KIND, info.head_sha, "pr_autofix_paused",
+                f"skipped {q.KIND} fix for {target}: auto-fix is paused on its session")
+            return False
+        rec = self._pr_doctor_owning_rec(repo, entry.head_ref)
+        status, _, _ = await self._pr_doctor_session_fix(
+            repo, entry.head_ref, info, q.KIND, rec, expected_state=st, recheck_live=True,
+            queue={"jobs": att.jobs, "paths": att.paths,
+                   "earlier": att.earlier, "group_sha": att.group_sha})
+        return status in ("sent", "spawned")
+
+    async def _pr_doctor_queue_snapshot(self, repo: str):
+        """The one attribution read (``pr_doctor_queue.build_queue_query``), or None."""
+        import json as _json
+
+        from server.automations import pr_doctor_queue as q
+
+        await self._api_gate.wait_until_idle(self._LIVE_PR_GATE_TIMEOUT_S)
+
+        def _do():
+            try:
+                proc = self._gh_run(
+                    ["api", "graphql", "-f", f"query={q.build_queue_query(repo)}"],
+                    gitrepos.app_token_for_owner(repo.partition("/")[0]), timeout=30)
+                if proc.returncode != 0:
+                    log.info("pr_doctor.queue_read_failed repo=%s: %s", repo,
+                             (proc.stderr or "").strip()[:200])
+                    return None
+                return q.parse_queue_response(_json.loads(proc.stdout or "{}"), repo)
+            except Exception:  # noqa: BLE001 — a read hiccup must not break the sweep
+                log.debug("pr_doctor.queue_read_failed repo=%s", repo, exc_info=True)
+                return None
+
+        return await asyncio.to_thread(_do)
+
+    _QUEUE_MUTATIONS = {
+        "dequeue": "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}",
+        "enqueue": ("mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id})"
+                    "{clientMutationId}}"),
+    }
+
+    async def _pr_doctor_queue_mutation(self, repo: str, entry, op: str) -> bool:
+        """Dequeue or enqueue one queue entry. Only reached when the operator turned
+        on ``queue_group_mutate_queue``. Never touches a ``hold:human`` PR: a human
+        owns that merge, queue position included (#3072)."""
+        if entry.human_hold or not entry.node_id:
+            return False
+        target = f"{repo}#{entry.number}"
+
+        def _do() -> bool:
+            try:
+                proc = self._gh_run(
+                    ["api", "graphql", "-f", f"query={self._QUEUE_MUTATIONS[op]}",
+                     "-f", f"id={entry.node_id}"],
+                    gitrepos.app_token_for_owner(repo.partition("/")[0]), timeout=15)
+                return proc.returncode == 0
+            except Exception:  # noqa: BLE001
+                log.debug("pr_doctor.queue_mutation_failed %s %s", op, target, exc_info=True)
+                return False
+
+        ok = await asyncio.to_thread(_do)
+        await self._pr_doctor_ctx.emit(
+            "info" if ok else "warn", f"{op}d {target}" if ok else f"{op} failed for {target}",
+            kind=f"queue_{op}" if ok else "queue_mutation_failed", target=target,
+            detail={"op": op, "head_sha": entry.head_sha})
+        return ok
 
     async def _pr_doctor_ended_session_redispatch(self, rearmed: dict, action,
                                                   info: PullRequestInfo) -> str | None:
@@ -20992,7 +21203,7 @@ class SessionOrchestrator:
         return "not_mirrored" if set(refused.values()) == {"not_mirrored"} else "untrusted_author"
 
     async def _pr_doctor_session_fix(self, repo, branch, info, kind, rec, on_phase=None,
-                                     *, expected_state=None, recheck_live=False):
+                                     *, expected_state=None, recheck_live=False, queue=None):
         from server.automations import pr_doctor_engine as engine
         from server.automations.ownership import OwnershipConflict, StaleOwnership
         from server.automations.target_identity import TargetIdentityError
@@ -21016,7 +21227,7 @@ class SessionOrchestrator:
         try:
             status, sid, reason = await self._pr_doctor_session_fix_owned(
                 repo, branch, info, kind, rec, on_phase, ownership_token=expected["ownership_token"],
-                recheck_live=recheck_live)
+                recheck_live=recheck_live, queue=queue)
         except BaseException:
             await self._pr_doctor_finish(target, expected, expected, uncertain=True)
             raise
@@ -21034,7 +21245,7 @@ class SessionOrchestrator:
     async def _pr_doctor_session_fix_owned(
         self, repo: str, branch: str, info: PullRequestInfo, kind: str, rec,
         on_phase: "Callable[[str], None] | None" = None,
-        *, ownership_token: str, recheck_live: bool = False,
+        *, ownership_token: str, recheck_live: bool = False, queue: dict | None = None,
     ) -> tuple[str, str | None, str | None]:
         """Spawn a fenced successor after policy assessment. A live predecessor requires explicit stopped-work handoff; clone work belongs to create_session.
 
@@ -21080,13 +21291,16 @@ class SessionOrchestrator:
         eng, _launch_config = plan
         if kind == "merge_conflict":
             prompt = build_conflict_fix_prompt(repo, info, engine=eng)
+        elif kind == "queue_group_failed":  # #3617: *queue* carries the attribution
+            prompt = build_queue_group_fix_prompt(repo, info, engine=eng, **(queue or {"jobs": ()}))
         else:  # "failing_ci"
             prompt = build_pr_fix_prompt(repo, info, engine=eng)
 
         phase("assessing")
         detail: dict = {"engine": eng.value}
         failing = ", ".join(
-            d.name for d in info.checks_detail if d.conclusion == "failure")
+            (queue or {}).get("jobs") or
+            [d.name for d in info.checks_detail if d.conclusion == "failure"])
         # ``account=None``: PR Doctor does not pre-resolve an account
         # (``create_session`` picks a healthy one below), so a Codex spawn has no
         # live catalog to map an effort onto and takes the engine's own default.

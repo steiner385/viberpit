@@ -935,3 +935,40 @@ def test_go_dial_timeout_fetch_failure_is_not_a_warning_inside_the_blip_window(c
     stderr = ('Get "https://api.github.com/repos/o/r/actions/runs?page=1": '
               "dial tcp 140.82.112.6:443: i/o timeout")
     assert _fetch_warnings(caplog, gitrepos.GhError(stderr)) == []
+
+
+def _unknown_queue() -> list[RunObs]:
+    # Stacks that never reach main's head: the stack proof cannot decide (unknown).
+    return [_cand(pr, T0 + i * MIN, job="test: server (1/2)", base="beef0000")
+            for i, pr in enumerate((20, 21, 22))]
+
+
+def test_unknown_red_stays_unknown_without_a_pr_doctor_attribution():
+    s, ctx = Seams(), FakeCtx()
+    s.merge_group = _unknown_queue()
+    s.push = [_main(T0 - HOUR, job="test: server (1/2)")]
+    _tick(s.loop(ctx))
+    assert _only_incident(ctx)["class"] == "unknown"
+
+
+def test_pr_doctor_queue_attribution_names_the_poisoner():
+    """#3617: a systemic red caused by one queued PR is attributed to it."""
+    from server.automations.pr_doctor_queue import row_key
+    s, ctx = Seams(), FakeCtx()
+    ctx.states[row_key(REPO)] = {"jobs": {"test: server (1/2)": {"verdict": "culprit", "pr": 21}}}
+    s.merge_group = _unknown_queue()
+    s.push = [_main(T0 - HOUR, job="test: server (1/2)")]
+    _tick(s.loop(ctx))
+    st = _only_incident(ctx)
+    assert st["class"] == "poisoner" and st["poisoner_pr"] == 21
+    assert "add_label" not in s.kinds() and s.spawns == []
+
+
+def test_a_main_verdict_attribution_names_no_poisoner():
+    from server.automations.pr_doctor_queue import row_key
+    s, ctx = Seams(), FakeCtx()
+    ctx.states[row_key(REPO)] = {"jobs": {"test: server (1/2)": {"verdict": "main", "pr": None}}}
+    s.merge_group = _unknown_queue()
+    s.push = [_main(T0 - HOUR, job="test: server (1/2)")]
+    _tick(s.loop(ctx))
+    assert _only_incident(ctx)["class"] == "unknown"

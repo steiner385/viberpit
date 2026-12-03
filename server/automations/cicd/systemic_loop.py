@@ -217,11 +217,12 @@ class SystemicRedLoop:
         command); with a brake on the issue, ``_correct`` rewrites the body instead."""
         klass = sy.classify(hit, cands, mains, normalized_sig=state.get("signature") or "",
                             external_feed_re=str(_cfg(config, "systemic_external_feed_jobs")))
+        klass, queue_pr = await self._queue_attributed(repo, hit.job, klass)
         if klass == state.get("class"):
             return
         state["class"] = klass
         if klass == "poisoner":
-            state["poisoner_pr"] = sy.poisoner_pr(hit, cands, mains)
+            state["poisoner_pr"] = queue_pr or sy.poisoner_pr(hit, cands, mains)
         if klass not in sy.BRAKE_CLASSES:
             state["reclassified_out"] = True
         await self._save(key, state)
@@ -232,6 +233,25 @@ class SystemicRedLoop:
                 and state.get("brake_state") not in ("set", "failed")):
             await self._safe(self._edit, repo, int(number), sy.issue_body(state, repo=repo),
                              default=False)
+
+    async def _queue_attributed(self, repo: str, job: str, klass: str) -> tuple[str, int | None]:
+        """Upgrade an ``unknown`` red to ``poisoner`` when PR Doctor's merge-queue
+        attribution (#3617) has already named the queued PR that breaks *job*.
+
+        The stack proof in ``sy.classify`` needs the job green on push:main and every
+        failing stack to share one PR; PR Doctor's read adds the per-entry group
+        results and the diff-vs-failure overlap, so it can name a culprit this loop
+        could only call ``unknown``. ``poisoner`` is never a brake class, so the
+        upgrade can only remove a brake, never add one."""
+        from server.automations.pr_doctor_queue import attributed_pr, row_key
+        if klass != "unknown":
+            return klass, None
+        try:
+            pr = attributed_pr(await self._ctx.get_target_state(row_key(repo)), job)
+        except Exception:  # noqa: BLE001 — fail-open: keep the classifier's answer
+            log.debug("cicd_systemic.queue_attribution_read_failed repo=%s", repo, exc_info=True)
+            return klass, None
+        return ("poisoner", pr) if pr is not None else (klass, None)
 
     async def _live(self, repo: str, key: str, state: dict, mode: str, config: dict,
                     now: float) -> None:
@@ -262,12 +282,14 @@ class SystemicRedLoop:
         fp = sy.fingerprint(repo, hit.job, sig)
         klass = sy.classify(hit, cands, mains, normalized_sig=sig,
                             external_feed_re=str(_cfg(config, "systemic_external_feed_jobs")))
+        klass, queue_pr = await self._queue_attributed(repo, hit.job, klass)
         state: dict[str, Any] = {
             "job": hit.job, "class": klass, "rule": hit.rule, "fingerprint": fp,
             "opened_ts": now, "first_failed_ts": hit.first_failed_ts,
             "last_failed_ts": hit.last_failed_ts, "prs": list(hit.prs),
             "runs": list(hit.failing_runs), "signature": sig, "excerpt": excerpt,
-            "poisoner_pr": sy.poisoner_pr(hit, cands, mains) if klass == "poisoner" else None,
+            "poisoner_pr": (queue_pr or sy.poisoner_pr(hit, cands, mains))
+                           if klass == "poisoner" else None,
             "issue_number": None, "brake_set_ts": None, "brake_expires_ts": None,
             "brake_state": "none", "session_id": None, "alerted_open": False,
             "owner_closed": False, "failed_per_hour": self._failed_hour.get(repo),
