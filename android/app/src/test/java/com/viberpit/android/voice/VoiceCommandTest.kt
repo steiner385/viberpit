@@ -41,6 +41,12 @@ class VoiceCommandTest {
             .forEach { assertEquals(it, VoiceCommand.Unknown, p(it)) }
     }
 
+    @Test fun arabicAndGreekQuestionMarksAreUnknown() {
+        assertEquals(VoiceCommand.Unknown, p("approve\u061F"))
+        assertEquals(VoiceCommand.Unknown, p("approve\u037E"))
+        assertEquals(VoiceCommand.Unknown, p("deny \u037E"))
+    }
+
     @Test fun replyMayStillContainFullWidthQuestion() {
         assertEquals(VoiceCommand.Reply("ready？"), p("reply ready？"))
     }

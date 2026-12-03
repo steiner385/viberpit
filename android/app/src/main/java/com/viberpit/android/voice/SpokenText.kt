@@ -8,9 +8,9 @@ object SpokenText {
     private val LINK = Regex("\\[([^\\]]*)]\\([^)]*\\)")
     private val URL = Regex("(?:https?://|www\\.)\\S+", RegexOption.IGNORE_CASE)
     // One left-to-right pass so a backtick span's content is never rescanned: `rm -rf /tmp/*` keeps
-    // its `*`. Only paired emphasis (**x**, *x*, ~~x~~ around non-space text) is stripped.
+    // its `*`. Only **x** and ~~x~~ are stripped; a single `*` pair is a glob (`*build*`), never emphasis.
     private val MARKUP = Regex(
-        "(`+)([^`]*)\\1|\\*\\*(\\S(?:[^*]*?\\S)?)\\*\\*|(?<![\\w*])\\*(\\S(?:[^*]*?\\S)?)\\*(?![\\w*])|~~(\\S(?:.*?\\S)?)~~",
+        "(`+)([^`]*)\\1|\\*\\*(\\S(?:[^*]*?\\S)?)\\*\\*|~~(\\S(?:.*?\\S)?)~~",
     )
     private val HEADING = Regex("(?<!\\S)(?:#+|>)(?=\\s|$)")
     private val BULLET = Regex("(?m)^\\s*[-*+]\\s+")

@@ -30,7 +30,7 @@ sealed interface VoiceCommand {
             "stop listening" to Stop, "voice off" to Stop,
         )
         private val REPLY = Regex("^(?:reply|answer|tell\\s+it)\\b[\\s,:.\\-]*(.*)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        private const val QUESTION_MARKS = "?？¿‽⁇⸮❓❔﹖"
+        private const val QUESTION_MARKS = "?？¿‽⁇⸮❓❔﹖\u061F\u037E"
         private val NON_WORD = Regex("[^\\p{L}\\p{N}']+")
         private val NEGATIONS = setOf("no", "not", "never", "nope", "dont", "cant", "wont", "cannot")
 

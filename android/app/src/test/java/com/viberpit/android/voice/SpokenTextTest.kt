@@ -68,8 +68,13 @@ class SpokenTextTest {
         assertEquals("Run find . -name *.o. Approve or deny?", said("Run ```find . -name *.o```"))
     }
 
+    @Test fun singleStarPairsAreGlobsNotEmphasis() {
+        assertEquals("rm -rf *build*. Approve or deny?", said("rm -rf *build*"))
+        assertEquals("rm *x y*. Approve or deny?", said("rm *x y*"))
+    }
+
     @Test fun pairedEmphasisIsStripped() {
-        assertEquals("a bold and italic word. Approve or deny?", said("a **bold** and *italic* word"))
+        assertEquals("a bold word. Approve or deny?", said("a **bold** word"))
         assertEquals("a b c. Approve or deny?", said("a ~~b~~ c"))
     }
 
