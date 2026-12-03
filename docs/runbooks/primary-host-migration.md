@@ -201,13 +201,17 @@ systemctl daemon-reload
 - Never force-stop a turn to meet the window: **drain cap 30 minutes → abort** and reschedule.
 - Nothing is deleted on the old primary until the soak ends and the owner approves.
 - **rsync:** every copy below is written out literally, with a trailing `/` on both source and
-  destination. It runs as root on the sending host and logs in as `tony@` on the receiver;
-  first check `sudo ssh -o BatchMode=yes tony@<receiver> true` exits 0. `$AUTH_STATE` (owned by
-  `$AUTH_USER`) needs root on the receiver, hence `--rsync-path='sudo rsync'` (non-interactive
-  sudo for `tony` there). Add `--numeric-ids` only for a path whose owner ids match on both hosts
-  (`id -u`/`id -g` of `tony` and `$AUTH_USER`); otherwise omit it and afterwards
-  `chown -R <user>:<group>` the tree on the receiver (e.g.
-  `chown -R "$AUTH_USER:$AUTH_USER" "$AUTH_STATE"`) and confirm modes with `stat -c '%U %G %a'`.
+  destination. The `tony`-owned trees are copied **as `tony`** (not root) to the receiver's
+  **hostname** (`tony@thready`, `tony@dobby`): root on these hosts has no SSH trust to the
+  others, and `known_hosts` holds the hosts by name, not by tailnet IP (both failed with
+  `Host key verification failed` on 2026-12-02). First check
+  `ssh -o BatchMode=yes tony@<receiver> true` exits 0. `$AUTH_STATE` is `0700` and owned by
+  `$AUTH_USER`, so neither end can read or write it as `tony`: it moves **root-to-root through a
+  tar pipe** (`sudo tar -C "$AUTH_STATE" -cpf - . | ssh tony@<receiver> 'sudo tar …'`,
+  non-interactive sudo for `tony` on the receiver) into a fresh directory that is then swapped
+  in, as written out below. Owner ids differ between hosts (`$AUTH_USER` was 982 on dobby, 979 on
+  thready), so the receiver always runs `chown -R "$AUTH_USER:$AUTH_USER"` on it and confirms
+  modes with `stat -c '%U %G %a'`.
 
 ---
 
@@ -218,7 +222,12 @@ Only needed if the new primary should open GUI windows on another host's desktop
 - [ ] Settings → Fleet → `<new primary>` → Display = "`<display target>`'s desktop".
 - [ ] Start a session on the new primary that runs `xeyes`. Expected: the window opens on the
   display target and the chip reads `→ dobby: bridge up`. A fallback reason → follow
-  [display-bridge.md](display-bridge.md) § 5.
+  [display-bridge.md](display-bridge.md) § 5. A server host may have no X client at all (thready
+  had no `xeyes`, `xterm` or `tkinter`): any GUI program works, e.g. a Playwright Chromium
+  (`~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome --ozone-platform=x11
+  --user-data-dir="$(mktemp -d)"`) with `DISPLAY=$XDG_RUNTIME_DIR/viberpit-bridge/X11
+  XAUTHORITY=$XDG_RUNTIME_DIR/viberpit-bridge/xauth`. Without a working bridge it exits at once
+  with "Missing X server"; with one it runs until closed.
 - Rollback: set Display back to "Local".
 
 ---
@@ -231,7 +240,13 @@ and installing host files").
 0. **Names.** Capture the legacy names on the old primary and copy the file to the new primary
    (§ "Legacy names used below"). Run the load-and-guard on the old primary, and on the new
    primary with `NO_AUTH_USER_YET=1`; both print `names OK` before step 1.
-1. **Postgres 16 on the new primary.** Install `postgresql-16`. `listen_addresses` = the tailnet
+1. **Postgres 16 on the new primary.** Install `postgresql-16` — the same major version as the
+   old primary and as CI (the server suite runs against the GitHub runner's Postgres 16). A
+   newer Ubuntu may only ship a newer major (26.04 "resolute" ships 18 only): add the official
+   PGDG repository first with `sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y`,
+   then `apt-get install postgresql-16`. Copy the old primary's
+   `postgresql@16-main.service.d/wait-for-tailnet.conf` with the new primary's tailnet IP (at boot
+   Postgres otherwise binds loopback only when `tailscale0` is late). `listen_addresses` = the tailnet
    address only (no LAN listener). `pg_hba.conf`: `host $PGDB $PGDB <ip>/32 scram-sha-256`
    for the old primary, every worker and the new primary itself. Set `wal_level=logical` now, so
    stage 3 step 8 (reverse replication) needs no restart. Install the host-local priority
@@ -242,9 +257,24 @@ and installing host files").
    `pg_dump --schema-only -d "$PGDB"` on the old primary → `psql` on the new.
 2. **Logical replication, old → new.** On the old primary set `wal_level=logical` (a Postgres
    restart: do it when nothing is mid-turn, it blips every daemon's DB pool) and run
-   `CREATE PUBLICATION viberpit_move FOR ALL TABLES;` in `$PGDB`. On the new primary,
+   `CREATE PUBLICATION viberpit_move FOR ALL TABLES;` in `$PGDB` — **only after** confirming
+   every table has a primary key (this query must return no rows):
+   `SELECT c.relname FROM pg_class c WHERE c.relkind IN ('r','p') AND c.relnamespace = 'public'::regnamespace AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary);`.
+   A published table without a replica identity makes every `UPDATE`/`DELETE` on it **fail on
+   the live publisher**. (All 83 tables had one on 2026-12-02.) On the new primary,
    `CREATE SUBSCRIPTION viberpit_move CONNECTION '…old primary…' PUBLICATION viberpit_move;`
-   (the connecting role needs `REPLICATION` on the publisher). Expected: `pg_stat_subscription`
+   (the connecting role needs `REPLICATION` on the publisher). Use a **dedicated** role, not the
+   app role every daemon holds: `CREATE ROLE viberpit_move_repl LOGIN REPLICATION PASSWORD …`
+   (random, kept root-only in `/root/primary-migration/repl-password` and in the subscription),
+   `GRANT USAGE ON SCHEMA public`, `GRANT SELECT ON ALL TABLES IN SCHEMA public`, and
+   `ALTER DEFAULT PRIVILEGES FOR ROLE $PGDB IN SCHEMA public GRANT SELECT ON TABLES` to it; add a
+   `pg_hba.conf` line for it from the new primary's `/32` and `systemctl reload` (no restart).
+   Role, grants and publication can all be created before the restart; only the subscription
+   needs `wal_level=logical` on the publisher. With the restart, also set
+   `max_slot_wal_keep_size = 50GB` on the publisher: a stalled subscriber (e.g. after a schema
+   change) otherwise makes the slot retain WAL without bound on the old primary's disk. If the
+   cap is ever hit, the slot is invalidated: drop and re-create the subscription (a fresh
+   initial copy) rather than raising the cap blindly. Expected: `pg_stat_subscription`
    streaming, the initial copy (66 GB here) completes, lag under 5 s at steady state.
    Logical replication does **not** carry sequences; stage 3 syncs them.
 
@@ -304,6 +334,22 @@ and installing host files").
      `daemon-endpoint.env`; `VIBERPIT_SESSIOND_TLS_CERT` / `_TLS_KEY` / `_TLS_CA` → the new
      primary's files; role primary (omit `VIBERPIT_DAEMON_ROLE` or set `primary`).
 
+   Also, learned on 2026-12-02:
+   - **Do not copy** `VIBERPIT_DISPLAY_BRIDGE_ACCEPT_FROM` into the new primary's `daemon.env`: it
+     belongs to the display target (the old primary keeps it as a worker).
+   - **Do not stage** the old primary's edge `viberpit.service.d/remote.conf` if it still sets a
+     legacy `…_SESSIOND_ENDPOINT` (dobby's pointed at rocky); the env file carries the real value.
+   - **Carry the new primary's own worker keys** into its `daemon.env` (the dedicated daemon env
+     replaces its old `viberpit.env` as the daemon's source): `HOME`, `PATH` (with the **new**
+     checkout's `.venv/bin`), `VIBERPIT_HOST_NAME`, `VIBERPIT_CLAUDE_BIN`,
+     `VIBERPIT_HOST_PLATFORMS`, `VIBERPIT_NATIVE_DISPLAY_ENABLED`, `VIBERPIT_ENABLE_XVFB` and any
+     other host-specific tuning it had.
+   - **Files the env names must exist on the new primary:** the GitHub App key
+     (`VIBERPIT_GITHUB_APP_PRIVATE_KEY_PATH`) and the `gh` config dir (`VIBERPIT_GH_CONFIG_DIR`,
+     `~/.config/viberpit/gh`, `0700` `tony`). Copy any that are missing, as `tony`.
+   - Edit env copies with a tool that rewrites only the named keys and never prints values; check
+     results with `sed -n 's|^VIBERPIT_DB_URL=[^@]*@\([^/]*\)/.*|\1|p'` (host only).
+
    Keep the same `VIBERPIT_MASTER_KEY` and session secret, so tokens and cookies stay valid. Then
    check that no key that must leave the old primary still points at it (other values, such as
    `VIBERPIT_FLEET_HOSTS` rows and the `codex-runner:<old primary>` allowlist entry, legitimately
@@ -335,10 +381,17 @@ and installing host files").
    On the new primary: install the unit and the hold drop-in **before** anything could start it,
    then **hold** it. Expected on the new primary: all five lines of the hold check print `ok`.
    (The new primary has no authority today, so this unit is new there, not a live path.)
+   Create `$AUTH_USER` from the repo's `deploy/viberpit-codex-auth.sysusers`
+   (`/usr/lib/sysusers.d/viberpit-codex-auth.conf`, `systemd-sysusers`); expect a different UID
+   than on the old primary. Copy the old primary's installed unit file and the pinned binary
+   at the path `VIBERPIT_CODEX_AUTHORITY_BIN` names (compare its `sha256sum` across hosts),
+   refusing to overwrite any existing path.
 6. **Fleet CA.** Copy `ca3.pem`, `ca3.key`, `ca3.srl`, `ca.pem` and `ca-bundle.pem` to the new
    primary's `/etc/viberpit/tls` (root, key `0600`). Mint its server cert for
    `thready.tail0dd570.ts.net` (if its worker cert does not already cover it) and an edge client
-   cert (`CN=edge`) with [onboarding](onboarding-a-session-runner.md) Step 3 Option A; verify
+   cert (`CN=edge`) with [onboarding](onboarding-a-session-runner.md) Step 3 Option A — or copy
+   the old primary's existing `client.pem`/`client.key` (`CN=edge`, same CA; one edge identity
+   instead of two, as done on 2026-12-02); verify
    each with `openssl verify -x509_strict -CAfile …`. Copy `$FLEET_CA_BACKUP` to
    `/var/lib/viberpit/ca-backup` on the new primary (root `0700`). New files only: the worker's
    live server cert, key and CA paths are not overwritten.
@@ -364,16 +417,27 @@ and installing host files").
    are still SSHFS mounts of the old primary). On the new primary first:
    `install -d -o tony -g tony -m 0700 /home/tony/.primary-migration-staging` and
    `install -d -m 0700 /var/lib/.primary-migration-staging` (same filesystems as the live paths,
-   so stage 3 can `mv` them into place). Then on the old primary, as root (ground rule "rsync"
-   for `--numeric-ids`):
+   so stage 3 can `mv` them into place). Then on the old primary (ground rule "rsync"), as
+   `tony`:
 
    ```bash
-   rsync -aHAX --delete /home/tony/.claude-accounts/ tony@100.65.135.111:/home/tony/.primary-migration-staging/.claude-accounts/
-   rsync -aHAX --delete /home/tony/.claude/ tony@100.65.135.111:/home/tony/.primary-migration-staging/.claude/
-   rsync -aHAX --delete /home/tony/avd-golden/ tony@100.65.135.111:/home/tony/.primary-migration-staging/avd-golden/
-   # after the load-and-guard prints "names OK":
-   rsync -aHAX --delete --rsync-path='sudo rsync' "$AUTH_STATE/" tony@100.65.135.111:/var/lib/.primary-migration-staging/codex-auth/
+   rsync -aH --delete /home/tony/.claude-accounts/ tony@thready:/home/tony/.primary-migration-staging/.claude-accounts/
+   rsync -aH --delete /home/tony/.claude/ tony@thready:/home/tony/.primary-migration-staging/.claude/
+   rsync -aH --delete /home/tony/avd-golden/ tony@thready:/home/tony/.primary-migration-staging/avd-golden/
    ```
+
+   and, after the load-and-guard prints `names OK` (root shell with the names loaded), the
+   authority state root-to-root:
+
+   ```bash
+   sudo tar -C "$AUTH_STATE" -cpf - . | ssh tony@thready \
+     "D=/var/lib/.primary-migration-staging/codex-auth; sudo rm -rf \"\$D.new\" &&
+      sudo install -d -m 0700 \"\$D.new\" && sudo tar -C \"\$D.new\" -xpf - &&
+      sudo chown -R '$AUTH_USER:$AUTH_USER' \"\$D.new\" && sudo rm -rf \"\$D\" && sudo mv \"\$D.new\" \"\$D\""
+   ```
+
+   (`$AUTH_USER` expands locally, from the loaded names, before the command is sent; `\$D` is
+   left for the remote shell. The user name is the same on both hosts, the UID is not.)
 
    Repeat as often as useful before stage 3; each run shrinks the final delta.
 9. **Service name + rehearsal.** Tailscale admin console: define `svc:viberpit`, tag the new
@@ -461,14 +525,22 @@ script and the held authority unit can stay (inert). No live config path changed
      Proceed only on `moved OK`.
 
      (`/mnt/hdd-storage` is unmounted too and stays an empty mountpoint until step 6.)
-   - **Final rsync** (a delta now), on the old primary as root:
+   - **Final rsync** (a delta now), on the old primary as `tony` (ground rule "rsync"):
 
      ```bash
-     rsync -aHAX --delete /home/tony/.claude-accounts/ tony@100.65.135.111:/home/tony/.claude-accounts/
-     rsync -aHAX --delete /home/tony/.claude/ tony@100.65.135.111:/home/tony/.claude/
-     rsync -aHAX --delete /home/tony/avd-golden/ tony@100.65.135.111:/home/tony/avd-golden/
-     # after the load-and-guard prints "names OK":
-     rsync -aHAX --delete --rsync-path='sudo rsync' "$AUTH_STATE/" "tony@100.65.135.111:$AUTH_STATE/"
+     rsync -aH --delete /home/tony/.claude-accounts/ tony@thready:/home/tony/.claude-accounts/
+     rsync -aH --delete /home/tony/.claude/ tony@thready:/home/tony/.claude/
+     rsync -aH --delete /home/tony/avd-golden/ tony@thready:/home/tony/avd-golden/
+     ```
+
+     then the authority state (small) root-to-root as a full replacement, from a root shell with
+     the names loaded and `names OK`:
+
+     ```bash
+     sudo tar -C "$AUTH_STATE" -cpf - . | ssh tony@thready \
+       "S='$AUTH_STATE'; sudo rm -rf \"\$S.new\" && sudo install -d -m 0700 \"\$S.new\" &&
+        sudo tar -C \"\$S.new\" -xpf - && sudo chown -R '$AUTH_USER:$AUTH_USER' \"\$S.new\" &&
+        sudo mv \"\$S\" \"\$S.prewarm\" && sudo mv \"\$S.new\" \"\$S\" && sudo rm -rf \"\$S.prewarm\""
      ```
 
      Then on the new primary apply the `chown`/`stat` rule, check `~/.claude/CLAUDE.md` is still
@@ -586,14 +658,23 @@ Rollback after step 6 (the new primary has taken writes, so its data is now auth
    `systemctl disable --now viberpit.service viberpit-deploy-controller.service viberpit-health.timer viberpit-daemon.service`;
    **hold** its Codex authority (hold check all `ok`). Stop every other daemon and every
    `viberpit-mounts.service`.
-3. Files: run the load-and-guard on both hosts, then on the new primary as root (ground rule
+3. Files: run the load-and-guard on both hosts, then on the new primary as `tony` (ground rule
    "rsync"; the receiver is now the old primary):
 
    ```bash
-   rsync -aHAX --delete /home/tony/.claude-accounts/ tony@100.102.11.121:/home/tony/.claude-accounts.pre-thready-20261202/
-   rsync -aHAX --delete /home/tony/.claude/ tony@100.102.11.121:/home/tony/.claude.pre-thready-20261202/
-   rsync -aHAX --delete /home/tony/avd-golden/ tony@100.102.11.121:/home/tony/avd-golden.pre-thready-20261202/
-   rsync -aHAX --delete --rsync-path='sudo rsync' "$AUTH_STATE/" "tony@100.102.11.121:$AUTH_STATE/"
+   rsync -aH --delete /home/tony/.claude-accounts/ tony@dobby:/home/tony/.claude-accounts.pre-thready-20261202/
+   rsync -aH --delete /home/tony/.claude/ tony@dobby:/home/tony/.claude.pre-thready-20261202/
+   rsync -aH --delete /home/tony/avd-golden/ tony@dobby:/home/tony/avd-golden.pre-thready-20261202/
+   ```
+
+   and the authority state root-to-root, replacing the old primary's copy (root shell with the
+   names loaded and `names OK`):
+
+   ```bash
+   sudo tar -C "$AUTH_STATE" -cpf - . | ssh tony@dobby \
+     "S='$AUTH_STATE'; sudo rm -rf \"\$S.new\" && sudo install -d -m 0700 \"\$S.new\" &&
+      sudo tar -C \"\$S.new\" -xpf - && sudo chown -R '$AUTH_USER:$AUTH_USER' \"\$S.new\" &&
+      sudo mv \"\$S\" \"\$S.pre-rollback\" && sudo mv \"\$S.new\" \"\$S\""
    ```
 
    The nightly copies are stale: the new primary may have rotated refresh tokens since, and an
