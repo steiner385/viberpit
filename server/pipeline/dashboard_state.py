@@ -60,7 +60,9 @@ def _merge_group(pr: PullRequestInfo) -> CheckGroup | None:
     return None
 
 
-def _group_failed(pr: PullRequestInfo) -> bool:
+def group_failed(pr: PullRequestInfo) -> bool:
+    """A check in the PR's merge group earned a red — "Queue group failed".
+    Shared with PR Doctor's merge-queue attribution (#3617)."""
     g = _merge_group(pr)
     return bool(g and any(c.conclusion == "failure" for c in g.checks))
 
@@ -128,7 +130,7 @@ def stage_result(
         substate = None
     elif queued:
         stage = "queue"
-        substate = "group-failed" if _group_failed(pr) else None
+        substate = "group-failed" if group_failed(pr) else None
     else:
         stage = pr.stage or "ready"
         substate = None
@@ -174,6 +176,7 @@ def pr_view(
     in_queue: bool | None = None,
     newest_prod_merged_at: str | None = None,
     env_categories: set[EnvCategory] | None = None,
+    group_cleared: bool = False,
 ) -> dict:
     pr = p.pr
     queued = pr.in_merge_queue if in_queue is None else in_queue
@@ -187,6 +190,8 @@ def pr_view(
     stage = stage_result(pr, pr_timeline, in_queue=in_queue,
                          newest_prod_merged_at=newest_prod_merged_at,
                          env_categories=env_categories)
+    if group_cleared and stage["substate"] == "group-failed":
+        stage["substate"] = None  # #3617: PR Doctor blamed another PR in the group
     # Inject queue substate when stage_result left it None (group-failed wins).
     if queue_substate and stage["stage"] == "queue" and stage["substate"] is None:
         stage["substate"] = queue_substate
@@ -387,7 +392,11 @@ def dashboard_state(
     timeline_ctx: dict[str, dict[int, dict]] | None = None,
     workflow_impact_ctx: dict[str, dict[int, dict]] | None = None,
     lane_health_ctx: dict[str, dict] | None = None,
+    queue_cleared_ctx: dict[str, set[int]] | None = None,
 ) -> dict:
+    """``queue_cleared_ctx``: per repo, queued PRs PR Doctor attributed a failed
+    merge group AWAY from (#3617) — innocent bystanders of another PR's break,
+    so they never read "Queue group failed"."""
     deploy_ctx = deploy_ctx or {}
     timeline_ctx = timeline_ctx or {}
     workflow_impact_ctx = workflow_impact_ctx or {}
@@ -435,15 +444,19 @@ def dashboard_state(
         group_progress_by_pr: dict[int, dict] = (
             {n: g for g in qv["groups"] for n in g["prNumbers"]} if qv else {}
         )
+        cleared = (queue_cleared_ctx or {}).get(repo) or set()
         prs = []
         for p in prs_by_repo[repo]:
             position = pos.get(p.pr.number)
             own_group = group_progress_by_pr.get(p.pr.number)
+            innocent = p.pr.number in cleared
             # A PR on the lane's red "✗ failing" car (queue snapshot) is
             # group-failed even when its own merge-check group is absent or
             # lags — otherwise the Failed tile undercounts the lane.
             qs: str | None = (
-                "group-failed" if own_group and own_group["failed"]
+                # #3617: blamed on another PR — waiting behind it, not failed.
+                "queue-blocked" if innocent
+                else "group-failed" if own_group and own_group["failed"]
                 else "unmergeable" if p.pr.number in unmergeable_set
                 else "queue-blocked" if p.pr.number in blocked_set
                 else None
@@ -460,6 +473,7 @@ def dashboard_state(
                 in_queue=p.pr.number in in_queue,
                 newest_prod_merged_at=newest_prod_at,
                 env_categories=env_cats,
+                group_cleared=innocent,
             ))
         repo_deploy = deploy_ctx.get(repo)
         entry = {

@@ -142,6 +142,57 @@ def build_conflict_fix_prompt(
     )
 
 
+def build_queue_group_fix_prompt(
+    repo: str, pr: PullRequestInfo, *, jobs: tuple[str, ...] | list[str],
+    paths: tuple[str, ...] | list[str] = (), earlier: int | None = None,
+    group_sha: str | None = None,
+    engine: AgentEngine | str = AgentEngine.CLAUDE_CODE,
+) -> str:
+    """A system-originated prompt for a PR that is green on its own head but broke
+    its merge-queue group (#3617). Pure.
+
+    The fix lives on THIS PR's branch: the failure is the combination of its
+    change with main (or, for a pair, with *earlier*), and it may need a test
+    change that only makes sense alongside its own change."""
+    job_list = ", ".join(f"`{j}`" for j in jobs) or "the merge-group checks"
+    where = (f" The failing checks point at: {', '.join(f'`{p}`' for p in paths[:10])}."
+             if paths else "")
+    group = f" (merge-group commit `{group_sha[:12]}`)" if group_sha else ""
+    if earlier is not None:
+        cause = (
+            f"It passes on its own and so does {repo}#{earlier} ahead of it in the queue, "
+            f"but together they fail {job_list}{group} — a semantic conflict between the "
+            f"two changes. Fix it on THIS PR: reproduce on top of #{earlier} "
+            f"(`git fetch origin pull/{earlier}/head && git merge --no-commit FETCH_HEAD`, "
+            f"then abort the merge once you have the failure) and change this PR so it "
+            f"works both with and without #{earlier}. Push only this PR's own changes.")
+    else:
+        cause = (
+            f"Its own CI is green, but its merge-queue group{group} fails {job_list}: the "
+            f"change breaks when combined with the latest main. Reproduce by rebasing onto "
+            f"`origin/<base>` (or merging it) and running the failing job's tests.")
+    return (
+        f"Your pull request {repo}#{pr.number} (\"{pr.title}\") broke the merge queue. "
+        f"{cause}{where}\n\n"
+        f"Steps:\n"
+        f"1. {_checkout_step(pr)}\n"
+        f"2. Read the failing job's log in the merge-group run (`gh run list "
+        f"--event merge_group`, then `gh run view <id> --log-failed`) and reproduce it "
+        f"locally against the combination above.\n"
+        f"3. If it does not reproduce and the log shows an infrastructure or timing "
+        f"failure, it may be a flake: say so in your report and change nothing.\n"
+        f"4. Otherwise fix the root cause on this PR (often a test that still expects "
+        f"what this change removed), commit, and push "
+        f"(`git push --force-with-lease origin HEAD:{_head_branch(pr)}` after a rebase, "
+        f"else `git push origin HEAD:{_head_branch(pr)}`). A push takes the PR out of the "
+        f"queue; it re-enters once its CI is green. End the commit message with:\n"
+        f"   `{commit_trailer(engine)}`\n"
+        f"5. {_merge_state_step(pr)}\n"
+        f"6. Briefly report what broke the group and what you changed.\n\n"
+        f"PR: {pr.url}"
+    )
+
+
 def build_consolidation_prompt(
     repo: str, base: str, prs: list[PullRequestInfo], *,
     engine: AgentEngine | str = AgentEngine.CLAUDE_CODE,

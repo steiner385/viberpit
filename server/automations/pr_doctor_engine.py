@@ -264,7 +264,7 @@ class Mechanical:
 
 @dataclass(frozen=True)
 class SessionFix:
-    kind: str  # "failing_ci" | "merge_conflict" | "comment_command"
+    kind: str  # "failing_ci" | "merge_conflict" | "comment_command" | "queue_group_failed"
 
 
 @dataclass(frozen=True)
@@ -284,6 +284,10 @@ _AUTO_FLAG = {
     "stuck_enqueue": "auto_fix_stuck_enqueue",
     # comment_command: @claude fix directives on Initiative PRs (Phase 4 #806).
     "comment_command": "auto_fix_comment_commands",
+    # queue_group_failed (#3617): a PR green on its own head that broke its
+    # merge-queue group. Not a ``classify`` outcome — the group is judged as a
+    # whole by ``pr_doctor_queue`` — but the fix runs through this same gate.
+    "queue_group_failed": "auto_fix_queue_group_failures",
 }
 
 
