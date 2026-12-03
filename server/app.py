@@ -709,6 +709,9 @@ async def _lifespan(app: FastAPI):
     _retire_close = getattr(type(_fleet), "aclose_remote_retires", None)
     if _retire_close is not None:
         await _retire_close(_fleet)
+    _pumps_close = getattr(type(_fleet), "aclose_event_pumps", None)
+    if _pumps_close is not None:
+        await _pumps_close(_fleet)
     await cancel_and_reap(getattr(app.state, "trusted_author_bind_task", None),
                           phase="shutdown:trusted-author-bind",
                           timeout=_SHUTDOWN_PHASE_TIMEOUT_S)

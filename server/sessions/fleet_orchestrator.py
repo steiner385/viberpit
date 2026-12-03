@@ -43,6 +43,10 @@ CREDS_LEASE_S = credential_envelope.CREDS_LEASE_S
 # then and WARNING from then on. Derived, so the threshold and the cadence cannot drift apart.
 CREDS_UNREACHABLE_ESCALATE_AFTER = math.ceil(CREDS_LEASE_S / CREDS_PUSH_INTERVAL_S) - 1
 
+# How often a host's lifecycle-event pump re-checks a down host or retries a failed
+# subscribe (#3616) — the fleet probe's cadence, which is what marks a host reachable.
+EVENT_PUMP_RETRY_S = 30.0
+
 # Queue-drain nudge cadence: the fleet probe refreshes every host's
 # ``active_sessions`` on this interval, so this is how often "a host freed a slot"
 # can become visible to the edge at all.
@@ -411,6 +415,10 @@ class FleetOrchestrator:
         # round (sent back to the primary), and the conditions already logged.
         self._rs_sync_failed: list[str] = []
         self._rs_sync_notes: set[str] = set()
+        # Lifecycle event fan-in (#3616): every caller's queue, and one pump per host
+        # forwarding that host's bus into them. Read through _event_fanin().
+        self._event_subs: set[asyncio.Queue] = set()
+        self._event_pumps: dict[str, asyncio.Task] = {}
 
     def _primary_orch(self):
         return self._router.get(self._primary)
@@ -1686,6 +1694,77 @@ class FleetOrchestrator:
             if found is not None and not found.get("pr_not_synced"):
                 return found
         return primary
+
+    # ------------------------------------------------------------------
+    # Lifecycle event bus — fan-in across every host's daemon (#3616)
+    # ------------------------------------------------------------------
+
+    def _event_fanin(self) -> tuple[set[asyncio.Queue], dict[str, asyncio.Task]]:
+        # Lazy: some tests build the fleet via __new__, and a missing attribute would
+        # otherwise fall through __getattr__ to the primary orchestrator.
+        if "_event_subs" not in self.__dict__:
+            self._event_subs = set()
+            self._event_pumps = {}
+        return self._event_subs, self._event_pumps
+
+    async def subscribe_events(self) -> asyncio.Queue:
+        """A queue receiving every host's lifecycle events (status, paused, attention…).
+
+        Delegating to the primary, as ``__getattr__`` used to, heard only the primary
+        daemon's bus, so a worker-hosted session's live status never reached a socket
+        (#3616). Each event is published on exactly one daemon, so nothing is deduped.
+        One pump per host is shared by every caller and outlives them, as the
+        RemoteOrchestrator's own ``_global`` pump does; reconnects are the DaemonClient's.
+        """
+        subs, pumps = self._event_fanin()
+        q: asyncio.Queue = asyncio.Queue()
+        subs.add(q)
+        loop = asyncio.get_running_loop()
+        for host in self._router.names():
+            task = pumps.get(host)
+            if task is None or task.done():
+                pumps[host] = loop.create_task(self._event_pump(host),
+                                               name=f"fleet-event-pump:{host}")
+        return q
+
+    async def unsubscribe_events(self, q: asyncio.Queue) -> None:
+        self._event_fanin()[0].discard(q)
+
+    async def _event_pump(self, host: str) -> None:
+        """Forward *host*'s lifecycle bus into every subscriber queue, forever.
+
+        A host the registry knows to be down is not subscribed until it answers again:
+        subscribing starts its DaemonClient's events reader, which would log a powered-off
+        worker's outage for as long as it stays off. A failed subscribe retries."""
+        from server.sessions.facade import _maybe_await
+        subs = self._event_fanin()[0]
+        while True:
+            if host not in await self._fanout_names():
+                await asyncio.sleep(EVENT_PUMP_RETRY_S)
+                continue
+            orch = self._router.get(host)
+            try:
+                host_q = await _maybe_await(orch.subscribe_events())
+            except Exception as exc:  # noqa: BLE001 — one host must not end the fan-in
+                await self._log_unreachable(host, exc, "subscribe_events")
+                await asyncio.sleep(EVENT_PUMP_RETRY_S)
+                continue
+            try:
+                while True:
+                    ev = await host_q.get()
+                    for sq in list(subs):
+                        sq.put_nowait(ev)
+            finally:
+                await _maybe_await(orch.unsubscribe_events(host_q))
+
+    async def aclose_event_pumps(self) -> None:
+        """Cancel and reap every host's event pump (edge shutdown)."""
+        from server.aio import cancel_and_reap
+        subs, pumps = self._event_fanin()
+        for task in list(pumps.values()):
+            await cancel_and_reap(task, phase="shutdown:fleet-event-pump", timeout=5.0)
+        pumps.clear()
+        subs.clear()
 
     def subscribe(self, session_id: str):
         # Sync per-session iterator. The WS handler calls ensure_driver (async, warms

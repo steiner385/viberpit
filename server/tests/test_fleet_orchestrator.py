@@ -1,3 +1,4 @@
+import asyncio
 import pytest
 from unittest import mock
 from server.sessions import host_upgrade as host_upgrade_mod
@@ -1857,3 +1858,97 @@ def test_permanent_delete_reads_the_row_before_the_owner_deletes_it(isolated_db)
     dobby, thready = asyncio.run(run())
     assert thready.deleted == ["vp-1"]
     assert dobby.retired == [("acct-t", _RC + "session_T1")]
+
+
+# --- lifecycle events fan in from every host (#3616) ---------------------------
+#
+# The edge /ws subscribes once to the fleet. Delegating to the primary heard only the
+# primary daemon's bus, so status/attention frames published on a worker never reached
+# a socket.
+
+class _BusOrch(_FakeOrch):
+    def __init__(self, name, fail_subscribes=0):
+        super().__init__(name)
+        self.queues: list[asyncio.Queue] = []
+        self.fail_subscribes = fail_subscribes
+
+    async def subscribe_events(self):
+        if self.fail_subscribes:
+            self.fail_subscribes -= 1
+            raise ConnectionError("daemon down")
+        q: asyncio.Queue = asyncio.Queue()
+        self.queues.append(q)
+        return q
+
+    async def unsubscribe_events(self, q):
+        self.queues.remove(q)
+
+    def publish(self, ev):
+        for q in self.queues:
+            q.put_nowait(ev)
+
+
+class _BusRouter(_FakeRouter):
+    def __init__(self, orchs, down=()):
+        super().__init__(orchs)
+        self.down = set(down)
+
+    async def reachable_names(self, *, always=None):
+        return [n for n in self.names() if n not in self.down or n == always]
+
+
+async def _until(pred, timeout=2.0):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not pred():
+        assert loop.time() < deadline, "condition never held"
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_subscribe_events_fans_in_every_host():
+    dobby, rocky = _BusOrch("dobby"), _BusOrch("rocky")
+    fo = FleetOrchestrator(_BusRouter({"dobby": dobby, "rocky": rocky}), primary="dobby")
+    a = await fo.subscribe_events()
+    b = await fo.subscribe_events()
+    try:
+        await _until(lambda: dobby.queues and rocky.queues)
+        # One host subscription per host, however many callers.
+        assert len(dobby.queues) == len(rocky.queues) == 1
+        rocky.publish({"type": "status", "sessionId": "w1"})
+        dobby.publish({"type": "attention", "sessionId": "p1"})
+        got_a = [await asyncio.wait_for(a.get(), 1) for _ in range(2)]
+        got_b = [await asyncio.wait_for(b.get(), 1) for _ in range(2)]
+        assert {e["sessionId"] for e in got_a} == {"w1", "p1"}
+        assert got_a == got_b
+        await fo.unsubscribe_events(a)
+        rocky.publish({"type": "status", "sessionId": "w2"})
+        assert (await asyncio.wait_for(b.get(), 1))["sessionId"] == "w2"
+        assert a.empty()
+    finally:
+        await fo.aclose_event_pumps()
+    # Shutdown releases each host's queue.
+    assert dobby.queues == [] and rocky.queues == []
+
+
+@pytest.mark.asyncio
+async def test_event_pump_waits_for_a_down_host_and_retries_failed_subscribe(monkeypatch):
+    from server.sessions import fleet_orchestrator as fo_mod
+    monkeypatch.setattr(fo_mod, "EVENT_PUMP_RETRY_S", 0.01)
+    monkeypatch.setattr(FleetOrchestrator, "_log_unreachable",
+                        mock.AsyncMock(return_value=None))
+    dobby, rocky = _BusOrch("dobby"), _BusOrch("rocky", fail_subscribes=2)
+    router = _BusRouter({"dobby": dobby, "rocky": rocky}, down={"rocky"})
+    fo = FleetOrchestrator(router, primary="dobby")
+    q = await fo.subscribe_events()
+    try:
+        await _until(lambda: dobby.queues)
+        await asyncio.sleep(0.05)
+        assert rocky.fail_subscribes == 2  # a down host is never asked
+        router.down.clear()
+        await _until(lambda: rocky.queues)
+        assert rocky.fail_subscribes == 0
+        rocky.publish({"type": "paused", "sessionId": "w1"})
+        assert (await asyncio.wait_for(q.get(), 1))["sessionId"] == "w1"
+    finally:
+        await fo.aclose_event_pumps()
