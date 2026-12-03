@@ -179,7 +179,7 @@ def _orch_with_failing_replay(monkeypatch, exc):
         return _FailingReplay(exc)
 
     monkeypatch.setattr(SessionOrchestrator, "_engine_replay",
-                        lambda self, sid: replay(sid))
+                        lambda self, sid, **_kw: replay(sid))
     orch_mod._REPLAY_FAILURE_LOG.clear()
     return o
 
