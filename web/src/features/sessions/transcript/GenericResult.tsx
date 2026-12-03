@@ -1,5 +1,6 @@
 import { cn } from '@/lib/utils'
 import { stripAnsi, extractText, splitImages } from '@/lib/toolContent'
+import { CopyableBlock } from './CopyableBlock'
 import { ResultImages } from './ResultImages'
 import { StructuredView } from './StructuredView'
 
@@ -53,16 +54,18 @@ export function GenericResult({ payload, ok = true }: Props) {
       return (
         <div>
           {cleaned.trim() !== '' && (
-            <pre
-              className={cn(
-                'max-h-64 overflow-auto rounded p-2 text-xs font-mono md:max-h-96',
-                ok
-                  ? 'bg-canvas text-ink'
-                  : 'bg-danger-wash text-danger',
-              )}
-            >
-              {cleaned}
-            </pre>
+            <CopyableBlock text={cleaned}>
+              <pre
+                className={cn(
+                  'max-h-64 overflow-auto rounded p-2 pr-10 text-xs font-mono md:max-h-96',
+                  ok
+                    ? 'bg-canvas text-ink'
+                    : 'bg-danger-wash text-danger',
+                )}
+              >
+                {cleaned}
+              </pre>
+            </CopyableBlock>
           )}
           <ResultImages images={images} />
         </div>

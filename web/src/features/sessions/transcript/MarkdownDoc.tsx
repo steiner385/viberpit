@@ -8,7 +8,9 @@ import rehypeKatex from 'rehype-katex'
 import rehypeRaw from 'rehype-raw'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import 'katex/dist/katex.min.css'
+import { CopyableBlock } from './CopyableBlock'
 import { MermaidDiagram } from './MermaidDiagram'
+import { cn } from '@/lib/utils'
 import 'highlight.js/styles/github-dark.css'
 import { isFilePathRef, localPathTarget, worktreeRelativePath, type FilePathRef } from './filePathRef'
 import { useFileRefActions } from './fileRefContext'
@@ -28,6 +30,20 @@ interface Props {
    *  renders as its alt text plus a link — and keep only absolute http(s) links
    *  clickable, so a relative `/api/…` link cannot act on the ViberPit origin. */
   untrusted?: boolean
+}
+
+/** The plain text under a hast node — a fenced block's source, whatever
+ *  highlight spans rehype-highlight wrapped around it. */
+function hastText(node: { type: string; value?: unknown; children?: unknown[] }): string {
+  if (node.type === 'text') return typeof node.value === 'string' ? node.value : ''
+  return (node.children ?? []).map((child) => hastText(child as Parameters<typeof hastText>[0])).join('')
+}
+
+/** rehype-highlight marks a fence it highlighted (one with a language) `hljs`;
+ *  highlight.js's theme then paints THAT `<code>` as the dark box, not the `<pre>`. */
+function isHighlighted(className: unknown): boolean {
+  const classes = Array.isArray(className) ? className : typeof className === 'string' ? className.split(' ') : []
+  return classes.includes('hljs')
 }
 
 /** True inside a link: an image or code span there is part of the link's one
@@ -91,6 +107,10 @@ function MarkdownCode({ node, children, ...props }: ComponentProps<'code'> & { n
   void node // hast node — drop it rather than forward to the DOM
   const linked = useContext(ImageLinkContext)
   if (!linked && typeof children === 'string' && isFilePathRef(children)) return <PathRef text={children} />
+  // A highlighted fence: this element is the dark box (see `pre` below), so it
+  // keeps the right edge clear of the copy button. Inline, because
+  // highlight.js's padding rule is unlayered and beats any Tailwind utility.
+  if (isHighlighted(props.className)) return <code {...props} style={{ ...props.style, paddingRight: '2.5rem' }}>{children}</code>
   return <code {...props}>{children}</code>
 }
 
@@ -159,7 +179,15 @@ export function MarkdownDoc({ children, streaming = false, searchPlugin, untrust
         const source = code.children.map((child) => child.type === 'text' ? child.value : '').join('')
         return <MermaidDiagram source={source} />
       }
-      return <pre {...props}>{children}</pre>
+      // Copy the block's source (hast text, before highlight spans or search
+      // marks reach the DOM), minus the newline that closes every fence.
+      const source = node ? hastText(node).replace(/\n$/, '') : ''
+      // The button sits in the wrapper's corner, so the box it overlays must
+      // fill the wrapper: a highlighted fence's dark box is its `<code>`, so its
+      // `<pre>` drops its padding (the `<code>` reserves the button's room —
+      // `MarkdownCode`); a plain fence's `<pre>` reserves it itself.
+      const highlighted = code?.type === 'element' && isHighlighted(code.properties.className)
+      return <CopyableBlock text={source}><pre {...props} className={cn(props.className, highlighted ? 'p-0' : 'pr-10')}>{children}</pre></CopyableBlock>
     },
     code: MarkdownCode,
   }), [idPrefix, streaming, untrusted])
