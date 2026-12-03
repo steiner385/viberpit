@@ -87,4 +87,11 @@ class ServerUrlTest {
         fails("http://")
         fails("https://exa mple.com")
     }
+
+    /** DNS caps a name at 253 characters; a longer host is refused for typed and linked addresses alike. */
+    @Test fun hostLengthIsCappedAtTheDnsLimit() {
+        val host253 = List(3) { "a".repeat(63) }.joinToString(".") + "." + "a".repeat(58) + ".ts"
+        assertEquals("https://$host253", ok(host253))
+        assertEquals("That server address is too long.", fails("a$host253"))
+    }
 }

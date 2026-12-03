@@ -1,5 +1,6 @@
 package com.viberpit.android.auth
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -30,6 +31,22 @@ class DeviceApi(
 
     /** `GET /api/config`. */
     suspend fun config(origin: String): Outcome = get(origin, CONFIG_PATH)
+
+    /**
+     * Boolean [key] of `nativeApp` in `GET /api/config`: true or false from a readable config (a
+     * missing key is false: the server predates it), null when the config could not be read. A 401
+     * is null too; this read never acts on it.
+     */
+    suspend fun nativeAppFlag(origin: String, key: String): Boolean? = try {
+        when (val r = config(origin)) {
+            is Outcome.Ok -> flag(r.json, key)
+            else -> null
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 
     /**
      * Every call carries the device token or is not made: an unauthenticated request would 401
@@ -71,5 +88,8 @@ class DeviceApi(
 
         /** The `nativeApp` object of a `/api/config` body (null when absent); callers read their own keys from it. */
         fun nativeApp(config: JSONObject): JSONObject? = config.optJSONObject("nativeApp")
+
+        /** Boolean [key] of a readable config's `nativeApp` (missing = false); [nativeAppFlag] for callers that need no other outcome. */
+        fun flag(config: JSONObject, key: String): Boolean = nativeApp(config)?.optBoolean(key, false) == true
     }
 }

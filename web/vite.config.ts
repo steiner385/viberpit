@@ -57,6 +57,14 @@ export default defineConfig({
               name: 'vendor-react',
               test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
             },
+            // The router, for the same reason: every page needs it, and where it lands
+            // otherwise depends on the lazy chunks. When the Android share sheet joined
+            // the NativeHost chunk, the router moved from its own preloaded chunk into
+            // the entry (entry 148.7 → 178.7 kB gzip, initial unchanged).
+            {
+              name: 'vendor-router',
+              test: /[\\/]node_modules[\\/]react-router(?:-dom)?[\\/]/,
+            },
           ],
         },
       },

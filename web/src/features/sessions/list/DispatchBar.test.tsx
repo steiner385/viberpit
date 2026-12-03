@@ -1,11 +1,16 @@
+import { StrictMode } from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
+import { toast } from 'sonner'
 import userEvent from '@testing-library/user-event'
-import { DispatchBar } from './DispatchBar'
+import { DispatchBar, type DispatchRequest } from './DispatchBar'
+import { MAX_IMAGES } from '@/features/sessions/composer/useImageAttachments'
 import { DispatchError } from './dispatchError'
 import { caretLineEdges } from '@/lib/caretLineEdges'
 import type { GithubRepo } from '@/api/hooks'
 import type { Account, ModelOption } from '@/api/types'
+
+vi.mock('sonner', () => ({ toast: vi.fn() }))
 
 const REPOS: GithubRepo[] = [
   { nameWithOwner: 'cairnea/KinDash', name: 'KinDash', owner: 'cairnea', isPrivate: true, url: '', defaultBranch: 'main', pushedAt: null, cloned: true },
@@ -617,5 +622,50 @@ describe('DispatchBar unsent draft (#1404)', () => {
     await user.type(screen.getByRole('textbox'), 'abc{Escape}')
     expect(localStorage.getItem('viberpit.draft.new-session')).toBeNull()
     expect(localStorage.getItem('viberpit.draft.other')).not.toBeNull()
+  })
+})
+
+describe('DispatchBar — a shared payload (share request)', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    vi.clearAllMocks()
+  })
+
+  it('appends the shared text after a typed prompt, shows the chips, and is handled once', async () => {
+    const user = userEvent.setup()
+    const onDispatchRequestHandled = vi.fn()
+    const props = makeProps({ onDispatchRequestHandled })
+    const { rerender } = render(<DispatchBar {...props} />)
+    const box = screen.getByRole('textbox', { name: /new session prompt/i }) as HTMLTextAreaElement
+    await user.type(box, 'look at this ')
+    const request: DispatchRequest = { kind: 'share', text: 'https://example.com',
+      attachments: [{ id: 'a1', mime: 'image/png', name: 'shot.png' }] }
+    rerender(<DispatchBar {...props} dispatchRequest={request} />)
+    expect(box.value).toBe('look at this\n\nhttps://example.com')
+    expect(screen.getByAltText('shot.png')).toHaveAttribute('src', '/api/attachments/a1')
+    rerender(<DispatchBar {...props} dispatchRequest={request} />)
+    await waitFor(() => expect(onDispatchRequestHandled).toHaveBeenCalledTimes(1))
+    expect(toast).not.toHaveBeenCalled()
+    // The bar persists text only — the shared chips are adopted, never seeded.
+    expect(JSON.parse(localStorage.getItem('viberpit.draft.new-session')!).attachments).toEqual([])
+  })
+
+  it('refuses attachments past MAX_IMAGES and says so', async () => {
+    const attachments = Array.from({ length: MAX_IMAGES + 2 }, (_, i) => ({ id: `a${i}`, mime: 'image/png', name: `a${i}.png` }))
+    render(<DispatchBar {...makeProps()} dispatchRequest={{ kind: 'share', text: 'x', attachments }} />)
+    expect(screen.getAllByRole('img')).toHaveLength(MAX_IMAGES)
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(toast).mock.calls[0][0]).toMatch(/2 files not attached/)
+  })
+
+  it('adopts a share request\'s chips exactly once under StrictMode', async () => {
+    const onDispatchRequestHandled = vi.fn()
+    const request: DispatchRequest = { kind: 'share', text: 'see',
+      attachments: [{ id: 'a1', mime: 'image/png', name: 'one.png' }, { id: 'a2', mime: 'image/png', name: 'two.png' }] }
+    render(<StrictMode><DispatchBar {...makeProps({ onDispatchRequestHandled })} dispatchRequest={request} /></StrictMode>)
+    expect(screen.getAllByRole('img').map((i) => i.getAttribute('alt'))).toEqual(['one.png', 'two.png'])
+    expect((screen.getByRole('textbox', { name: /new session prompt/i }) as HTMLTextAreaElement).value).toBe('see')
+    await waitFor(() => expect(onDispatchRequestHandled).toHaveBeenCalled())
+    expect(toast).not.toHaveBeenCalled()
   })
 })

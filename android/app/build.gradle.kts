@@ -94,12 +94,16 @@ dependencies {
     implementation(libs.browser)
     implementation(libs.unifiedpush.connector)
     implementation(libs.coroutines.android)
+    implementation(libs.glance.appwidget)
+    implementation(libs.work.runtime.ktx)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.coroutines.test)
+    testImplementation(libs.work.testing)
+    testImplementation(libs.glance.appwidget.testing)
     // android.jar stubs org.json in plain JVM tests (ServerProbeTest); use the real one.
     testImplementation(libs.org.json)
 }

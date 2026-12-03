@@ -4,9 +4,9 @@
 
 **Goal:** Share text, links and images from any Android app into a new or existing ViberPit session; show a home-screen widget with the active server's needs-you, working and waiting counts; let web Settings show a QR code that adds the server in the app.
 
-**Architecture:** A native `ShareActivity` checks and copies the shared items into app cache as one pending share for the active server. The web UI pulls it over the bridge in chunks and hands it to the web's existing upload and composer code. The native side never uploads or composes anything. The widget (Jetpack Glance) gets its counts from the read-only device watch Plan 3 built (`/ws` with the device token). It reads the server's `statusSnapshot`, counts phases, and closes. It refreshes when a push arrives, on a periodic WorkManager job, and live while the voice service runs. The QR encodes `viberpit://connect?server=<origin>`. The phone's own camera app opens the app with it, and the server picker asks before saving the server.
+**Architecture:** A native `ShareActivity` checks and copies the shared items into app cache as one pending share for the active server. The web UI pulls it over the bridge in chunks and hands it to the web's existing upload and composer code. The native side never uploads or composes anything. The widget (Jetpack Glance) shows the server's own needs-you summary (`GET /api/sessions/attention`, the same endpoint and rule as the web Sessions badge, Task 1A), fetched with the device token. It refreshes when a push arrives, on a periodic WorkManager job, and when a voice-watch frame arrives while voice runs. The QR encodes `viberpit://connect?server=<origin>`. The phone's own camera app opens the app with it, and the server picker asks before saving the server.
 
-**Tech Stack:** Python/FastAPI (two small server changes), React/TS + vitest (bridge, share sheet, composer seams, Settings QR), Kotlin, Jetpack Glance (app widget), AndroidX WorkManager, JUnit4 + Robolectric + MockWebServer.
+**Tech Stack:** Python/FastAPI (a config flag plus the shared server triage and its summary endpoint), React/TS + vitest (bridge, share sheet, composer seams, Settings QR), Kotlin, Jetpack Glance (app widget), AndroidX WorkManager, JUnit4 + Robolectric + MockWebServer.
 
 **Spec:** `docs/superpowers/specs/2026-12-02-android-app-design.md` (§6 Share sheet and widget, §1 the QR code, §2 bridge, §3 device token, "Calls made", spike findings). Plans 1–3 (`docs/superpowers/plans/2026-12-02-android-app-{1-foundations,2-notifications,3-voice}.md`) set the conventions used here.
 
@@ -14,7 +14,21 @@
 
 ## Decisions taken in this plan (the owner may override at plan review)
 
-- **Widget data source: the device watch snapshot** (chosen by autopilot on the recommended option; **the owner has not decided this, so please confirm it**). There is no new `DEVICE_ROUTE_ALLOW` row and the device token can read nothing new. The counts use the server's `status_phase` (`server/sessions/status.py`), with a new `waiting` phase added. **Known difference:** the in-app Sessions badge (`web/src/session/triageTier.ts:needsYouCount`) also counts a session at rest with failing PR checks as needs-you, and leaves out snoozed and background sessions. The widget's count can therefore differ from the badge. The alternatives considered were a Kotlin port of `triageTier` plus `GET /api/sessions` on the device allowlist (a second copy of the rule, constitution VI) and moving triage to the server (a large refactor). The README states the difference under "Known limitations".
+- **Widget data source: one server-side triage, shared with the web badge (owner decision, 2026-12-03: "match the badge").** This replaces the earlier device-watch draft.
+  - **The server rule.** A new pure module, `server/sessions/triage.py`, ports the web's `sessionTriage` / `needsYouCount` rule (`web/src/session/triageTier.ts` + `statusTier.ts`). That covers:
+    - the status table;
+    - liveness demotion;
+    - the restart relabel;
+    - the usage stall;
+    - the detached-with-delivered-PR rule;
+    - the failing-PR-at-rest lift;
+    - exclusion of snoozed sessions;
+    - exclusion of background (maintenance, quiet tier) sessions.
+  - **The summary endpoint.** A new SPA endpoint, `GET /api/sessions/attention`, returns `{needsYou, working, waiting, onlyNeedsYouSessionId}`. It is computed over the **same** per-session dicts `GET /api/sessions` serializes (`_record_to_dict`), so it sees the same PR, liveness and snooze data.
+  - **Who reads it.** The web nav badge (`shell/useNavBadges.ts`) reads this endpoint. The widget reads the same endpoint with the device token. That adds exactly **one** `DEVICE_ROUTE_ALLOW` row, `GET /api/sessions/attention`, which is an SPA endpoint and returns counts plus at most one session id, never titles.
+  - **Keeping the two rules in step.** The web keeps `triageTier` for per-card display. A shared fixture, `web/src/session/triage-parity.json`, lists session dicts with their expected tier and needs-you flag. The web test (`triageTier.parity.test.ts`) and the server test (`test_triage_parity.py`) both assert against it, the same pattern as `bridge-contract.json`. So the two copies of the rule cannot drift without a red test.
+  - **Not changed.** The tab-title rule (`useNeedsYouTitle`) is left as is; it counts `error` too, on purpose.
+  - **Live widget updates.** While voice runs, a watch `status`/`attention` frame triggers `WidgetWork.refreshSoon` rather than folding watch phases, because watch phases are not the badge rule.
 - **Share delivery:** the web pulls; native never pushes data. The contract gains native methods `pendingShare`, `readShareChunk` and `finishShare`, and one web method `shareReady` (a nudge that carries no data). All are additive, so the bridge `version` stays `1`. Negotiation uses the native capability `"share"` and the server flag `nativeApp.share`.
 - **Who uploads:** the web share sheet uploads each file through the web's own upload code (`POST /api/attachments` with the page's cookie, via a helper split out of `useImageAttachments.addFiles`), then gives the attachment ids to the composer. The device token never uploads.
 - **QR:** a custom-scheme deep link, with no scanner library in the app. That means no Google Play services, no CAMERA permission and no ML Kit/ZXing. The system camera or Google Lens opens the link, and the same QR still shows the plain origin as text for anyone typing it in.
@@ -24,7 +38,7 @@
 
 - Android package `com.viberpit.android`; `minSdk 28`, `targetSdk 36`, `compileSdk 36`; JDK 17; Robolectric `sdk=35`.
 - Bridge protocol version stays `1`. Every change here is additive and goes through `android/bridge-contract.json`, both sides and both contract tests (`web/src/native/contract.test.ts`, `android/.../bridge/BridgeContractTest.kt`) in this one PR.
-- Native code calls only endpoints the SPA itself calls, through `DeviceAuth`/`DeviceApi`, and never sends a request without the token. This plan adds **no** `DEVICE_ROUTE_ALLOW` row. `server/tests/test_device_tokens.py`'s row list must stay unchanged; Task 1 adds a test that pins this.
+- Native code calls only endpoints the SPA itself calls, through `DeviceAuth`/`DeviceApi`, and never sends a request without the token. This plan adds exactly **one** `DEVICE_ROUTE_ALLOW` row, `GET /api/sessions/attention`, which the web nav badge also calls (Task 1A). `server/tests/test_device_tokens.py`'s row count goes from 7 to 8, and Task 1A adds a test pinning the new row and that `GET /api/sessions` stays off the list.
 - Shared input is untrusted. Only `content://` URIs are read, never `file://`, and never a URI whose authority belongs to this app. The type comes from magic-byte sniffing, never from `Intent.type` or `ContentResolver.getType` alone. Each read stops at the limit + 1 byte. Every `EXTRA_*` is type-checked and length-capped.
 - Share limits are defined once, in the contract's new `limits` block, and both sides assert against them: `shareMaxFiles: 5` (= web `MAX_IMAGES`), `shareMaxFileBytes: 10485760` (= web `MAX_BYTES`), `shareMaxTextChars: 100000`, `shareChunkBytes: 196608` (192 KiB raw, 256 KiB of base64, which keeps a chunk well inside `BRIDGE_TIMEOUT_MS`).
 - Allowed shared image types (sniffed): `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/heic`, `image/heif`. HEIC/HEIF are passed on as they are: the web's `maybeConvertHeic` already converts them in `addFiles`' path.
@@ -41,27 +55,61 @@
 1. **A hostile or oversized share:** a `content://` URI to a 2 GB stream; a URI whose authority is this app's own package; `EXTRA_STREAM` claiming `image/png` for what is really an APK or HTML file; 40 URIs in `SEND_MULTIPLE`; a `file:///data/data/...` URI; `EXTRA_TEXT` as a `CharSequence` span bomb or 5 MB of text; `EXTRA_STREAM` of the wrong type (a String). The expected result: refused or capped with a one-line toast, nothing read past limit + 1 bytes, never a crash. → Task 3 tests.
 2. **The share outlives its context:** no server saved; the user is signed out (no device token); the server is too old (no `nativeApp.share`); the active server is switched before the web takes the share; the process dies and the page reloads twice; the 10-minute TTL passes. Expected: a clear message, the payload never reaches a different origin, and it is consumed exactly once. → Tasks 3 and 5 tests.
 3. **Sharing into a session that has an unsent draft,** whether that session is open or not, or into the new-session bar that already holds text. Expected: the shared text is added after a blank line, attachments are added up to `MAX_IMAGES` (with the extras refused and the user told), and nothing already in the draft is lost. → Task 4 tests.
-4. **Widget refresh failures:** the token is revoked or missing; the server is unreachable; the watch is at its per-token cap (1013); the server is too old (no `nativeApp.voiceWatch`); no server is saved. Expected: "Sign in", "Update server", or the last counts marked stale with their age. Never a crash, never a stale count presented as fresh, never a retry loop that drains the battery. → Task 6 tests.
+4. **Widget refresh failures:** the token is revoked or missing; the server is unreachable; the server is too old (no `nativeApp.attention`); no server is saved. Expected: "Sign in", "Update server", or the last counts marked stale with their age. Never a crash, never a stale count presented as fresh, never a retry loop that drains the battery. → Task 6 tests.
 5. **A hostile QR / deep link:** `viberpit://connect?server=http://evil.example`, `javascript:`, a path or credentials in the URL, repeated `server` params, an over-long value, or a link sent while another server is active. Expected: it goes through `ServerUrl.normalize` and `ServerProbe`, a confirmation shows the full origin, nothing is saved or made active without an explicit tap, and the bad cases are refused with the normalizer's message. → Task 8 tests.
 
 ---
 
-### Task 1: Server — `waiting` phase and `nativeApp.share`
+### Task 1: Server — `nativeApp.share` and `nativeApp.attention`
 
 **Files:**
-- Modify: `server/sessions/status.py` (`StatusPhase`, `status_phase`, a `WAITING_STATUSES` set; reuse an existing set if one already names exactly these statuses)
 - Modify: `server/api/config.py` (`nativeApp` block)
-- Test: `server/tests/test_attention_frames.py` (status_phase table), `server/tests/test_config_native_app.py`, `server/tests/test_device_tokens.py`
+- Test: `server/tests/test_config_native_app.py`
 
 **Interfaces:**
-- Produces: `status_phase(status) -> Literal["working", "needs_you", "waiting", "finished", "other"]`, where `"waiting"` covers `{"waiting_external", "queued"}`, the statuses the web's `statusTier.ts` places in the `waiting` tier. Precedence is unchanged for every other status.
-- Produces: `GET /api/config` → `nativeApp.share: true` (the SPA served by this server can take a shared payload over the bridge). Never sent to a display session, like the rest of the block.
+- Produces: `GET /api/config` → `nativeApp.share: true`, meaning the SPA served by this server can take a shared payload over the bridge.
+- Produces: `GET /api/config` → `nativeApp.attention: true`, meaning this server serves `GET /api/sessions/attention` (Task 1A). The widget treats it as absent on older servers, so a server without it shows "Update server".
+- Neither flag is sent to a display session, like the rest of the block.
+- (The earlier draft's new `waiting` watch phase is dropped: the widget no longer counts watch phases.)
 
-- [ ] **Step 1: Failing tests:** add `("waiting_external", "waiting")` and `("queued", "waiting")` rows to `test_status_phase` (`idle` stays `"other"`); `test_config_advertises_share` asserts `body["nativeApp"]["share"] is True`; add `test_device_route_allow_is_unchanged_by_plan_4`, which asserts the exact current `DEVICE_ROUTE_ALLOW` method and pattern list (so any widening has to edit this test deliberately).
-- [ ] **Step 2:** Run `pytest server/tests/test_attention_frames.py server/tests/test_config_native_app.py server/tests/test_device_tokens.py -v`. Expect FAIL on the new rows.
-- [ ] **Step 3:** Implement. Update the `status_phase` docstring: `waiting_external` is no longer `other`.
-- [ ] **Step 4:** Rerun, expect PASS. Then `ruff check src/ server/` and `mypy server/ --ignore-missing-imports`.
-- [ ] **Step 5:** Commit: `feat(android): waiting phase on the device watch and nativeApp.share`.
+- [ ] **Step 1: Failing tests:** `test_config_advertises_share` and `test_config_advertises_attention` assert the flags are `True`. A display-scope test asserts `nativeApp` is absent.
+- [ ] **Step 2:** Run. Expect FAIL. **Step 3:** Implement. **Step 4:** Rerun, expect PASS. Then ruff + mypy.
+- [ ] **Step 5:** Commit: `feat(android): advertise share and attention in nativeApp`.
+
+---
+
+### Task 1A: Server triage — one needs-you rule for the badge and the widget
+
+**Files:**
+- Create: `server/sessions/triage.py` (pure; no I/O)
+- Create: `web/src/session/triage-parity.json` (the shared fixture)
+- Modify: `server/api/sessions.py` (new route `GET /api/sessions/attention`, built from the same `_record_to_dict` output as `GET /api/sessions`)
+- Modify: `server/assistant/policy.py` (`DEVICE_ROUTE_ALLOW` gains `("GET", r"/api/sessions/attention")`)
+- Modify: `web/src/shell/useNavBadges.ts` (the Sessions badge reads the new endpoint through a new `useSessionAttention()` hook in `web/src/api/hooks.ts`, invalidated wherever the sessions list is)
+- Test: `server/tests/test_triage.py`, `server/tests/test_triage_parity.py`, `server/tests/test_sessions_attention_api.py`, `server/tests/test_device_tokens.py` (row count 7 → 8, plus `GET /api/sessions` stays forbidden), `web/src/session/triageTier.parity.test.ts`, the `useNavBadges` test
+
+**Interfaces:**
+- `triage.tier(session: Mapping) -> Literal["needs-you","busy","waiting","your-turn","complete","error","unreachable"]`. It takes the camelCase dict `_record_to_dict` emits (`status`, `interruptedByRestart`, `liveness`, `usageStalled`, `pausedReason`, `prs[]`, `snooze`, `workClass`) and ports `sessionTriage` + `statusPresentation` exactly. That includes the unknown-status fallback to `waiting`, and the PR helpers `deliveredPr` / `anyChecksFailing`.
+- `triage.is_background(session) -> bool` ports `isBackgroundSession`.
+- `triage.counts(sessions: Iterable[Mapping]) -> AttentionCounts(needs_you, working, waiting, only_needs_you_session_id)`, over **foreground** sessions (`not is_background`):
+  - `needs_you` = not snoozed and tier `needs-you`;
+  - `working` = tier `busy`;
+  - `waiting` = tier `waiting`;
+  - `only_needs_you_session_id` = the id iff `needs_you == 1`.
+  This matches `useNavBadges`' `needsYouCount(sessions.filter(s => !isBackgroundSession(s)))`.
+- `GET /api/sessions/attention` → `{"needsYou": int, "working": int, "waiting": int, "onlyNeedsYouSessionId": str|null}`.
+  - It uses the same session listing and `_record_to_dict` path as `GET /api/sessions` (factor the list-building into one helper both routes call; never a second serializer).
+  - It returns no titles, repos or text.
+  - Identity scoping is identical to `GET /api/sessions`.
+- **Fixture** `triage-parity.json`: `{"cases": [{"name", "session": {…}, "tier", "needsYou", "background"}]}`.
+  - At least one case per rule: each status row; liveness stale; restart relabel; usage stall; detached + delivered PR (merged / auto-merge / merge-queue); failing PR at rest lifting `your-turn` and `complete` to `error`; failing PR not overriding `needs-you`; snoozed; maintenance at a quiet tier (background) vs. at `needs-you` (foreground); unknown status.
+  - Both tests iterate every case. The web test also asserts that `needsYouCount` over the fixture's foreground cases equals the server-computed count stored in the fixture's top-level `"expectedCounts"`.
+- Web badge: `useNavBadges` uses `useSessionAttention().data?.needsYou`. While it loads, it falls back to the local `needsYouCount` (same rule, fixture-locked), so the badge never flashes empty.
+
+- [ ] **Step 1: Failing tests:** the fixture plus both parity tests; `test_triage.py` unit cases; the endpoint tests (shape, no titles, identity scoping, a device token reaches it, a device token is still refused on `GET /api/sessions`); the `useNavBadges` test using the endpoint value.
+- [ ] **Step 2:** Run. Expect FAIL. **Step 3:** Implement. Before porting, read `triageTier.ts`, `statusTier.ts`, `backgroundSessions.ts` and the existing web tests (`triageTier.test.ts`, `triageTier.needsYou.test.ts`). Every behaviour they pin must appear as a fixture case.
+- [ ] **Step 4:** Rerun, expect PASS. Run the full web gate and ruff + mypy. Run `security-self-review` on the new device route.
+- [ ] **Step 5:** Commit: `feat(sessions): one server-side needs-you rule for the badge and the widget`.
 
 ---
 
@@ -234,38 +282,55 @@ The three places a shared payload can land, each taking **already uploaded** att
 
 **Files:**
 - Create: `android/app/src/main/java/com/viberpit/android/widget/WidgetCounts.kt`, `widget/WidgetStore.kt`, `widget/WidgetRefresher.kt`, `widget/WidgetWork.kt`
-- Modify: `voice/WatchFrame.kt` (`Phase.Waiting` parsed from `"waiting"`), `voice/ProgressNotifier.kt` (`Phase.Waiting` renders as the existing idle/"Waiting" line; the `when` stays exhaustive), `voice/VoiceControl.kt` (`AndroidVoiceRuntime.consumers` adds a widget consumer), `push/NotificationRenderer.kt` or wherever `PushMessageSink.current` is installed (a delivered push for the active origin also calls `WidgetWork.refreshSoon`), `android/gradle/libs.versions.toml`, `app/build.gradle.kts`
-- Test: `widget/WidgetCountsTest.kt`, `WidgetStoreTest.kt`, `WidgetRefresherTest.kt`, `WidgetWorkTest.kt`, extended `WatchFrameTest.kt` and `ProgressNotifierTest.kt`
+- Modify:
+  - `voice/VoiceControl.kt` (`AndroidVoiceRuntime.consumers` adds a widget consumer that calls `WidgetWork.refreshSoon` on `status`/`attention` frames for the active origin);
+  - wherever `PushMessageSink.current` is installed (a delivered push for the active origin also calls `WidgetWork.refreshSoon`);
+  - `android/gradle/libs.versions.toml`, `app/build.gradle.kts`.
+- Test: `widget/WidgetCountsTest.kt`, `WidgetStoreTest.kt`, `WidgetRefresherTest.kt`, `WidgetWorkTest.kt`
 
 **Interfaces:**
-- Consumes: `WatchSocket(...).frames()`, `WatchFrame`, `Phase` (Plan 3); `VoiceControl.support(api, origin)` (reused as the watch-support check, so `nativeApp.voiceWatch` is parsed in one place only); `ServerStore.active`; `DeviceTokenStore.lookup`.
-- `data class WidgetCounts(val needsYou: Int, val working: Int, val waiting: Int, val onlyNeedsYouSessionId: String?)`.
-  - `companion fun of(sessions: Collection<SessionPhase>): WidgetCounts` counts `NeedsYou`, `Working` and `Waiting`. `onlyNeedsYouSessionId` is set iff `needsYou == 1`.
-  - `fun WidgetCounts.Companion.fold(state: Map<String, SessionPhase>, frame: WatchFrame): Map<String, SessionPhase>`: a snapshot replaces the map, a status upserts one entry, and other frames leave it as it is.
-- `sealed interface WidgetState`: `NoServer`, `SignIn(origin)`, `ServerTooOld(origin)`, `Counts(origin, host: String, counts, fetchedAtMs, stale: Boolean)`.
-- `WidgetStore` (DataStore): `state: Flow<WidgetState>` and `suspend fun put(state)`. On a failure it keeps the last `Counts` for the **same origin**, marked `stale = true` (it never shows another origin's counts).
-- `WidgetRefresher(runtime deps).refresh(): WidgetState`, in this order:
+- **Consumes:**
+  - `GET /api/sessions/attention` and `nativeApp.attention` (Tasks 1/1A), via `DeviceAuth` and the existing native API client. Never sent without the token, the same rule as `PushRegistrar.send`.
+  - `ServerStore.active`, `DeviceTokenStore.lookup`.
+- **`WidgetCounts`:** `data class WidgetCounts(val needsYou: Int, val working: Int, val waiting: Int, val onlyNeedsYouSessionId: String?)`.
+  - `companion fun parse(json: String): WidgetCounts?` is tolerant: negative or missing counts give null. `onlyNeedsYouSessionId` must pass the Plan 2 safe-id check, otherwise it is null.
+  - The counts are **not** computed on the phone. They are the server's badge counts.
+- **`WidgetState`:** `sealed interface` with `NoServer`, `SignIn(origin)`, `ServerTooOld(origin)`, and `Counts(origin, host: String, counts, fetchedAtMs, stale: Boolean)`.
+- **`WidgetStore`** (DataStore): `state: Flow<WidgetState>` and `suspend fun put(state)`. On a failure it keeps the last `Counts` for the **same origin**, marked `stale = true`, and never shows another origin's counts.
+- **`WidgetRefresher(deps).refresh(): WidgetState`** runs these steps in order:
   1. No active server → `NoServer`.
-  2. Token `Absent` → `SignIn`; `Unavailable` → stale.
-  3. `VoiceControl.support` → `ServerTooOld` → `ServerTooOld`; `Unknown` → proceed.
-  4. `withTimeout(15 s)`: collect `frames()` until the first `Snapshot` (→ `Counts`) or `SignedOut` (→ `SignIn`). Collecting only that first frame cancels the flow, which closes the socket. A timeout, `Reconnecting` past attempt 1, or an exception gives the last counts for that origin marked stale.
-  It does exactly one connect attempt; it never retries on its own (WorkManager owns retries).
-- `WidgetWork`:
+  2. Token `Absent` → `SignIn`. Token `Unavailable` → stale.
+  3. `GET /api/config`: no `nativeApp.attention` → `ServerTooOld`. Network error → stale.
+  4. `GET /api/sessions/attention` with a 10 s timeout:
+     - 2xx and parses → `Counts`;
+     - 401 → `DeviceAuth.onUnauthorized` → `SignIn`;
+     - 403/404 → `ServerTooOld`;
+     - 5xx, network error or timeout → stale.
+  It makes exactly one attempt and never retries on its own (WorkManager owns retries).
+- **`WidgetWork`:**
   - `fun schedule(context)`: unique periodic work `"viberpit-widget-periodic"`, 30 min, `NetworkType.CONNECTED`, `KEEP`.
   - `fun cancel(context)`.
-  - `fun refreshSoon(context)`: unique one-time work `"viberpit-widget-refresh"`, `REPLACE`, 3 s initial delay (so a burst of pushes makes one fetch), `CONNECTED`.
-  - Both schedule calls are skipped when no widget is placed.
-  - `WidgetWorker : CoroutineWorker` runs `refresh()`, stores the result and asks Glance to update. It returns `Result.success()` on every outcome (a failed fetch is shown as stale, not retried in a loop).
-- Voice consumer: while `VoiceService` runs, fold its frames into `WidgetCounts` and `put` them, throttled to one store write per 5 s, so no second socket is opened while voice is on.
+  - `fun refreshSoon(context)`: unique one-time work `"viberpit-widget-refresh"`, `REPLACE`, 3 s initial delay so a burst of pushes or frames makes one fetch, `CONNECTED`.
+  - Both are skipped when no widget is placed.
+  - `WidgetWorker : CoroutineWorker` runs `refresh()`, stores the result and updates Glance. It returns `Result.success()` on every outcome.
 
 - [ ] **Step 1: Failing tests:**
-  - `WidgetCountsTest`: counting; `onlyNeedsYouSessionId` is set only at exactly one; `fold` with a snapshot then a status; an unknown phase counts as nothing.
-  - `WatchFrameTest`: `"waiting"` parses to `Waiting`.
-  - `ProgressNotifierTest`: `Waiting` posts the idle line.
-  - `WidgetRefresherTest`: every Review Focus 4 case, using fake frames, a fake support check and a fake token store: revoked → `SignIn`; unreachable/timeout → stale last counts; 1013 then reconnecting → stale; too old → `ServerTooOld`; no server → `NoServer`; last counts belonging to another origin are never reused. Also: exactly one socket is opened per refresh (count factory calls), and the flow is cancelled after the snapshot.
-  - `WidgetWorkTest` (WorkManager test helpers): periodic work is enqueued `KEEP` with a network constraint; `refreshSoon` three times in a row gives one enqueued request; nothing is enqueued with no widget placed.
-- [ ] **Step 2:** Run. Expect FAIL. **Step 3:** Implement (pin Glance and WorkManager per Global Constraints). **Step 4:** Rerun, expect PASS. Then the Android gate.
-- [ ] **Step 5:** Commit: `feat(android): widget counts from the device watch, refreshed by push and WorkManager`.
+  - `WidgetCountsTest`: parse valid, missing, negative and unsafe-id inputs.
+  - `WidgetRefresherTest` (MockWebServer and fake stores), covering every Review Focus 4 case:
+    - revoked token → `SignIn` and the token cleared only on an authenticated 401;
+    - unreachable or timeout → stale last counts;
+    - a server without `nativeApp.attention` → `ServerTooOld`;
+    - no server → `NoServer`;
+    - another origin's last counts are never reused;
+    - no request is sent without `Authorization`;
+    - exactly one attention request per refresh.
+  - `WidgetWorkTest` (WorkManager test helpers):
+    - periodic work is `KEEP` with a network constraint;
+    - three `refreshSoon` calls in a row give one request;
+    - nothing is enqueued with no widget placed.
+  - The voice consumer test: a status frame calls `refreshSoon`, and no second socket is opened.
+- [ ] **Step 2:** Run. Expect FAIL. **Step 3:** Implement (pin Glance and WorkManager per the Global Constraints). **Step 4:** Rerun, expect PASS. Then run the Android gate.
+- [ ] **Step 5:** Commit: `feat(android): widget counts from the server's needs-you summary`.
 
 ---
 
@@ -350,7 +415,7 @@ The three places a shared payload can land, each taking **already uploaded** att
 ### Task 9: Docs, emulator pass, PR
 
 **Files:**
-- Modify: `android/README.md` (new sections "Share target", "Widget" and "Add a server by QR", each with "Not verified on a device" lists; under "Known limitations" add the widget-vs-badge difference from the Decisions above), `docs/superpowers/specs/2026-12-02-android-app-design.md` (§6 and §1 status: "shipped (Plan 4)" plus what was measured), `docs/product/features/web-dashboard-mobile.md` (one paragraph on share, widget and QR)
+- Modify: `android/README.md` (new sections "Share target", "Widget" and "Add a server by QR", each with "Not verified on a device" lists; note under "Widget" that its count is the server's badge count (`GET /api/sessions/attention`, the same rule as the web Sessions badge, locked by `triage-parity.json`)), `docs/superpowers/specs/2026-12-02-android-app-design.md` (§6 and §1 status: "shipped (Plan 4)" plus what was measured), `docs/product/features/web-dashboard-mobile.md` (one paragraph on share, widget and QR)
 
 - [ ] **Step 1: Emulator pass (own AVD, never `cairn_api36`; never touch `127.0.0.1:8787`).** Run a dev edge on a free port with `VIBERPIT_DEV=1`, an isolated HOME and SQLite, `VIBERPIT_ALLOWED_ORIGINS=http://10.0.2.2:<port>`, `VIBERPIT_DEV_INSECURE_COOKIE=1` and `VIBERPIT_RULES_TRUST_LOCAL_HOST=true` (in the process env). Run Tasks 5, 7 and 8's manual checks end to end on one debug build. Record each as measured or "not measured - why", then stop the edge and the AVD.
 - [ ] **Step 2:** Write the docs above with what was measured. Run `python scripts/brand_ratchet.py`; it must be green.

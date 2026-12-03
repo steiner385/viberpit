@@ -299,6 +299,17 @@ export interface SessionSnooze {
   by: 'user' | 'session'
 }
 
+/** `GET /api/sessions/attention`: the needs-you summary the Sessions badge and the
+ *  Android widget share, computed server-side (`server/sessions/triage.py`) by the
+ *  same rule as `needsYouCount` — `triage-parity.json` locks the two copies. Counts
+ *  over the foreground sessions, and the one session id only when exactly one needs you. */
+export interface SessionAttention {
+  needsYou: number
+  working: number
+  waiting: number
+  onlyNeedsYouSessionId: string | null
+}
+
 /** True while a session is snoozed — THE predicate the list partition and every
  *  "needs you" count read, so a snoozed session never nags. */
 export function isSnoozed(session: { snooze?: SessionSnooze | null }): boolean {

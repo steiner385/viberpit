@@ -13,7 +13,7 @@
  * NO LONGER offers must never be selected (the caller checks the offer list;
  * this module only remembers).
  */
-import { isAgentEngine, type AgentEngine } from '@/api/types'
+import { DEFAULT_AGENT_ENGINE, isAgentEngine, type AgentEngine, type EngineOffer } from '@/api/types'
 import { storageKey, migrateStorageNamespace } from '@/lib/storageKey'
 
 export const ENGINE_PREFERENCE_KEY = storageKey('engine')
@@ -36,4 +36,13 @@ export function setPreferredEngine(engine: AgentEngine): void {
   } catch {
     /* ignore — persistence is best-effort */
   }
+}
+
+/**
+ * The engine the dispatch bar launches with for `choice`: it, while the server still
+ * offers it as available, else Claude Code. Derived on every read, so a withdrawn
+ * engine (Codex uninstalled, authority removed) is never honoured.
+ */
+export function dispatchEngine(choice: AgentEngine | null, offers: readonly EngineOffer[]): AgentEngine {
+  return choice && offers.some((e) => e.engine === choice && e.available) ? choice : DEFAULT_AGENT_ENGINE
 }

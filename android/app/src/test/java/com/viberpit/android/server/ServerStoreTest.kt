@@ -16,13 +16,26 @@ import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 class ServerStoreTest {
-    private fun newStore(): ServerStore {
+    private fun newStore(onActiveChanged: suspend (String) -> Unit = {}): ServerStore {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val file = File(context.cacheDir, "servers-${UUID.randomUUID()}.preferences_pb")
         val tokens = com.viberpit.android.auth.TestTokenStores.create(
             File(context.cacheDir, "tokens-${UUID.randomUUID()}.preferences_pb"),
         )
-        return ServerStore.create(file, tokens)
+        return ServerStore.create(file, tokens, onActiveChanged = onActiveChanged)
+    }
+
+    /** The widget refreshes on a server switch: the hook fires once per real change, never for an unsaved origin. */
+    @Test fun setActiveReportsOnlyARealChange() = runBlocking {
+        val changes = mutableListOf<String>()
+        val store = newStore { changes += it }
+        store.add("https://a.example", "A")
+        store.add("https://b.example", "B")
+        store.setActive("https://a.example")
+        store.setActive("https://a.example")
+        store.setActive("https://unsaved.example")
+        store.setActive("https://b.example")
+        assertEquals(listOf("https://a.example", "https://b.example"), changes)
     }
 
     @Test fun startsEmpty() = runBlocking {

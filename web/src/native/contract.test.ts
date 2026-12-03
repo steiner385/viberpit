@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BRIDGE_TRANSPORT, WEB_BRIDGE_VERSION, getNativeBridge, resetBridgeForTests, type NativeBridge } from './bridge'
+import { MAX_BYTES, MAX_IMAGES } from '@/features/sessions/composer/useImageAttachments'
+import {
+  BRIDGE_TRANSPORT, SHARE_LIMITS, WEB_BRIDGE_VERSION, getNativeBridge, resetBridgeForTests, type NativeBridge,
+} from './bridge'
+import { SHARE_IMAGE_TYPES } from './shareTransfer'
 
 const here = (f: string) => resolve(__dirname, f)
 const contract = JSON.parse(readFileSync(resolve(__dirname, '../../../android/bridge-contract.json'), 'utf8')) as {
@@ -9,6 +13,7 @@ const contract = JSON.parse(readFileSync(resolve(__dirname, '../../../android/br
   transport: string
   nativeMethods: Record<string, string[]>
   webMethods: Record<string, string[]>
+  limits: Record<string, number | string[]>
 }
 
 afterEach(() => {
@@ -23,7 +28,7 @@ describe('android/bridge-contract.json', () => {
 
   it('every native method the web calls is declared', () => {
     const called = new Set<string>()
-    for (const f of ['bridge.ts', 'useDeviceTokenHandshake.ts', 'useNativeVoice.ts']) {
+    for (const f of ['bridge.ts', 'capabilities.ts', 'useDeviceTokenHandshake.ts', 'useNativeVoice.ts', 'ShareHost.tsx', 'shareTransfer.ts']) {
       for (const m of readFileSync(here(f), 'utf8').matchAll(/\bbridge\.(\w+)\(/g)) called.add(m[1])
     }
     expect(called.size).toBeGreaterThan(0)
@@ -52,6 +57,17 @@ describe('android/bridge-contract.json', () => {
   })
 
   it('registers exactly the contract web methods', () => {
-    expect(Object.keys(contract.webMethods)).toEqual(['navigate'])
+    expect(Object.keys(contract.webMethods)).toEqual(['navigate', 'shareReady'])
+  })
+
+  it('SHARE_LIMITS equals the contract limits', () => expect(SHARE_LIMITS).toEqual(contract.limits))
+
+  it('share limits match the composer\'s attachment limits', () => {
+    expect(contract.limits.shareMaxFiles).toBe(MAX_IMAGES)
+    expect(contract.limits.shareMaxFileBytes).toBe(MAX_BYTES)
+  })
+
+  it('the shared image types are the contract list', () => {
+    expect(Object.keys(SHARE_IMAGE_TYPES).sort()).toEqual([...(contract.limits.shareImageTypes as string[])].sort())
   })
 })

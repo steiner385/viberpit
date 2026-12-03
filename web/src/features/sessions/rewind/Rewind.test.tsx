@@ -44,7 +44,7 @@ const onExpired = vi.fn()
 /** A stand-in dock composer registered on the shell's bridge, holding `draft`. */
 function FakeComposer({ draft }: { draft: string }) {
   const ref = useComposerAttachRegistration()
-  useEffect(() => { if (ref) ref.current = { attachFile: vi.fn(), setDraft, draftText: () => draft } })
+  useEffect(() => { if (ref) ref.current = { attachFile: vi.fn(), setDraft, draftText: () => draft, addShared: vi.fn() } })
   return null
 }
 

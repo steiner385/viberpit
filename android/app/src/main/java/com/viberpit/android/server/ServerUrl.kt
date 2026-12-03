@@ -11,6 +11,9 @@ object ServerUrl {
     private const val DEBUG_ONLY_HOST_EMULATOR = "10.0.2.2"
     private const val DEBUG_ONLY_HOST_LOCAL = "localhost"
 
+    /** The DNS limit for a full name. */
+    private const val MAX_HOST_LENGTH = 253
+
     /** Returns an origin (`scheme://host[:port]`, no path or trailing slash). */
     fun normalize(input: String, debug: Boolean): Result<String> {
         val trimmed = input.trim()
@@ -30,6 +33,7 @@ object ServerUrl {
         if (uri.userInfo != null) return fail("Remove the username and password from the address.")
         val host = uri.host?.lowercase()
         if (host.isNullOrEmpty()) return fail("That does not look like a valid address.")
+        if (host.length > MAX_HOST_LENGTH) return fail("That server address is too long.")
 
         if (scheme == "http" && !cleartextAllowed(host, debug)) {
             return fail(

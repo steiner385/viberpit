@@ -5,8 +5,8 @@ import { cn } from '@/lib/utils'
 import { useQuickReplies } from '@/api/quickReplies'
 import { useSessions } from '@/api/hooks'
 import { movingLabel } from '@/api/sessionMove'
-import { useImageAttachments } from './useImageAttachments'
-import { useSessionDraft, type DraftAttachment } from './useSessionDraft'
+import { draftChip, useImageAttachments } from './useImageAttachments'
+import { appendShared, useSessionDraft, type DraftAttachment } from './useSessionDraft'
 import { AttachmentChips } from './AttachmentChips'
 import { CommandPalette, type CommandPaletteHandle } from './CommandPalette'
 import { MentionMenu, type MentionMenuHandle, type MentionSource } from './MentionMenu'
@@ -82,6 +82,9 @@ export interface ComposerAttach {
   setDraft: (text: string) => void
   /** The draft's current text (Edit & resend warns before replacing it). */
   draftText: () => string
+  /** Add a share to the draft — text via `appendShared`, uploaded attachments up to
+   *  `MAX_IMAGES` — and focus it. Returns how many attachments were refused. */
+  addShared: (text: string, attachments: DraftAttachment[]) => number
 }
 
 export function Composer({ status, onPrompt, onInterrupt, onInterruptAndPrompt, queued, onCancelQueued, chatArmed, commands = [], onCommand, autoFocusKey, suggestions, onRequestSuggestions, history = [], sessionId, onActivity, externalDraft, mentionSource, fileMentionSessionId, sessionComposer = false, attachRef, extraPlusEntries = [], returnedDraft = null, allowAttachments = true }: Props) {
@@ -110,13 +113,8 @@ export function Composer({ status, onPrompt, onInterrupt, onInterruptAndPrompt, 
   // Between hosts (D-17): every send would answer 409 SESSION_MOVING, so the button
   // says so and nothing is sent — the draft stays in the box for after the move.
   const movingTo = sessionRecord?.movingTo ?? null
-  const att = useImageAttachments(
-    draft.initial.attachments.map((a, i) => ({
-      key: `draft-${i}`, id: a.id, mime: a.mime, name: a.name,
-      previewUrl: `/api/attachments/${a.id}`,
-    })),
-    { engine },
-  )
+  const att = useImageAttachments(draft.initial.attachments.map(draftChip), { engine })
+  const { adopt } = att
 
   // Persist the unsent draft so it survives navigation (the Composer remounts
   // per session via the session-keyed runtime provider).
@@ -228,9 +226,8 @@ export function Composer({ status, onPrompt, onInterrupt, onInterruptAndPrompt, 
     seenReturned.current = returnedDraft
     if (!returnedDraft) return
     suggestedDraft.current = null
-    const next = text.trim() === '' ? returnedDraft.text : `${text.replace(/\s+$/, '')}\n\n${returnedDraft.text}`
     // eslint-disable-next-line react-hooks/set-state-in-effect -- refill the box the moment a prompt comes back
-    recallTo(0, next)
+    recallTo(0, appendShared(text, returnedDraft.text))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [returnedDraft])
 
@@ -294,8 +291,13 @@ export function Composer({ status, onPrompt, onInterrupt, onInterruptAndPrompt, 
       },
       setDraft,
       draftText: () => text,
+      addShared: (shared, refs) => {
+        setDraft(appendShared(text, shared))
+        textareaRef.current?.focus()
+        return adopt(refs)
+      },
     }
-  }, [text])
+  }, [text, adopt])
 
   const runCommandFromText = useCallback((raw: string): boolean => {
     if (!raw.startsWith('/') || raw.includes('\n')) return false

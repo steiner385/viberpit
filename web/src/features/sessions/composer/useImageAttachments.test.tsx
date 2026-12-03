@@ -1,7 +1,7 @@
 // web/src/features/sessions/composer/useImageAttachments.test.tsx
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { useImageAttachments } from './useImageAttachments'
+import { MAX_IMAGES, uploadAttachmentFile, useImageAttachments } from './useImageAttachments'
 
 const heic2any = vi.fn(async () => new Blob([new Uint8Array(10)], { type: 'image/jpeg' }))
 vi.mock('heic2any', () => ({ default: heic2any }))
@@ -132,5 +132,24 @@ describe('useImageAttachments', () => {
     expect(result.current.attachments[0].error).toMatch(/read photo/i)
     expect(fetchSpy).not.toHaveBeenCalled()
     expect(result.current.refs()).toHaveLength(0)
+  })
+
+  it('adopt() adds uploaded refs as chips and returns the count refused past MAX_IMAGES', () => {
+    const { result } = renderHook(() => useImageAttachments([
+      { key: 'k0', id: 'held', mime: 'image/png', name: 'held.png', previewUrl: '/api/attachments/held' },
+    ]))
+    const refs = Array.from({ length: MAX_IMAGES }, (_, i) => ({ id: `s${i}`, mime: 'image/png', name: `s${i}.png` }))
+    let refused = -1
+    act(() => { refused = result.current.adopt(refs) })
+    expect(refused).toBe(1)
+    expect(result.current.attachments).toHaveLength(MAX_IMAGES)
+    expect(result.current.attachments[1]).toMatchObject({ id: 's0', previewUrl: '/api/attachments/s0' })
+    expect(result.current.refs()).toEqual(['held', 's0', 's1', 's2', 's3'])
+  })
+
+  it('uploadAttachmentFile returns the uploaded attachment, or one carrying the refusal', async () => {
+    expect(await uploadAttachmentFile(pngFile())).toMatchObject({ id: 'att-1', mime: 'image/png', previewUrl: 'blob:preview' })
+    const pdf = new File([new Uint8Array(10)], 'd.pdf', { type: 'application/pdf' })
+    expect((await uploadAttachmentFile(pdf, { engine: 'codex' })).error).toMatch(/codex/i)
   })
 })

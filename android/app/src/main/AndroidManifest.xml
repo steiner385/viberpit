@@ -36,9 +36,21 @@
             android:name=".web.NotificationLink"
             android:exported="false"
             android:targetActivity=".web.WebHostActivity" />
+        <!-- The server picker. Exported only for the add-server link web Settings shows as a QR
+             code (viberpit://connect?server=<origin>, opened by the phone's camera). The link is
+             untrusted (ConnectLink: one `server` param, normalized) and only pre-fills a question;
+             nothing is saved or made active until the user taps "Add". -->
         <activity
             android:name=".MainActivity"
-            android:exported="false" />
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="viberpit" />
+                <data android:host="connect" />
+            </intent-filter>
+        </activity>
         <!-- Approve / Deny / Reply from a notification; reached only through this app's PendingIntents. -->
         <receiver
             android:name=".push.ActionReceiver"
@@ -71,6 +83,41 @@
             android:exported="false"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- The share target. Exported because every other app must reach it; all it accepts is
+             validated by ShareIntake (content:// only, typed extras, limits) and the files' types
+             are sniffed. It stores a pending share and opens the app; it never takes a path. -->
+        <activity
+            android:name=".share.ShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+        <!-- The home-screen widget. Exported because the platform delivers APPWIDGET_UPDATE to it
+             (its only action); it shows the active server's counts and host, nothing more. -->
+        <receiver
+            android:name=".widget.ViberPitWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/viberpit_widget_info" />
+        </receiver>
         <!-- Exported only to the system's tile host, behind its bind permission. -->
         <service
             android:name=".voice.VoiceTileService"

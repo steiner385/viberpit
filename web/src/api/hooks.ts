@@ -18,7 +18,7 @@ import {
 import { DEFAULT_AGENT_ENGINE } from './types'
 import type {
   ParityMatrix, LiftConnectorResult,
-  McpStatusRow, McpServerState, Account, Session, ReauthState, ArchivedSession, DeleteState, AdoptionCandidate, AdoptOutcome, ModelOption, BatchResult,
+  McpStatusRow, McpServerState, Account, Session, SessionAttention, ReauthState, ArchivedSession, DeleteState, AdoptionCandidate, AdoptOutcome, ModelOption, BatchResult,
   DeployStatusResponse, PendingDeploy, DeployProgress, PipelinePr, StageModel, CheckInsights,
   DaemonHealth, DeviceCodeState, McpAuthState, AgentEngine, AgentCapabilities, EngineOffer,
   LibrarySkill, LibraryCommand, PluginBrowseQuery,
@@ -106,6 +106,10 @@ export const QK = {
   models: (engine: AgentEngine = DEFAULT_AGENT_ENGINE, account?: string | null) =>
     ['models', engine, account ?? null] as const,
   sessions: ['sessions'] as const,
+  // Nested under `sessions` ON PURPOSE: every `invalidateQueries({ queryKey:
+  // QK.sessions })` prefix-matches it, so the badge's summary refreshes wherever the
+  // list does without each mutation naming it.
+  sessionAttention: ['sessions', 'attention'] as const,
   archived: ['archived-sessions'] as const,
   adoptable: ['adoptable-sessions'] as const,
   config: ['config'] as const,
@@ -282,6 +286,21 @@ export function useSessions() {
   return { ...query, data }
 }
 
+/**
+ * The Sessions badge's number, from the server (`GET /api/sessions/attention`) — the
+ * same endpoint and rule the Android widget reads. Polled at 30 s, half the list's
+ * rate: each call is a full server-side listing, and the badge falls back to the
+ * local count over the (WS-patched) list whenever that is newer (useNavBadges).
+ */
+export function useSessionAttention() {
+  return useQuery<SessionAttention>({
+    queryKey: QK.sessionAttention,
+    queryFn: () => api.get<SessionAttention>('/sessions/attention'),
+    staleTime: 25_000,
+    refetchInterval: 30_000,
+  })
+}
+
 /** Tell the server to (re)generate summaries only while the sessions list is on-screen. */
 export function useSessionsViewing(active: boolean): void {
   useEffect(() => {
@@ -332,9 +351,10 @@ export interface ConfigInfo {
    * Native-app (Android) support. Absent on a server that predates it — the
    * shell then shows an "update the server" banner. `voiceWatch`: the server
    * serves the device watch the app's voice loop and session follow run on
-   * (absent on a server that predates it).
+   * (absent on a server that predates it). `share`: the SPA takes a shared payload
+   * over the bridge (Plan 4; absent on an older server).
    */
-  nativeApp?: { apiLevel: number; deviceTokens: boolean; deviceTokenMaxDays: number; voiceWatch?: boolean }
+  nativeApp?: { apiLevel: number; deviceTokens: boolean; deviceTokenMaxDays: number; voiceWatch?: boolean; share?: boolean }
 }
 
 export function useConfig() {

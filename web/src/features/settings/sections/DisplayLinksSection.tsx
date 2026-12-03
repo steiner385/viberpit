@@ -6,17 +6,22 @@
  * the server. The secret is shown ONCE, right after minting; the list shows
  * only metadata. Revoking ends a live display on its next poll.
  */
-import { useState } from 'react'
+import { Suspense, useState } from 'react'
 import { useAuthMe } from '@/api/auth'
 import { useDeviceTokens, useDisplayTokens, useMintDisplayToken, useRevokeToken } from '@/api/displayTokens'
 import { extractMutationErrorMessage } from '@/api/queryClient'
 import { formatEventTime } from '@/lib/formatBlockTime'
+import { inNativeApp } from '@/native/present'
+import { lazyOrNull } from '@/native/lazyOrNull'
 import { displayLinkFor } from '@/shell/kiosk'
 import { Button } from '@/ui/Button'
 import { Field } from '@/ui/Field'
 import { Input } from '@/ui/Input'
 
 const DEFAULT_TTL_DAYS = 30
+
+// Its own chunk with the QR encoder; never loaded inside the Android app itself.
+const AndroidAppCard = lazyOrNull(() => import('./AndroidAppCard'))
 
 function When({ iso }: { iso: string | null }) {
   if (!iso) return <span className="text-ink-muted">Never</span>
@@ -129,6 +134,8 @@ function DisplayLinks() {
           </tbody>
         </table>
       )}
+
+      {!inNativeApp() && <Suspense fallback={null}><AndroidAppCard /></Suspense>}
 
       {devices.data && devices.data.length > 0 && (
         <div className="space-y-2" data-testid="device-tokens">

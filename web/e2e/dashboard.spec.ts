@@ -86,6 +86,9 @@ async function interceptApi(page: Page) {
       route.fulfill({ json: MOCK_SESSIONS })
     } else if (path === '/api/accounts') {
       route.fulfill({ json: MOCK_ACCOUNTS })
+    } else if (path === '/api/sessions/attention') {
+      // The Sessions badge's server summary over MOCK_SESSIONS: sess-2 is handed back.
+      route.fulfill({ json: { needsYou: 1, working: 1, waiting: 0, onlyNeedsYouSessionId: 'sess-2' } })
     } else if (path === '/api/sessions/archived') {
       route.fulfill({ json: [] })
     } else if (path === '/api/models') {

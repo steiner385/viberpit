@@ -55,7 +55,7 @@ function ComposerStub() {
   const ref = useComposerAttachRegistration()
   useEffect(() => {
     if (ref) (ref as { current: ComposerAttach | null }).current = {
-      attachFile: vi.fn(), setDraft, draftText: () => draftText,
+      attachFile: vi.fn(), setDraft, draftText: () => draftText, addShared: vi.fn(),
     }
     draft.current = ref?.current ?? null
   })

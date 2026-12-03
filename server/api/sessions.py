@@ -56,6 +56,7 @@ from server.sessions.orchestrator import (
     ModelBlockedError,
 )
 from server.sessions import session_actions
+from server.sessions import triage
 from server.sessions.preflight import PreflightFailed
 from server.sessions import provenance as _provenance
 from server.sessions import read_state
@@ -882,27 +883,25 @@ def _remote_control_view(record: Any) -> dict[str, Any]:
     }
 
 
-@router.get("")
-async def list_sessions(
-    request: Request,
-    identity: str = Depends(current_identity),
+async def _session_dicts(
+    request: Request, identity: str, *, want_assistant: bool = False, viewing: bool = False,
+    unread: bool = True,
 ) -> list[dict]:
-    """Return all in-memory session records.
+    """The browser dicts for every listed session — THE one listing behind
+    ``GET /api/sessions`` and ``GET /api/sessions/attention``, so the needs-you summary
+    sees exactly the status, PR, liveness and snooze data the list serializes.
 
-    Assistant threads are a UI surface, not dashboard cards, so they are excluded by
-    default. `?kind=assistant` SELECTS them — it returns assistant threads only, not
-    everything-plus-assistants; the orchestrator flag merely stops them being filtered
-    out upstream, and the narrowing happens here. The kwarg is passed ONLY when asked
-    for, so the default call is byte-identical for every orchestrator flavour
-    (in-process, remote, fleet) and for test doubles.
+    ``want_assistant`` passes ``include_assistant`` ONLY when asked for, so the default
+    call is byte-identical for every orchestrator flavour (in-process, remote, fleet) and
+    for test doubles. ``unread=False`` skips the per-identity read-state query (every row
+    reads ``unread: False``) for a caller that needs no unread flag — the summary, since
+    no triage input reads it.
     """
     orch = _get_orchestrator(request)
     await remote_control_mod.refresh_default()   # the sync serializer reads the cache
-    want_assistant = request.query_params.get("kind") == ASSISTANT_KIND
     records = await orch.list_sessions(**({"include_assistant": True} if want_assistant else {}))
     if want_assistant:
         records = [r for r in records if is_assistant(r)]
-    viewing = request.query_params.get("viewing") in ("1", "true", "yes")
     # Enrich the whole page in three batched RPCs (one per field) rather than three per
     # session: 21 sessions cost 3 daemon round trips, not 63 (#742). Each is bounded by
     # ENRICH_FETCH_TIMEOUT, pushed INTO the RPC — never raced with wait_for (#734).
@@ -919,16 +918,50 @@ async def list_sessions(
     except Exception:                          # DB down: report "unknown", never false-fresh (NFR-5)
         log.warning("list_sessions: heartbeat snapshot failed — liveness degrades to unknown",
                     exc_info=True)
-    unread = await _unread_ids_or_none(identity, "list_sessions")
+    unread_ids = await _unread_ids_or_none(identity, "list_sessions") if unread else set()
     return [
         {**_record_to_dict(
             r, repo=repo, suggestions=s, prs=pr_list, summary=summary,
             defer_seconds=defer_seconds, queue_position=positions.get(r.id),
             queue_stall_reason=stall_reasons.get(r.id),
             heartbeats=heartbeats, heartbeats_now=hb_now),
-         "unread": r.id in unread}
+         "unread": r.id in unread_ids}
         for r, repo, s, pr_list, summary in zip(records, repos, suggs, prs, summaries)
     ]
+
+
+@router.get("")
+async def list_sessions(
+    request: Request,
+    identity: str = Depends(current_identity),
+) -> list[dict]:
+    """Return all in-memory session records.
+
+    Assistant threads are a UI surface, not dashboard cards, so they are excluded by
+    default. `?kind=assistant` SELECTS them — it returns assistant threads only, not
+    everything-plus-assistants; the orchestrator flag merely stops them being filtered
+    out upstream, and the narrowing happens here.
+    """
+    return await _session_dicts(
+        request, identity,
+        want_assistant=request.query_params.get("kind") == ASSISTANT_KIND,
+        viewing=request.query_params.get("viewing") in ("1", "true", "yes"))
+
+
+@router.get("/attention")
+async def session_attention(
+    request: Request,
+    identity: str = Depends(current_identity),
+) -> dict[str, Any]:
+    """The needs-you summary: ``{needsYou, working, waiting, onlyNeedsYouSessionId}``.
+
+    The web Sessions badge and the Android widget (device token, ``DEVICE_ROUTE_ALLOW``)
+    both read it, so they show one number from one rule (``server/sessions/triage.py``)
+    over the same dicts ``GET /api/sessions`` serializes. Counts and at most one session
+    id — never titles, repos or text: the widget can sit on a lock screen. Lists like the
+    badge's own list does (no assistant threads) and never asks for summaries.
+    """
+    return triage.counts(await _session_dicts(request, identity, unread=False)).to_wire()
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

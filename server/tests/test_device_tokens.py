@@ -247,6 +247,18 @@ def test_device_prompt_audit_row_carries_android_device_via():
     assert rows == [("u@example.com", "android-device"), ("u@example.com", None)], rows
 
 
+def test_device_attention_row_is_the_summary_not_the_list():
+    """Android plan 4 Task 1A adds exactly one row: the needs-you summary the widget and
+    the web badge share. The full session list (titles, repos, text) stays refused."""
+    assert ("GET", r"/api/sessions/attention$") in [(m, rx.pattern) for m, rx in DEVICE_ROUTE_ALLOW]
+    assert device_route_allowed("GET", "/api/sessions/attention")
+    assert device_route_allowed("GET", "/api/sessions/attention?x=1")
+    for method, path in [("GET", "/api/sessions"), ("GET", "/api/sessions/"),
+                         ("GET", "/api/sessions/attention/x"), ("GET", f"/api/sessions/{_SID}"),
+                         ("GET", "/api/sessions/archived"), ("POST", "/api/sessions/attention")]:
+        assert not device_route_allowed(method, path), (method, path)
+
+
 # A device token on a WebSocket (admitted on /ws as a read-only watch, refused on
 # /ws/stt) is covered by test_device_watch_ws.py.
 
@@ -271,7 +283,7 @@ def test_device_and_assistant_allowlists_are_separate():
     assert not device_route_allowed("GET", f"/api/sessions/{_SID}/prompt")
     assert not device_route_allowed("POST", "/api/sessions/batch/prompt")
     assert device_route_allowed("POST", f"/api/sessions/{_SID}/prompt?x=1")
-    assert len(DEVICE_ROUTE_ALLOW) == 7
+    assert len(DEVICE_ROUTE_ALLOW) == 8
     for table in (DISPLAY_ROUTE_ALLOW, OPERATOR_ROUTE_ALLOW):
         assert table is not DEVICE_ROUTE_ALLOW
 

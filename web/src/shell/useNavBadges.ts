@@ -1,6 +1,8 @@
 import { automationTier } from '@/features/delivery/automationTier'
 import type { NavBadgeKey, NavDef } from './navDefs'
-import { useAccounts, useSessions, useAutomations, useCapacityBinding, useDecisions, useTriage } from '@/api/hooks'
+import {
+  useAccounts, useSessions, useSessionAttention, useAutomations, useCapacityBinding, useDecisions, useTriage,
+} from '@/api/hooks'
 import { useDeployState } from '@/lib/deployState'
 import { isBackgroundSession } from '@/session/backgroundSessions'
 import { needsYouCount } from '@/session/triageTier'
@@ -33,7 +35,12 @@ export type NavBadges = Record<NavBadgeKey, boolean | AttentionCount | undefined
  * human (`needsYouCount` — the `needs-you` tier of the same triage read the
  * card pill and group header use). Quiet maintenance sessions are excluded:
  * they live in the Background scope precisely so they do not draw the eye, and
- * one that needs a human lifts into Active and is counted then.
+ * one that needs a human lifts into Active and is counted then. The number is
+ * the server's (`useSessionAttention`, the one the Android widget shows) while
+ * that answer is at least as fresh as the list; otherwise — before it loads, or
+ * after a WS frame patched the list in place — the local `needsYouCount` over the
+ * list answers at once. Same rule both ways: `session/triage-parity.json` locks
+ * the two copies together.
  *
  * `roadmap` is the Inbox queue: proposals and decisions awaiting a human.
  *
@@ -52,7 +59,8 @@ export type NavBadges = Record<NavBadgeKey, boolean | AttentionCount | undefined
  * lives on that switch.
  */
 export function useNavBadges(): NavBadges {
-  const { data: sessions = [] } = useSessions()
+  const { data: sessions = [], dataUpdatedAt: sessionsAt } = useSessions()
+  const { data: attention, dataUpdatedAt: attentionAt } = useSessionAttention()
   const { data: automationsData = [], isError: automationsError } = useAutomations({ poll: true })
   const { data: accounts = [] } = useAccounts()
   // Deliberately UNSCOPED and ungated, unlike the Roadmap column's copy
@@ -85,7 +93,9 @@ export function useNavBadges(): NavBadges {
     (a) => a.status === 'needs-reauth' || a.status === 'needs-relogin' || a.status === 'org-denied',
   )
 
-  const queue = needsYouCount(sessions.filter((s) => !isBackgroundSession(s)))
+  const queue = typeof attention?.needsYou === 'number' && attentionAt >= sessionsAt
+    ? attention.needsYou
+    : needsYouCount(sessions.filter((s) => !isBackgroundSession(s)))
   const inbox = pendingProposals([...proposals, ...decisions]).length
   return {
     sessions: queue > 0 ? { count: queue, attention: true } : undefined,

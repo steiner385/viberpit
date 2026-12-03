@@ -13,7 +13,7 @@ import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TokenLookup
 import com.viberpit.android.push.ActionClient
 import com.viberpit.android.server.ServerStore
-import kotlinx.coroutines.CancellationException
+import com.viberpit.android.widget.WidgetWork
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -82,9 +82,15 @@ internal class AndroidVoiceRuntime(context: Context) : VoiceRuntime {
     override fun frames(origin: String): Flow<WatchFrame> =
         WatchSocket(origin, tokens, DeviceAuth(tokens), watchClient).frames()
 
-    /** The progress line, in every mode: a follow can be added to a running voice loop without a restart. */
-    override fun consumers(origin: String, mode: VoiceMode): List<suspend (Flow<WatchFrame>) -> Unit> =
-        listOf { frames -> ProgressNotifier.watch(app, origin, frames) }
+    /**
+     * In every mode: the progress line (a follow can be added to a running voice loop without a
+     * restart), and the home-screen widget, which refreshes from the server on status/attention
+     * frames (the run is on the active server) rather than opening a socket of its own.
+     */
+    override fun consumers(origin: String, mode: VoiceMode): List<suspend (Flow<WatchFrame>) -> Unit> = listOf(
+        { frames -> ProgressNotifier.watch(app, origin, frames) },
+        { frames -> WidgetWork.watch(app, frames) },
+    )
 
     override fun session(origin: String, frames: Flow<WatchFrame>): VoiceSession {
         // One focus source per loop, shared by both adapters and the loop.
@@ -273,15 +279,9 @@ object VoiceControl {
      * [VoiceSupport.ServerTooOld]; any failure (a 401 included, which this read never acts on) is
      * [VoiceSupport.Unknown].
      */
-    suspend fun support(api: DeviceApi, origin: String): VoiceSupport = try {
-        when (val r = api.config(origin)) {
-            is DeviceApi.Outcome.Ok ->
-                if (DeviceApi.nativeApp(r.json)?.optBoolean("voiceWatch", false) == true) VoiceSupport.Supported else VoiceSupport.ServerTooOld
-            else -> VoiceSupport.Unknown
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        VoiceSupport.Unknown
+    suspend fun support(api: DeviceApi, origin: String): VoiceSupport = when (api.nativeAppFlag(origin, "voiceWatch")) {
+        true -> VoiceSupport.Supported
+        false -> VoiceSupport.ServerTooOld
+        null -> VoiceSupport.Unknown
     }
 }

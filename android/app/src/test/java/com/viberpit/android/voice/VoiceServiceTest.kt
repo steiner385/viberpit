@@ -396,14 +396,38 @@ class VoiceServiceTest {
             setOf(
                 "com.viberpit.android.web.WebHostActivity",
                 "com.viberpit.android.voice.VoiceTileService",
+                // The picker, for the viberpit://connect link only (pinned in MainActivityConnectTest).
+                "com.viberpit.android.MainActivity",
+                // The share target: untrusted input, validated by ShareIntake (see ShareActivityTest).
+                "com.viberpit.android.share.ShareActivity",
+                // The widget provider: the platform requires it exported for APPWIDGET_UPDATE (pinned below).
+                "com.viberpit.android.widget.ViberPitWidgetReceiver",
                 // Libraries, unchanged by this app: UnifiedPush's distributor entry points and
                 // the profile installer (behind android.permission.DUMP).
                 "org.unifiedpush.android.connector.internal.RaiseToForegroundService",
                 "org.unifiedpush.android.connector.internal.MessagingReceiverImpl",
                 "androidx.profileinstaller.ProfileInstallReceiver",
+                // Glance and WorkManager (Plan 4 widget), each bound only by the system (pinned below).
+                "androidx.glance.appwidget.GlanceRemoteViewsService",
+                "androidx.work.impl.background.systemjob.SystemJobService",
+                "androidx.work.impl.diagnostics.DiagnosticsReceiver",
             ),
             exported,
         )
+        for ((name, permission) in mapOf(
+            "androidx.glance.appwidget.GlanceRemoteViewsService" to "android.permission.BIND_REMOTEVIEWS",
+            "androidx.work.impl.background.systemjob.SystemJobService" to "android.permission.BIND_JOB_SERVICE",
+            "androidx.work.impl.diagnostics.DiagnosticsReceiver" to "android.permission.DUMP",
+            "androidx.profileinstaller.ProfileInstallReceiver" to "android.permission.DUMP",
+        )) {
+            assertEquals(name, permission, components.getValue(name).getAttributeNS(ns, "permission"))
+        }
+        // The widget provider accepts exactly the one action, and points at its provider info.
+        val widget = components.getValue("com.viberpit.android.widget.ViberPitWidgetReceiver")
+        val actions = widget.getElementsByTagName("action").let { a -> (0 until a.length).map { (a.item(it) as Element).getAttributeNS(ns, "name") } }
+        assertEquals(listOf("android.appwidget.action.APPWIDGET_UPDATE"), actions)
+        val meta = widget.getElementsByTagName("meta-data").item(0) as Element
+        assertEquals("android.appwidget.provider", meta.getAttributeNS(ns, "name"))
         val tile = components.getValue("com.viberpit.android.voice.VoiceTileService")
         assertEquals("android.permission.BIND_QUICK_SETTINGS_TILE", tile.getAttributeNS(ns, "permission"))
 

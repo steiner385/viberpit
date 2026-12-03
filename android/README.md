@@ -136,3 +136,101 @@ navigation prompts or a VoIP call; that a broken recognizer skips a card after t
 three such cards, stops voice with "Voice stopped: speech recognition isn't working on this phone."
 (on the emulator, before the cap, a card repeated about every 6 s forever because the recognizer
 errored).
+
+## Share target
+
+ViberPit appears in the system share sheet for plain text and images (`ShareActivity`, no UI of its
+own). Text, a URL, or up to 5 images of up to 10 MiB each are copied to app-private storage, then
+`WebHostActivity` opens on top and the web UI shows a "Share to ViberPit" sheet: **New session**
+fills the dispatch bar, **an existing session** fills that session's composer. The web's own
+compose and attachment flow does the rest, so nothing is sent until the user presses Create or
+Send.
+
+- **Untrusted input.** Image types are decided from the file's first bytes, never from the sender's
+  MIME type or file name; anything that is not an allowed image is skipped with a toast. The shared
+  text and file names render as text. A share is held for the server it was made for, up to 10
+  minutes; it is offered again if the user switches back to that server in time. It needs a saved server and a device token; with none, the app says so.
+- **Which server.** The share belongs to the active server. The page hands it to the web UI only
+  when the page's origin is that server.
+
+### Emulator check (2026-12-03, API 36 google_apis, dev edge behind a header-stamping proxy)
+
+Measured: ViberPit is offered in the share sheet for `text/plain`. A shared URL with text opens the
+sheet showing the text; **New session** puts it in the dispatch bar. A shared image shows a
+thumbnail; **New session** uploads it (`POST /api/attachments` 201) and shows the chip with its file
+name. A `.zip` named `.png` is refused with "1 item couldn't be shared: only images up to 10 MB".
+An image the app was not granted read access to is refused the same way and nothing is stored.
+
+Not measured: the existing-session path (the dev edge has no usable agent account, so no session
+could be created or listed), several images in one share (`am start` cannot pass a URI list), the
+permission-grant path of a real sending app (the images were shared by URI grant from `adb shell`),
+a share made while the open WebView shows a different server than the active one (not reachable
+through the UI: switching server in the picker replaces the one host activity), Chrome, Photos and
+a file manager as senders.
+
+### Not verified on a device
+
+Sharing from Chrome, Photos, a file manager and a messaging app on a physical phone (their grants,
+HEIC and very large camera images, `ClipData` lists); the share-sheet ranking and direct-share
+placement; a share while the app is in the background on a low-memory phone; the toast copy under
+TalkBack.
+
+## Widget
+
+A home-screen widget (Jetpack Glance, 2 x 1 and up) shows the active server's host, **N need you**
+and "N working · N waiting". The count is the server's badge count, `GET /api/sessions/attention`:
+the same rule as the web Sessions badge, locked by `web/src/session/triage-parity.json` on both
+sides. Tapping opens the app on the active server: on the single session when exactly one needs you,
+otherwise on the sessions list when there are counts; on the start page when signing in, when the
+server is too old, or when there are no counts; and on the server picker when no server is saved. States: "Choose a server" (none saved), "Open ViberPit to sign in" (no token or a 401),
+"Update ViberPit on <host> for the widget" (an older server), and "Updated N min ago" when a
+refresh fails. The widget never shows session names or ids.
+
+It refreshes on a push (coalesced, so a burst makes one fetch), when the active server or token
+changes, and on a 30 minute WorkManager period. It uses the device token only; a 401 clears the
+token, the same as everywhere else.
+
+### Emulator check (2026-12-03, API 36 google_apis, dev edge behind a header-stamping proxy)
+
+Measured: placing the widget from the launcher picker on a signed-in server shows
+"localhost / Nothing needs you / 0 working · 0 waiting" from the real `/api/sessions/attention`;
+tapping it brings WebHostActivity to the front. Earlier checks (Plan 4 Task 7, own AVD): picker
+preview, "Choose a server" with none saved, sign-in state after a revoke, a stand-in reply of
+"1 needs you" rendering with its tap opening that session, and "Updated 40 min ago" with the server
+stopped.
+
+Not measured: the count rising within seconds of a real permission card (no agent credentials, so
+no real needs-you session and no UnifiedPush distributor), and the periodic job on a real clock.
+
+### Not verified on a device
+
+How it looks and resizes on real launchers (Pixel, Samsung One UI, Nova), with a dark theme and
+dynamic colour; the rounded corner below Android 12; the lock-screen widget (it is `home_screen`
+only); battery impact of the 30 minute job under Doze and App Standby; the "Updated N min ago" text
+staying current (it only changes when the widget redraws).
+
+## Add a server by QR
+
+The web Settings page, in a browser, has an "Android app" card that shows the server's address as
+a QR code with a Copy button. Scanning it with the phone camera or Google Lens opens `viberpit://connect?server=<origin>`,
+which `MainActivity` handles. The link is only a suggestion: the app shows "Add <origin>?" with the
+host in bold, probes `GET /api/config` and saves the server only after the user taps Add. With
+another server active, adding does not switch to it ("You're using <current>. Adding doesn't switch
+until you choose it."). Links that are not a ViberPit link, name two servers, use plain HTTP to a
+public host, or carry an over-long host are refused with the normalizer's message. The QR draws in
+the page, never from a third party, and is hidden inside the app itself.
+
+### Emulator check (2026-12-03, API 36 google_apis)
+
+Measured: a `viberpit://connect` link with no server saved asks, then adds and opens the server on
+Add; with a server active it shows the note, saves the second server and keeps the first active,
+and the picker's server switch then loads the second. Earlier (Plan 4 Task 8, own AVD): a refused
+`http://evil.example`, a repeated `server=` parameter, and the rendered QR decoding to the exact
+link with `zbarimg`.
+
+### Not verified on a device
+
+The system camera and Google Lens opening the link from a real QR (the app is exported for this);
+how the dialog reads under TalkBack; a QR scanned from a screen in strong light; the Copy button
+over a plain-HTTP tailnet address (the Clipboard API is missing there, so the button is hidden and
+the address stays selectable).

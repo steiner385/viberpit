@@ -95,6 +95,8 @@ Notification delivery was a second choice:
 
 ### 1. The shell
 
+**Status: QR add shipped (Plan 4).** The rest shipped in Plan 1.
+
 - A single-activity Kotlin app. First run shows **Choose a server**: the user enters a URL (or scans
   a QR code shown in the web app's Settings). The app fetches `GET /api/config` to confirm it is a
   ViberPit server and reads its version and capabilities. Multiple servers can be saved; one is
@@ -217,6 +219,18 @@ lifecycle events into the edge `/ws`.
   waiting session counts for the active server, tapping through to the right screen. It refreshes
   on push arrival and on a periodic WorkManager job; it reads an existing API (the needs-you data
   the web's attention surfaces already use).
+
+**Status: shipped (Plan 4).** Share target (text, URLs, up to 5 images of 10 MiB, typed from the
+bytes, held per server), the web share sheet (new or existing session), the Glance widget (host,
+needs-you count, working / waiting; the count is the server's badge count from
+`GET /api/sessions/attention`, the web Sessions badge rule locked by `triage-parity.json`; refresh on
+push, token change and a 30 minute job) and add-a-server-by-QR (§1). Measured on an API 36 emulator
+against a dev edge: ViberPit offered in the share sheet; a shared URL lands in the dispatch bar; a
+shared image uploads and shows its chip; a zip named `.png` is refused; the widget placed from the
+launcher shows the real counts and its tap opens the app; the add-server link asks before saving and
+keeps the active server. Not measured: the existing-session share, a real permission card raising the
+widget count (no agent credentials), and everything that needs a physical phone (real senders, the
+camera or Lens scanning a QR, real launchers, Doze); `android/README.md` lists them.
 
 ### 7. Keeping parity ("maintained in real time")
 

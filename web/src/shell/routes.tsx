@@ -70,8 +70,6 @@ import { WelcomePane } from '@/features/sessions/WelcomePane'
 import { ArchivedWelcome } from '@/features/sessions/ArchivedWelcome'
 import { BackgroundWelcome } from '@/features/sessions/BackgroundWelcome'
 import { useArchiveAdvance } from '@/features/sessions/useArchiveAdvance'
-import { SubAgentReaderPage } from '@/features/sessions/SubAgentPage'
-import { ArchivedReviewPage } from '@/features/sessions/ReviewPage'
 import {
   CAPABILITY_ROUTE, INITIATIVE_ROUTE, INITIATIVES_PATH, MILESTONES_ROUTE, PRODUCT_ROUTE,
   inboxPath, productPath, roadmapPath,
@@ -119,6 +117,14 @@ const SettingsPage = lazy(() => import('@/features/settings/SettingsPage')
  *  opened rarely, and `initialJs` has no headroom for it. */
 const RemoteSessionPage = lazy(() => import('@/features/sessions/remote')
   .then((m) => ({ default: m.RemoteSessionPage })))
+/** The two Reader pages beside a session — one sub-agent's transcript, an archived
+ *  transcript. Split like `RemoteSessionPage`: opened rarely, and `initialJs` has no
+ *  headroom. What they render with (the transcript, the pending panels) stays eager
+ *  for the session page, so the split costs one small chunk, not the transcript. */
+const SubAgentReaderPage = lazy(() => import('@/features/sessions/SubAgentPage')
+  .then((m) => ({ default: m.SubAgentReaderPage })))
+const ArchivedReviewPage = lazy(() => import('@/features/sessions/ReviewPage')
+  .then((m) => ({ default: m.ArchivedReviewPage })))
 /** Passkey sign-in (#1410). Only reached on a server with passkeys on, after a 401 — never on the critical path. */
 const LoginPage = lazy(() => import('@/features/auth/LoginPage')
   .then((m) => ({ default: m.LoginPage })))
@@ -194,7 +200,7 @@ function SessionsPage() {
 function SubAgentPage() {
   const { id, agentId } = useParams()
   if (!id || !agentId) return <Navigate to={SESSIONS_PATH} replace />
-  return <SubAgentReaderPage sessionId={id} agentId={agentId} />
+  return <DeferredPage><SubAgentReaderPage sessionId={id} agentId={agentId} /></DeferredPage>
 }
 
 /** `/sessions/archived` — the archived scope's page slot. The archived LIST is
@@ -215,7 +221,7 @@ function ArchivedPage() {
 function ReviewPage() {
   const { archivedId } = useParams()
   if (!archivedId) return <Navigate to={ARCHIVED_PATH} replace />
-  return <ArchivedReviewPage sessionId={archivedId} />
+  return <DeferredPage><ArchivedReviewPage sessionId={archivedId} /></DeferredPage>
 }
 
 /** `/sessions/remote/:remoteId` — a Remote Control session's live page. Never gets a

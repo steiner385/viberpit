@@ -107,7 +107,12 @@ describe('SessionSocket status frame for a session the list lacks (#831)', () =>
     const { s, qc } = makeSocket(); seed(qc, { revAt: T1 })
     let invalidations = 0
     const orig = qc.invalidateQueries.bind(qc)
-    qc.invalidateQueries = ((...a: Parameters<typeof orig>) => { invalidations++; return orig(...a) }) as typeof qc.invalidateQueries
+    // Counts LIST refetches only: every status frame also refreshes the badge's
+    // summary (`QK.sessionAttention`), pinned separately below.
+    qc.invalidateQueries = ((...a: Parameters<typeof orig>) => {
+      if (a[0]?.queryKey === QK.sessions) invalidations++
+      return orig(...a)
+    }) as typeof qc.invalidateQueries
 
     s._handleInbound({ type: 'status', sessionId: 's1', status: 'done', revAt: T2 })
     expect(invalidations).toBe(0)                 // known row: patched in place
@@ -124,8 +129,25 @@ describe('SessionSocket status frame for a session the list lacks (#831)', () =>
   it('does nothing before the list has loaded', () => {
     const { s, qc } = makeSocket()
     let invalidations = 0
-    qc.invalidateQueries = (() => { invalidations++; return Promise.resolve() }) as typeof qc.invalidateQueries
+    qc.invalidateQueries = ((f?: { queryKey?: unknown }) => {
+      if (f?.queryKey === QK.sessions) invalidations++
+      return Promise.resolve()
+    }) as typeof qc.invalidateQueries
     s._handleInbound({ type: 'status', sessionId: 'x', status: 'done', revAt: T1 })
     expect(invalidations).toBe(0)
+  })
+})
+
+describe('SessionSocket status frame never fetches the badge summary (Plan 4 Task 1A)', () => {
+  it('a known-row status frame patches the list and requests nothing', () => {
+    const { s, qc } = makeSocket(); seed(qc, { revAt: T1 })
+    const calls: unknown[][] = []
+    const orig = qc.invalidateQueries.bind(qc)
+    qc.invalidateQueries = ((...a: Parameters<typeof orig>) => { calls.push(a); return orig(...a) }) as typeof qc.invalidateQueries
+    s._handleInbound({ type: 'status', sessionId: 's1', status: 'waiting_input', revAt: T2 })
+    s._handleInbound({ type: 'status', sessionId: 's1', status: 'handed_back', revAt: T3 })
+    // The badge counts the patched list locally (useNavBadges); no per-frame fetch.
+    expect(calls).toEqual([])
+    expect(row(qc).status).toBe('handed_back')
   })
 })
