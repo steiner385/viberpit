@@ -236,12 +236,16 @@ def test_turn_end_auto_name_does_not_block_the_status_pump(tmp_path):
     async def run():
         orch = await _build_orch(tmp_path, title_fn=blocking_title_fn, cwd=str(tmp_path))
         orch.transcript_path = lambda sid: str(transcript)
-        await asyncio.wait_for(orch._persist_status("s1", "done"), timeout=2.0)
+        # The title helper blocks until ``release`` is set, so a _persist_status that
+        # awaited it would never return — ANY finite bound proves it did not. Keep the
+        # bound generous: the rest of a ``done`` persist (DB write, parked scan, model
+        # settle) is real work that a loaded xdist worker can stretch past 2s (#3627).
+        await asyncio.wait_for(orch._persist_status("s1", "done"), timeout=30.0)
         before = orch.record("s1").name
         release.set()
-        for _ in range(200):
-            if orch.record("s1").name != before:
-                break
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 30.0
+        while orch.record("s1").name == before and loop.time() < deadline:
             await asyncio.sleep(0.01)
         return before, orch.record("s1").name
 
