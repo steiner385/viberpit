@@ -148,8 +148,8 @@ Send.
 
 - **Untrusted input.** Image types are decided from the file's first bytes, never from the sender's
   MIME type or file name; anything that is not an allowed image is skipped with a toast. The shared
-  text and file names render as text. A share is held per server and dropped when the active server
-  changes. It needs a saved server and a device token; with none, the app says so.
+  text and file names render as text. A share is held for the server it was made for, up to 10
+  minutes; it is offered again if the user switches back to that server in time. It needs a saved server and a device token; with none, the app says so.
 - **Which server.** The share belongs to the active server. The page hands it to the web UI only
   when the page's origin is that server.
 
@@ -180,8 +180,9 @@ TalkBack.
 A home-screen widget (Jetpack Glance, 2 x 1 and up) shows the active server's host, **N need you**
 and "N working · N waiting". The count is the server's badge count, `GET /api/sessions/attention`:
 the same rule as the web Sessions badge, locked by `web/src/session/triage-parity.json` on both
-sides. Tapping opens the app, on the single session when exactly one needs you, otherwise on the
-start page. States: "Choose a server" (none saved), "Open ViberPit to sign in" (no token or a 401),
+sides. Tapping opens the app on the active server: on the single session when exactly one needs you,
+otherwise on the sessions list when there are counts; on the start page when signing in, when the
+server is too old, or when there are no counts; and on the server picker when no server is saved. States: "Choose a server" (none saved), "Open ViberPit to sign in" (no token or a 401),
 "Update ViberPit on <host> for the widget" (an older server), and "Updated N min ago" when a
 refresh fails. The widget never shows session names or ids.
 

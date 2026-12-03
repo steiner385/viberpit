@@ -7,6 +7,7 @@ import android.content.Context
 import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import com.viberpit.android.web.WebHostActivity
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -228,5 +229,22 @@ class NotificationRendererTest {
         assertFalse(NotificationRenderer.renders(PushRecord(null, PushState.NoDistributor)))
         assertFalse(NotificationRenderer.renders(PushRecord(null, PushState.ServerHasNoPush)))
         assertFalse(NotificationRenderer.renders(null))
+    }
+
+    @Test fun aWidgetRefreshThatNeverCompletesDoesNotHoldBackTheNotification() {
+        val hung = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val reached = java.util.concurrent.CountDownLatch(1)
+        try {
+            runBlocking { PushRecordStore.get(context).put(origin, PushRecord("https://up/e", PushState.Active)) }
+            NotificationRenderer.install(context) { _, _ -> reached.countDown(); hung.await() }
+            PushMessageSink.current.deliver(origin, """{"title":"Bash wants to run","body":"ls","url":"/sessions/s1","tag":"perm:p1","kind":"permission_needed","sessionId":"s1","permId":"p1","tool":"Bash","dangerous":false}""")
+            val deadline = System.currentTimeMillis() + 5_000
+            while (posted().isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+            assertTrue(reached.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(1, posted().size)
+        } finally {
+            hung.complete(Unit)
+            PushMessageSink.current = PushMessageSink { _, _ -> }
+        }
     }
 }

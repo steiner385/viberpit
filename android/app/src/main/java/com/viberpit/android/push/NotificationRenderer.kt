@@ -186,17 +186,22 @@ class NotificationRenderer(
         /**
          * Makes the renderer the [PushMessageSink]. A payload is shown only for a server this phone
          * is registered with ([renders]); anything else is dropped. A push for the active server
-         * also refreshes the home-screen widget ([WidgetWork.onPush]).
+         * also refreshes the home-screen widget ([widgetRefresh], [WidgetWork.onPush]); the
+         * notification is rendered first and never waits on it.
          */
-        fun install(context: Context) {
+        fun install(
+            context: Context,
+            widgetRefresh: suspend (Context, String) -> Unit = WidgetWork::onPush,
+        ) {
             val app = context.applicationContext
             val renderer = NotificationRenderer(app)
             PushMessageSink.current = PushMessageSink { origin, json ->
                 val payload = PushPayload.parse(json) ?: return@PushMessageSink
                 PushRegistrar.scope.launch {
-                    WidgetWork.onPush(app, origin)
                     if (renders(PushRecordStore.get(app).get(origin))) renderer.render(origin, payload)
                 }
+                // Its own coroutine: WorkManager init on a cold process must not delay the notification.
+                PushRegistrar.scope.launch { widgetRefresh(app, origin) }
             }
         }
     }
