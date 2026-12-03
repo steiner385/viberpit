@@ -36,9 +36,21 @@
             android:name=".web.NotificationLink"
             android:exported="false"
             android:targetActivity=".web.WebHostActivity" />
+        <!-- The server picker. Exported only for the add-server link web Settings shows as a QR
+             code (viberpit://connect?server=<origin>, opened by the phone's camera). The link is
+             untrusted (ConnectLink: one `server` param, normalized) and only pre-fills a question;
+             nothing is saved or made active until the user taps "Add". -->
         <activity
             android:name=".MainActivity"
-            android:exported="false" />
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="viberpit" />
+                <data android:host="connect" />
+            </intent-filter>
+        </activity>
         <!-- Approve / Deny / Reply from a notification; reached only through this app's PendingIntents. -->
         <receiver
             android:name=".push.ActionReceiver"

@@ -396,6 +396,8 @@ class VoiceServiceTest {
             setOf(
                 "com.viberpit.android.web.WebHostActivity",
                 "com.viberpit.android.voice.VoiceTileService",
+                // The picker, for the viberpit://connect link only (pinned in MainActivityConnectTest).
+                "com.viberpit.android.MainActivity",
                 // The share target: untrusted input, validated by ShareIntake (see ShareActivityTest).
                 "com.viberpit.android.share.ShareActivity",
                 // The widget provider: the platform requires it exported for APPWIDGET_UPDATE (pinned below).

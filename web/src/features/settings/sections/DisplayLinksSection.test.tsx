@@ -94,6 +94,24 @@ describe('DisplayLinksSection (#1408 AC-G10.9)', () => {
       `${window.location.origin}/kiosk?${new URLSearchParams({ token: 'ccas2:fresh-secret' })}`)
   })
 
+  it('loads the Android app QR card (lazily) in a browser', async () => {
+    mount()
+    const card = await screen.findByTestId('android-app-card')
+    // jsdom's origin is loopback, so the card explains where to open Settings instead.
+    expect(card).toHaveTextContent('Open Settings from the address your phone uses')
+  })
+
+  it('never loads the QR card inside the Android app', async () => {
+    ;(window as { ViberPitAndroid?: unknown }).ViberPitAndroid = { postMessage() {} }
+    try {
+      mount()
+      await screen.findByText('Kitchen TV')
+      expect(screen.queryByTestId('android-app-card')).toBeNull()
+    } finally {
+      delete (window as { ViberPitAndroid?: unknown }).ViberPitAndroid
+    }
+  })
+
   it('is absent for a display-scoped session', async () => {
     me = { identity: 'display:Wall', scope: 'display', authMode: 'display' }
     const { container } = mount()
