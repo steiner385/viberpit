@@ -435,6 +435,13 @@ and installing host files").
      trusted for that host's FQDN (`ssh-keygen -F <fqdn>`), after checking
      `ssh-keyscan -t ed25519 <IP>` serves the same key. On 2026-12-03 both dobby and rocky lacked
      thready's IP entry, which stopped the forced swap at dobby's mounts.
+   - **Check the deploy controller's legs the other way**: as `tony` on the new primary,
+     `ssh -o BatchMode=yes tony@<worker> true` must exit 0 for every worker, by the short name
+     the controller uses (`tony@dobby`, `tony@rocky`). The old primary's key is in each worker's
+     `authorized_keys`, the new primary's usually is not. If it fails with
+     `Permission denied (publickey…)`, append the new primary's `~/.ssh/id_ed25519.pub` to that
+     worker's `~/.ssh/authorized_keys`. On 2026-12-03 rocky lacked thready's key, so the first
+     controller deploy after the swap failed `runners: rocky failed at fetch (rc=255)`.
 8. **Pre-warm rsync** into staging copies on the new primary, never onto live paths (there they
    are still SSHFS mounts of the old primary). On the new primary first:
    `install -d -o tony -g tony -m 0700 /home/tony/.primary-migration-staging` and
@@ -955,8 +962,11 @@ this runbook:
   - `healthz` is `ok` at the service URL, and every host runs `36a6d40e`.
   - Torn reads and corruptions are 0 on all three hosts.
   - dobby's daemon logged no credential mint after the swap; tokens are pushed from thready.
-  - The remaining Stage 4 items (fresh turns per host, reauth, a controller deploy, the latency
-    check, client re-pointing) and the 7-day soak are open.
+  - The first controller deploy from thready (11:21) updated thready and dobby but failed
+    `runners: rocky failed at fetch (rc=255)`: thready's key was not in rocky's
+    `authorized_keys`. The fix is now a stage 2 step 7 check.
+  - The remaining Stage 4 items (fresh turns per host, reauth, the latency check, client
+    re-pointing) and the 7-day soak are open.
 - **Still open from stage 3:** step 8 (reverse replication `viberpit_back`, and the nightly rsync
   timer on dobby) and stamping the NULL-host sessions as `dobby`. Until step 8 runs, rollback
   uses the dump/restore path. dobby's `ccswitch` database is the stale pre-swap copy, and its
