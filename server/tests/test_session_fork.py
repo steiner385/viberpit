@@ -1152,8 +1152,10 @@ async def test_driver_fork_start_passes_fork_options_and_never_repairs_the_sourc
         await plain.start()
         await plain.aclose()
     assert calls[0] == ("src-sdk", {"on_pre_compact": d._on_pre_compact, "fork_session": True,
-                                    "extra_args": {"resume-session-at": "uuid-1"}})
-    assert calls[1] == ("src-sdk", {"on_pre_compact": plain._on_pre_compact})
+                                    "extra_args": {"resume-session-at": "uuid-1"},
+                                    "stderr": d._stderr_tail.append})
+    assert calls[1] == ("src-sdk", {"on_pre_compact": plain._on_pre_compact,
+                                    "stderr": plain._stderr_tail.append})
     assert [c.args[1] for c in repair.call_args_list] == ["src-sdk"]   # the plain resume only
 
 

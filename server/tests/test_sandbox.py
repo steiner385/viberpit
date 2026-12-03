@@ -708,7 +708,8 @@ async def test_an_unsandboxed_driver_sends_nothing_sandbox_related():
     d, calls, _, states = _sandboxed_driver(control, sandbox=False)
     await d.start()
     await d.aclose()
-    assert "sandbox" not in calls[0] and "stderr" not in calls[0]
+    assert "sandbox" not in calls[0]
+    assert callable(calls[0]["stderr"])   # every spawn's stderr tail (#3636)
     assert not [r for r in control.sent if r.get("subtype") == "get_sandbox_dialog"]
     assert states == []
 
@@ -926,7 +927,7 @@ def test_an_unsandboxed_session_spawns_exactly_as_before(orch_env, tmp_path):
         await orch.stop()
     asyncio.run(go())
     assert not world.sandboxed(0)
-    assert world.spawns[0]["stderr"] is None
+    assert callable(world.spawns[0]["stderr"])   # every spawn's stderr tail (#3636)
     assert "GH_NO_UPDATE_NOTIFIER" not in (world.spawns[0]["extra_env"] or {})
     assert world.controls[0].sent == []
 
