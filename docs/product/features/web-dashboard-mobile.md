@@ -102,6 +102,13 @@ a WebView hosting this same SPA, signed in with a Keystore-held `device`-scope t
 `POST /api/assistant/tokens`, listed and revocable under Settings as "Android device"), talking to
 the SPA's own endpoints only. Gated by `VIBERPIT_DEVICE_TOKENS_ENABLED`.
 
+The shell also runs a hands-free voice loop and a live progress notification for a followed
+session (`android/README.md`, "Voice loop and live progress"). It reads a device-token watch on
+`/ws` (status and attention frames only) and answers through the same HTTP endpoints as the web.
+Limits: it covers only sessions on the primary daemon until #3616 lands; recognition may use the
+phone's network-backed default recognizer; the web's Follow/Voice labels are page memory and can
+be stale after a reload or a tile/notification stop.
+
 **Notes** — Mobile ergonomics are a heavily-churned, first-class concern, not an
 afterthought: dedicated PRs cover mobile-responsive account cards and session action
 buttons with overflow menus (#778, #776), swipe-to-archive/delete on cards (#313, #316),

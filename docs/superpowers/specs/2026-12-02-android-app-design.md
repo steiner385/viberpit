@@ -198,6 +198,15 @@ check that the notification is current.
 approved by voice while the phone is locked. The app says "That one needs you to unlock" and leaves
 the card pending. Deny is always allowed by voice.
 
+**Status: shipped (Plan 3).** Foreground voice service with the Quick Settings tile, web Voice/Follow
+controls and a headset push-to-talk while it runs; spoken attention items; spoken approve/deny/skip/
+reply with the dangerous-while-locked refusal; a live progress notification for a followed session;
+a read-only device-token watch on `/ws`. On-device recognition first, falling back to the phone's
+default recognizer (which may be network-backed); server Whisper is not wired. Deferred: "new prompt
+for <session>" (Plan 4, needs a session directory read), starting voice from a headset while stopped
+(Android does not route media buttons to a stopped app), voice answers to AskUserQuestion cards (route
+not on `DEVICE_ROUTE_ALLOW`), worker-daemon sessions (#3616).
+
 ### 6. Share sheet and widget
 
 - **Share target:** the app accepts text, URLs and images from any app. The user picks *new session*

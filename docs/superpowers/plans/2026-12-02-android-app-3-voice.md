@@ -22,6 +22,8 @@
    - it re-validates the token every 60 s and closes when the token is revoked;
    - at most 2 concurrent watch sockets per token.
 
+   **Accepted exposure:** the watch snapshot gives a device token every session's id and status (a 3-key projection). The browser socket for the same identity already broadcasts the same status frames, so this adds no new information to that identity.
+
    Every *answer* still goes over HTTP through `DEVICE_ROUTE_ALLOW`, audited `via="android-device"`. This is not an Android-only endpoint: it is the SPA's own `/ws` with a narrower mode for a narrower credential.
 3. **On-device recognition only.** Short commands and free-form replies both use the phone's `SpeechRecognizer`. Server Whisper (`/ws/stt`) is not wired up, so `/ws/stt` keeps refusing device tokens. *The autopilot chose this, not the owner; it is the recommended option, and it can be revisited.*
 4. **Voice never approves on "yes".** Approve needs the explicit verbs "approve" or "allow", and any negation voids the command. A Reply is read back and needs a spoken "send" before it posts.
