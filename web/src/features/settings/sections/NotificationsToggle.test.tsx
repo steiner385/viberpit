@@ -19,6 +19,17 @@ vi.mock('@/api/push', async (importOriginal) => ({
 const capabilities = vi.fn(async () => '[]')
 vi.mock('@/native/bridge', () => ({ getNativeBridge: () => ({ capabilities }) }))
 
+const nativeVoice = {
+  available: false,
+  followedId: null as string | null,
+  voiceOn: false,
+  start: vi.fn(async () => {}),
+  stop: vi.fn(async () => {}),
+  follow: vi.fn(async () => {}),
+  unfollow: vi.fn(async () => {}),
+}
+vi.mock('@/native/useNativeVoice', () => ({ useNativeVoice: () => nativeVoice }))
+
 describe('NotificationsToggle', () => {
   beforeEach(async () => {
     vi.clearAllMocks()
@@ -111,6 +122,29 @@ describe('NotificationsToggle', () => {
       ;(globalThis as any).PushManager = function () {}
       render(<NotificationsToggle />)
       expect(await screen.findByRole('button', { name: /enable/i })).toBeInTheDocument()
+    })
+
+    it('offers Voice mode when the app reports voice, and starts and stops it', async () => {
+      ;(window as { ViberPitAndroid?: unknown }).ViberPitAndroid = { postMessage() {} }
+      capabilities.mockResolvedValueOnce('["notifications","voice"]')
+      Object.assign(nativeVoice, { available: true, voiceOn: false })
+      const { rerender } = render(<NotificationsToggle />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Start voice mode' }))
+      await waitFor(() => expect(nativeVoice.start).toHaveBeenCalledTimes(1))
+      nativeVoice.voiceOn = true
+      rerender(<NotificationsToggle />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Stop voice mode' }))
+      await waitFor(() => expect(nativeVoice.stop).toHaveBeenCalledTimes(1))
+      nativeVoice.available = false
+    })
+
+    it('shows no Voice mode button without voice', async () => {
+      ;(window as { ViberPitAndroid?: unknown }).ViberPitAndroid = { postMessage() {} }
+      capabilities.mockResolvedValueOnce('["notifications"]')
+      Object.assign(nativeVoice, { available: false })
+      render(<NotificationsToggle />)
+      expect(await screen.findByText(/managed by the Android app/i)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /voice mode/i })).not.toBeInTheDocument()
     })
 
     it('keeps the Web Push toggle when the app lacks the capability', async () => {

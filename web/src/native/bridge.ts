@@ -29,6 +29,17 @@ export interface NativeBridge {
    * Keystore failure): that is not "no token", so the handshake must not mint.
    */
   hasDeviceToken(): Promise<string>
+  /*
+   * Voice (capability "voice", and only when the server reports
+   * `nativeApp.voiceWatch`). Each rejects when the shell refused it.
+   */
+  /** Start the voice loop (may open the app's permission screen instead, and reject). */
+  startVoice(): Promise<void>
+  /** Turn the voice loop off; a followed session stays followed. */
+  stopVoice(): Promise<void>
+  /** Follow one session with a live progress notification; replaces any earlier follow. */
+  followSession(sessionId: string, title: string): Promise<void>
+  unfollowSession(): Promise<void>
 }
 
 /** The object `addWebMessageListener` injects. */
@@ -90,6 +101,10 @@ function connect(port: NativePort): NativeBridge {
     capabilities: async () => String(await call('capabilities')),
     storeDeviceToken: async (tokenId, token) => { await call('storeDeviceToken', tokenId, token) },
     hasDeviceToken: async () => String(await call('hasDeviceToken')),
+    startVoice: async () => { await call('startVoice') },
+    stopVoice: async () => { await call('stopVoice') },
+    followSession: async (sessionId, title) => { await call('followSession', sessionId, title) },
+    unfollowSession: async () => { await call('unfollowSession') },
   }
 }
 

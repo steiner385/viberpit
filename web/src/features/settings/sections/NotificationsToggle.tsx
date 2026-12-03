@@ -2,8 +2,19 @@ import { useEffect, useState } from 'react'
 import { enablePush, disablePush, pushSupported, installState } from '@/api/push'
 import { BRAND_NAME } from '@/brand'
 import { inNativeApp } from '@/native/present'
+import { LazyVoiceModeButton } from '@/native/LazyVoiceControls'
 
 export function NotificationsToggle() {
+  return (
+    <div className="space-y-3">
+      <PushToggle />
+      {/* Android app only, when it reports "voice". */}
+      <LazyVoiceModeButton />
+    </div>
+  )
+}
+
+function PushToggle() {
   const [state, setState] = useState<'idle' | 'subscribed' | 'denied'>('idle')
   const [busy, setBusy] = useState(false)
   const [managedByApp, setManagedByApp] = useState(false)

@@ -43,6 +43,7 @@ class VoiceServiceTest {
         runtime = FakeVoiceRuntime(tmp.root)
         VoiceControl.runtime = { runtime }
         VoiceControl.report(VoiceMode.Off)
+        VoiceControl.setFollowForTests(null)
         manager.cancelAll()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
     }
@@ -51,6 +52,7 @@ class VoiceServiceTest {
         controllers.forEach { runCatching { it.destroy() } }
         VoiceControl.runtime = ::AndroidVoiceRuntime
         VoiceControl.report(VoiceMode.Off)
+        VoiceControl.setFollowForTests(null)
     }
 
     private fun start(mode: VoiceMode, title: String? = null): VoiceService {
@@ -197,6 +199,48 @@ class VoiceServiceTest {
         service.onRunFailed(current)
         awaitMain { shadowOf(service).isStoppedBySelf }
         assertEquals(VoiceService.notice(VoiceNotice.Disconnected), text(posted()))
+    }
+
+    /** "Stop" heard by the loop while a session is followed ends voice, not the follow. */
+    @Test fun aStoppedVoiceLoopWhileFollowingDropsToFollowOnly() {
+        runtime.signIn(origin)
+        val service = start(VoiceMode.Voice)
+        awaitMain { runtime.sessions.size == 1 && VoiceControl.mode.value == VoiceMode.Voice }
+        VoiceControl.setFollowForTests(Followed(origin, "s1", "Fix the build", 1L))
+
+        runtime.sessions.single().stop.complete(Unit)
+
+        awaitMain { VoiceControl.mode.value == VoiceMode.FollowOnly }
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        assertEquals("Following Fix the build", text(shadowOf(service).lastForegroundNotification))
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, service.foregroundServiceType)
+        assertNull(service.mediaSession)
+        assertTrue(runtime.sessions.single().closed)
+    }
+
+    @Test fun aStoppedVoiceLoopWithoutAFollowStopsTheService() {
+        runtime.signIn(origin)
+        val service = start(VoiceMode.Voice)
+        awaitMain { runtime.sessions.size == 1 }
+        runtime.sessions.single().stop.complete(Unit)
+        awaitMain { shadowOf(service).isStoppedBySelf }
+    }
+
+    /** The service going away ends the follow and takes its ongoing progress line with it. */
+    @Test fun destroyEndsTheFollowAndRemovesItsProgress() {
+        runtime.signIn(origin)
+        val f = Followed(origin, "s1", "x", 1L)
+        VoiceControl.setFollowForTests(f)
+        start(VoiceMode.FollowOnly, "x")
+        ProgressNotifier(app).update(f, WatchFrame.Status(SessionPhase("s1", "running", Phase.Working)))
+        val tag = ProgressNotifier.tag("s1")
+        assertNotNull(shadowOf(manager).getNotification(tag, com.viberpit.android.push.NotificationRenderer.idFor(tag)))
+
+        controllers.single().destroy()
+        controllers.clear()
+
+        assertNull(VoiceControl.followed.value)
+        assertNull(shadowOf(manager).getNotification(tag, com.viberpit.android.push.NotificationRenderer.idFor(tag)))
     }
 
     @Test fun noActiveServerDoesNotStartAndSaysWhy() {

@@ -16,7 +16,13 @@ object BridgeContract {
 
     /**
      * `capabilities()` value: this server's push registration is [com.viberpit.android.push.PushState.Active],
-     * so the phone, not the browser, delivers its notifications. Later plans add "voice", "share".
+     * so the phone, not the browser, delivers its notifications. Later plans add "share".
      */
     const val CAPABILITY_NOTIFICATIONS = "notifications"
+
+    /**
+     * `capabilities()` value: the active server serves the device watch (`nativeApp.voiceWatch`), so
+     * the web may call `startVoice`/`stopVoice`/`followSession`/`unfollowSession`.
+     */
+    const val CAPABILITY_VOICE = "voice"
 }

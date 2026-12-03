@@ -125,6 +125,7 @@ class VoiceService : Service() {
         session = null
         runMode = null
         VoiceControl.report(VoiceMode.Off)
+        VoiceControl.serviceGone(this)
         super.onDestroy()
     }
 
@@ -215,7 +216,7 @@ class VoiceService : Service() {
         val media = openMediaSession()
         try {
             when (loop.run()) {
-                VoiceLoop.End.Stopped -> stopQuietly()
+                VoiceLoop.End.Stopped -> VoiceControl.followed.value?.let { followOnly(it.title) } ?: stopQuietly()
                 VoiceLoop.End.SignedOut -> end(VoiceNotice.SignIn)
                 VoiceLoop.End.FramesEnded -> end(VoiceNotice.Disconnected)
             }
@@ -253,6 +254,13 @@ class VoiceService : Service() {
             it.release()
         }
         mediaSession = null
+    }
+
+    /** Voice stopped while a session is followed: keep the watch, drop the microphone. */
+    private fun followOnly(title: String) {
+        if (ended) return
+        if (goForeground(VoiceMode.FollowOnly, title, mic = false) == null) return stopQuietly()
+        restart(VoiceMode.FollowOnly)
     }
 
     /** Stops and says why, in the same notification the service ran under. */

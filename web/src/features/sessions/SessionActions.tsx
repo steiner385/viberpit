@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils'
 import { useCloseSession, usePermanentDeleteSession } from '@/api/hooks'
 import { PermanentDeleteDialog } from '@/features/sessions/list/PermanentDeleteDialog'
 import { popOverlay, pushOverlay } from '@/shell/useOverlayState'
+import { LazyFollowSessionItem } from '@/native/LazyVoiceControls'
 
 interface Props {
   sessionId: string
@@ -258,6 +259,18 @@ export function SessionActions({
                 Move to host…
               </button>
             )}
+            {/* Android app only, and only when the server serves the device watch. */}
+            <LazyFollowSessionItem
+              sessionId={sessionId}
+              title={sessionName}
+              onSelect={() => setMenuOpen(false)}
+              className={cn(
+                'flex w-full items-center gap-2 px-3 py-2 text-sm text-left',
+                'text-ink',
+                'hover:bg-surface-raised',
+                'focus-visible:outline-none focus-visible:bg-surface-raised',
+              )}
+            />
             <button
               type="button"
               role="menuitem"

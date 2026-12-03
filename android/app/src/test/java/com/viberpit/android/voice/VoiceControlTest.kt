@@ -36,12 +36,14 @@ class VoiceControlTest {
         runtime = FakeVoiceRuntime(tmp.root)
         VoiceControl.runtime = { runtime }
         VoiceControl.report(VoiceMode.Off)
+        VoiceControl.setFollowForTests(null)
     }
 
     @After fun tearDown() {
         VoiceControl.runtime = ::AndroidVoiceRuntime
         VoiceControl.foregroundStarter = VoiceControl.defaultForegroundStarter
         VoiceControl.report(VoiceMode.Off)
+        VoiceControl.setFollowForTests(null)
     }
 
     @Test fun aRefusedForegroundStartReturnsFalseInsteadOfCrashing() {
@@ -93,6 +95,95 @@ class VoiceControlTest {
 
     @Test fun stopStopsTheService() {
         VoiceControl.stop(app)
+        assertEquals(VoiceService::class.java.name, shadowOf(app).nextStoppedService?.component?.className)
+    }
+
+    private fun startedMode(): String? = shadowOf(app).nextStartedService?.getStringExtra(VoiceService.EXTRA_MODE)
+
+    @Test fun followWhileOffStartsFollowOnlyWithTheTitle() {
+        assertTrue(VoiceControl.follow(app, origin, "s1", "Fix the build"))
+        val started = shadowOf(app).nextStartedService
+        assertEquals(VoiceMode.FollowOnly.name, started.getStringExtra(VoiceService.EXTRA_MODE))
+        assertEquals("Fix the build", started.getStringExtra(VoiceService.EXTRA_TITLE))
+        val f = VoiceControl.followed.value!!
+        assertEquals(listOf(origin, "s1", "Fix the build"), listOf(f.origin, f.sessionId, f.title))
+    }
+
+    @Test fun followWhileVoiceRunsAddsToItWithoutARestart() {
+        VoiceControl.report(VoiceMode.Voice)
+        assertTrue(VoiceControl.follow(app, origin, "s1", "Fix the build"))
+        assertNull(shadowOf(app).nextStartedService)
+        assertEquals("s1", VoiceControl.followed.value?.sessionId)
+    }
+
+    @Test fun aNewFollowReplacesTheOldOne() {
+        VoiceControl.follow(app, origin, "s1", "One")
+        VoiceControl.report(VoiceMode.FollowOnly)
+        VoiceControl.follow(app, origin, "s2", "Two")
+        assertEquals("s2", VoiceControl.followed.value?.sessionId)
+    }
+
+    @Test fun aRefusedFollowStartLeavesNoFollow() {
+        VoiceControl.foregroundStarter = { _, _ -> throw IllegalStateException("background") }
+        assertFalse(VoiceControl.follow(app, origin, "s1", "x"))
+        assertNull(VoiceControl.followed.value)
+    }
+
+    @Test fun unfollowWhileVoiceIsOffStopsTheService() {
+        VoiceControl.follow(app, origin, "s1", "x")
+        VoiceControl.report(VoiceMode.FollowOnly)
+        VoiceControl.unfollow(app)
+        assertNull(VoiceControl.followed.value)
+        assertEquals(VoiceService::class.java.name, shadowOf(app).nextStoppedService?.component?.className)
+    }
+
+    @Test fun unfollowWhileVoiceRunsKeepsVoice() {
+        VoiceControl.report(VoiceMode.Voice)
+        VoiceControl.follow(app, origin, "s1", "x")
+        VoiceControl.unfollow(app)
+        assertNull(VoiceControl.followed.value)
+        assertNull(shadowOf(app).nextStoppedService)
+    }
+
+    @Test fun stoppingVoiceWhileFollowingDropsToFollowOnly() {
+        VoiceControl.report(VoiceMode.Voice)
+        VoiceControl.follow(app, origin, "s1", "Fix the build")
+        VoiceControl.stop(app)
+        assertNull(shadowOf(app).nextStoppedService)
+        assertEquals(VoiceMode.FollowOnly.name, startedMode())
+        assertEquals("s1", VoiceControl.followed.value?.sessionId)
+    }
+
+    @Test fun stoppingFollowOnlyStopsEverything() {
+        VoiceControl.follow(app, origin, "s1", "x")
+        shadowOf(app).nextStartedService
+        VoiceControl.report(VoiceMode.FollowOnly)
+        VoiceControl.stop(app)
+        assertEquals(VoiceService::class.java.name, shadowOf(app).nextStoppedService?.component?.className)
+    }
+
+    /** The web's "Voice mode" off: turns the voice loop off, never a follow-only watch. */
+    @Test fun stopVoiceLeavesAFollowOnlyWatchAlone() {
+        VoiceControl.follow(app, origin, "s1", "x")
+        shadowOf(app).nextStartedService
+        VoiceControl.report(VoiceMode.FollowOnly)
+        VoiceControl.stopVoice(app)
+        assertNull(shadowOf(app).nextStoppedService)
+        assertNull(shadowOf(app).nextStartedService)
+        assertEquals("s1", VoiceControl.followed.value?.sessionId)
+    }
+
+    @Test fun stopVoiceWhileFollowingDropsToFollowOnly() {
+        VoiceControl.report(VoiceMode.Voice)
+        VoiceControl.follow(app, origin, "s1", "x")
+        VoiceControl.stopVoice(app)
+        assertNull(shadowOf(app).nextStoppedService)
+        assertEquals(VoiceMode.FollowOnly.name, startedMode())
+    }
+
+    @Test fun stopVoiceWithoutAFollowStopsTheService() {
+        VoiceControl.report(VoiceMode.Voice)
+        VoiceControl.stopVoice(app)
         assertEquals(VoiceService::class.java.name, shadowOf(app).nextStoppedService?.component?.className)
     }
 

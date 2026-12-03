@@ -3,12 +3,14 @@ package com.viberpit.android.bridge
 import com.viberpit.android.auth.DeviceToken
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TokenLookup
+import com.viberpit.android.push.PushPayload
 import com.viberpit.android.push.PushRecordStore
 import com.viberpit.android.push.PushState
 import com.viberpit.android.web.NavigationPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -24,6 +26,8 @@ class NativeBridge(
     private val pushRecords: PushRecordStore? = null,
     /** Runs after a token is stored: the handshake just (re-)minted one, so push can register. */
     private val onTokenStored: () -> Unit = {},
+    /** The voice methods' target; without it they answer an error and `"voice"` is never offered. */
+    private val voice: VoiceBridge? = null,
 ) {
     /**
      * Defence in depth on top of the listener's origin rule: only the server origin's main frame.
@@ -73,12 +77,37 @@ class NativeBridge(
             onTokenStored()
             JSONObject.NULL
         }
+        "startVoice" -> {
+            if (!voice().start()) throw BadArgument("voice did not start")
+            JSONObject.NULL
+        }
+        "stopVoice" -> {
+            voice().stop()
+            JSONObject.NULL
+        }
+        "followSession" -> {
+            // It becomes one path segment of the tap's deep link (`/session/<id>`).
+            val sessionId = (args.opt(0) as? String)
+                ?.takeIf { PushPayload.isSafeId(it) && it.length <= MAX_ID && SESSION_ID.matches(it) }
+                ?: throw BadArgument("invalid session id")
+            val title = plainTitle(args.opt(1))
+            if (!voice().follow(sessionId, title)) throw BadArgument("could not follow")
+            JSONObject.NULL
+        }
+        "unfollowSession" -> {
+            voice().unfollow()
+            JSONObject.NULL
+        }
         else -> throw BadArgument("unknown method")
     }
 
-    private suspend fun capabilities(): List<String> {
+    private fun voice(): VoiceBridge = voice ?: throw BadArgument("voice unavailable")
+
+    private suspend fun capabilities(): List<String> = buildList {
         val push = pushRecords?.let { withContext(Dispatchers.IO) { it.get(serverOrigin) } }
-        return if (push?.state == PushState.Active) listOf(BridgeContract.CAPABILITY_NOTIFICATIONS) else emptyList()
+        if (push?.state == PushState.Active) add(BridgeContract.CAPABILITY_NOTIFICATIONS)
+        // Under the web's call timeout: a slow config read leaves voice out rather than failing the call.
+        if (voice != null && withTimeoutOrNull(SUPPORT_TIMEOUT_MS) { voice.supported() } == true) add(BridgeContract.CAPABILITY_VOICE)
     }
 
     private class BadArgument(message: String) : Exception(message)
@@ -93,10 +122,26 @@ class NativeBridge(
             "capabilities" to 0,
             "storeDeviceToken" to 2,
             "hasDeviceToken" to 0,
+            "startVoice" to 0,
+            "stopVoice" to 0,
+            "followSession" to 2,
+            "unfollowSession" to 0,
         )
 
         private const val MAX_ID = 128
         private const val MAX_TOKEN = 4096
+        private const val MAX_TITLE = 80
+        private val SESSION_ID = Regex("[A-Za-z0-9._:-]+")
+        private const val SUPPORT_TIMEOUT_MS = 3_000L
+
+        /** A session title for a notification: plain text on one line, at most [MAX_TITLE] chars. */
+        private fun plainTitle(value: Any?): String {
+            if (value !is String) throw BadArgument("invalid title")
+            return value.map { if (it.isISOControl()) ' ' else it }.joinToString("")
+                .replace(Regex("\\s+"), " ").trim().take(MAX_TITLE)
+                // Never end on half a surrogate pair.
+                .let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
+        }
 
         /** Non-empty printable ASCII without spaces: it ends up in an HTTP header. */
         private fun headerSafe(value: Any?, max: Int): String {

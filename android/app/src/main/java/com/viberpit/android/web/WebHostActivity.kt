@@ -43,6 +43,7 @@ import com.viberpit.android.MainActivity
 import com.viberpit.android.auth.DeviceAuth
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.bridge.BridgeContract
+import com.viberpit.android.bridge.ActivityVoiceBridge
 import com.viberpit.android.bridge.NativeBridge
 import com.viberpit.android.push.PushRecordStore
 import com.viberpit.android.push.PushRegistrar
@@ -159,7 +160,13 @@ class WebHostActivity : ComponentActivity() {
             DeviceAuth(tokens).revalidate(blessed)
             observePush(blessed)
             attachBridge(
-                NativeBridge(blessed, tokens, pushRecords, onTokenStored = { registerPush(blessed) }),
+                NativeBridge(
+                    blessed,
+                    tokens,
+                    pushRecords,
+                    onTokenStored = { registerPush(blessed) },
+                    voice = ActivityVoiceBridge(this@WebHostActivity, blessed),
+                ),
                 blessed,
             )
             registerPush(blessed)

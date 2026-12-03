@@ -330,9 +330,11 @@ export interface ConfigInfo {
   engines?: EngineOffer[]
   /**
    * Native-app (Android) support. Absent on a server that predates it — the
-   * shell then shows an "update the server" banner.
+   * shell then shows an "update the server" banner. `voiceWatch`: the server
+   * serves the device watch the app's voice loop and session follow run on
+   * (absent on a server that predates it).
    */
-  nativeApp?: { apiLevel: number; deviceTokens: boolean; deviceTokenMaxDays: number }
+  nativeApp?: { apiLevel: number; deviceTokens: boolean; deviceTokenMaxDays: number; voiceWatch?: boolean }
 }
 
 export function useConfig() {

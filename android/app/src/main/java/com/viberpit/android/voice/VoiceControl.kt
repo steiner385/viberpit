@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -78,6 +79,10 @@ internal class AndroidVoiceRuntime(context: Context) : VoiceRuntime {
     override fun frames(origin: String): Flow<WatchFrame> =
         WatchSocket(origin, tokens, DeviceAuth(tokens), watchClient).frames()
 
+    /** The progress line, in every mode: a follow can be added to a running voice loop without a restart. */
+    override fun consumers(origin: String, mode: VoiceMode): List<suspend (Flow<WatchFrame>) -> Unit> =
+        listOf { frames -> ProgressNotifier.watch(app, origin, frames) }
+
     override fun session(origin: String, frames: Flow<WatchFrame>): VoiceSession {
         // One focus source per loop, shared by both adapters and the loop.
         val focus = AudioFocusEvents()
@@ -108,11 +113,15 @@ internal class AndroidVoiceRuntime(context: Context) : VoiceRuntime {
 
 /**
  * Process-wide voice switch. [mode] is what [VoiceService] reports (Off whenever it is not
- * running); [start] and [stop] ask it to change.
+ * running); [start] and [stop] ask it to change. [followed] is the one session followed on this
+ * phone: the only copy, read by the service and [ProgressNotifier].
  */
 object VoiceControl {
     private val state = MutableStateFlow(VoiceMode.Off)
     val mode: StateFlow<VoiceMode> = state.asStateFlow()
+
+    private val follow = MutableStateFlow<Followed?>(null)
+    val followed: StateFlow<Followed?> = follow.asStateFlow()
 
     @Volatile internal var runtime: (Context) -> VoiceRuntime = ::AndroidVoiceRuntime
 
@@ -159,9 +168,69 @@ object VoiceControl {
         }
     }
 
-    /** Stops the service whatever its mode; allowed from anywhere (no background-start limit). */
+    /**
+     * Turns voice off; allowed from anywhere. With a session followed, a running voice loop drops
+     * to [VoiceMode.FollowOnly] (the service is already in the foreground, so a plain start reaches
+     * it); otherwise the service stops.
+     */
     fun stop(context: Context) {
+        val followed = follow.value
+        if (mode.value == VoiceMode.Voice && followed != null) {
+            try {
+                context.startService(VoiceService.startIntent(context, VoiceMode.FollowOnly, followed.title))
+                return
+            } catch (_: IllegalStateException) {
+                // Not startable after all (the service just went away): stop instead.
+            }
+        }
+        stopService(context)
+    }
+
+    /**
+     * Turns the voice loop off and nothing else (the web's "Voice mode"): a follow-only watch
+     * keeps running; a voice loop with a follow drops to [VoiceMode.FollowOnly], as in [stop].
+     */
+    fun stopVoice(context: Context) {
+        if (mode.value != VoiceMode.FollowOnly) stop(context)
+    }
+
+    private fun stopService(context: Context) {
         context.stopService(Intent(context, VoiceService::class.java))
+    }
+
+    /**
+     * Follows [sessionId] on [origin], replacing any earlier follow: added to a running voice
+     * loop, else [VoiceMode.FollowOnly] starts (so, like [start], callers must be in the
+     * foreground). False, and no follow, when the service could not start.
+     */
+    fun follow(context: Context, origin: String, sessionId: String, title: String): Boolean {
+        val previous = follow.value
+        follow.value = Followed(origin, sessionId, title, System.currentTimeMillis())
+        if (mode.value == VoiceMode.Voice) return true
+        if (start(context, VoiceMode.FollowOnly, title)) return true
+        follow.value = previous
+        return false
+    }
+
+    /** Ends the follow; the service stops too unless the voice loop is running. */
+    fun unfollow(context: Context) {
+        follow.value?.let { ProgressNotifier.cancel(context, it) }
+        follow.value = null
+        if (mode.value != VoiceMode.Voice) stopService(context)
+    }
+
+    /** [followed]'s session finished: the follow is over (unless a newer one replaced it). */
+    internal fun followEnded(context: Context, followed: Followed) {
+        if (follow.compareAndSet(followed, null) && mode.value != VoiceMode.Voice) stopService(context)
+    }
+
+    /** The service is gone: the follow ends with it, and so does its ongoing progress line. */
+    internal fun serviceGone(context: Context) {
+        follow.getAndUpdate { null }?.let { ProgressNotifier.cancel(context, it) }
+    }
+
+    internal fun setFollowForTests(followed: Followed?) {
+        follow.value = followed
     }
 
     sealed interface Ready {

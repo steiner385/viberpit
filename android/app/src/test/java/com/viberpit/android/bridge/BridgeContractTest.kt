@@ -127,6 +127,85 @@ class BridgeContractTest {
         assertNull(runBlocking { store.get(server) })
     }
 
+    private class FakeVoice(var supported: Boolean = true, var starts: Boolean = true) : VoiceBridge {
+        val calls = mutableListOf<String>()
+
+        override suspend fun supported(): Boolean = supported
+
+        override fun start(): Boolean = starts.also { calls += "start" }
+
+        override fun stop() {
+            calls += "stop"
+        }
+
+        override fun follow(sessionId: String, title: String): Boolean = starts.also { calls += "follow:$sessionId:$title" }
+
+        override fun unfollow() {
+            calls += "unfollow"
+        }
+    }
+
+    @Test fun capabilitiesListVoiceOnlyWhenTheServerServesTheWatch() {
+        val voice = FakeVoice(supported = false)
+        val b = NativeBridge(server, store(), voice = voice)
+        assertEquals("[]", call(b, 1, "capabilities").getString("result"))
+        voice.supported = true
+        assertEquals("[\"voice\"]", call(b, 2, "capabilities").getString("result"))
+    }
+
+    @Test fun voiceMethodsReachTheVoiceSide() {
+        val voice = FakeVoice()
+        val b = NativeBridge(server, store(), voice = voice)
+        assertTrue(call(b, 1, "startVoice").has("result"))
+        assertTrue(call(b, 2, "stopVoice").has("result"))
+        assertTrue(call(b, 3, "followSession", "s1", "Fix the build").has("result"))
+        assertTrue(call(b, 4, "unfollowSession").has("result"))
+        assertEquals(listOf("start", "stop", "follow:s1:Fix the build", "unfollow"), voice.calls)
+    }
+
+    @Test fun aRefusedStartOrFollowIsAnError() {
+        val b = NativeBridge(server, store(), voice = FakeVoice(starts = false))
+        assertTrue(call(b, 1, "startVoice").has("error"))
+        assertTrue(call(b, 2, "followSession", "s1", "x").has("error"))
+    }
+
+    @Test fun followTitlesAreCappedPlainText() {
+        val voice = FakeVoice()
+        val b = NativeBridge(server, store(), voice = voice)
+        call(b, 1, "followSession", "s1", "a".repeat(200))
+        call(b, 2, "followSession", "s1", "  <b>Two</b>\nlines\u0000 ")
+        assertEquals(listOf("follow:s1:" + "a".repeat(80), "follow:s1:<b>Two</b> lines"), voice.calls)
+    }
+
+    @Test fun badFollowArgumentsAreRejected() {
+        val voice = FakeVoice()
+        val b = NativeBridge(server, store(), voice = voice)
+        for (args in listOf(
+            arrayOf<Any?>("", "x"),
+            arrayOf<Any?>(".", "x"),
+            arrayOf<Any?>("..", "x"),
+            arrayOf<Any?>(1, "x"),
+            arrayOf<Any?>("s1", 2),
+            arrayOf<Any?>("s".repeat(200), "x"),
+            // It becomes a path segment of the tap's deep link: one segment, nothing else.
+            arrayOf<Any?>("a/b", "x"),
+            arrayOf<Any?>("s1?x=1", "x"),
+            arrayOf<Any?>("s1#x", "x"),
+            arrayOf<Any?>("s 1", "x"),
+            arrayOf<Any?>("s1\\x", "x"),
+        )) {
+            val reply = call(b, 9, "followSession", *args)
+            assertTrue(args.toList().toString(), reply.has("error"))
+        }
+        assertTrue(voice.calls.isEmpty())
+    }
+
+    @Test fun voiceMethodsWithoutAVoiceSideAreErrors() {
+        val b = bridge()
+        for (m in listOf("startVoice", "stopVoice", "unfollowSession")) assertTrue(m, call(b, 1, m).has("error"))
+        assertTrue(call(b, 2, "followSession", "s1", "x").has("error"))
+    }
+
     @Test fun malformedMessagesGetNoReply() {
         val b = bridge()
         for (raw in listOf(null, "", "not json", "[]", "{}", """{"method":"bridgeVersion","args":[]}""")) {

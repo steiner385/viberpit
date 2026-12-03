@@ -5,7 +5,11 @@ import com.viberpit.android.auth.DeviceToken
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TestTokenStores
 import com.viberpit.android.server.ServerStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
@@ -53,10 +57,22 @@ internal class FakeSession(private val frames: Flow<WatchFrame>) : VoiceSession 
     @Volatile var pushes = 0
     @Volatile var closed = false
 
-    override suspend fun run(): VoiceLoop.End {
-        var signedOut = false
-        frames.collect { if (it == WatchFrame.SignedOut) signedOut = true }
-        return if (signedOut) VoiceLoop.End.SignedOut else VoiceLoop.End.FramesEnded
+    /** Complete it to end the loop the way "stop" does ([VoiceLoop.End.Stopped]). */
+    val stop = CompletableDeferred<Unit>()
+
+    override suspend fun run(): VoiceLoop.End = coroutineScope {
+        val watching = async {
+            var signedOut = false
+            frames.collect { if (it == WatchFrame.SignedOut) signedOut = true }
+            if (signedOut) VoiceLoop.End.SignedOut else VoiceLoop.End.FramesEnded
+        }
+        select {
+            watching.onAwait { it }
+            stop.onAwait {
+                watching.cancel()
+                VoiceLoop.End.Stopped
+            }
+        }
     }
 
     override fun pushToTalk() {

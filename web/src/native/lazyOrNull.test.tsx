@@ -17,4 +17,9 @@ describe('lazyOrNull', () => {
     render(<React.Suspense fallback={null}><Ok /></React.Suspense>)
     expect(await screen.findByText('ok')).toBeTruthy()
   })
+  it('passes props through to the loaded component', async () => {
+    const Named = lazyOrNull<{ name: string }>(() => Promise.resolve({ default: ({ name }: { name: string }) => <span>{name}</span> }))
+    render(<React.Suspense fallback={null}><Named name="hello" /></React.Suspense>)
+    expect(await screen.findByText('hello')).toBeTruthy()
+  })
 })
