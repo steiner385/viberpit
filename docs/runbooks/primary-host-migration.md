@@ -810,8 +810,14 @@ All hosts ran `86d4e153` (controller rollout, no failed restores).
     address, has `wal_level=logical` and the `wait-for-tailnet` and priority drop-ins, and the
     schema loaded with 83/83 tables.
   - **Step 2.** The replication role, grants and `viberpit_move` publication were created on
-    dobby. Every table has a primary key. The dobby Postgres restart (for `wal_level=logical`
-    and `max_slot_wal_keep_size`) and the subscription were **pending** until the fleet was idle.
+    dobby; every table has a primary key. The owner chose not to wait for an idle fleet: dobby's
+    Postgres restarted with `wal_level=logical` and `max_slot_wal_keep_size = 50GB` at 20:55 with
+    5 sessions mid-turn. It was back in 2.8 s; all three daemons kept their PIDs and all 13
+    sessions matched the pre-restart snapshot. Six one-off WARNINGs (pm-sync tick, push routing,
+    fleet probe, rocky auto-name) recovered on their next run. The subscription's initial copy
+    finished in under 15 minutes, with all 83 tables `r`. Exact row counts of every table matched
+    on both hosts, including 13,517,357 `ci_test_result` rows: 11 GB on thready against 61 GB on
+    dobby, the difference being bloat. The slot is `reserved` with only kB retained.
   - **Step 3.** thready got `/home/tony/GitHub/viberpit-deploy` on `master` at `86d4e153`, with
     its own venv and `web/dist`; its units are staged.
   - **Step 4.** Env is staged for thready (primary), dobby (worker) and rocky. The key check was
