@@ -20,6 +20,22 @@ import pytest
 from server.obs.loop_lag import LoopLagWatchdog, ThreadStallTracer
 
 
+def _wait_for_dump(f, *, budget: float = 10.0) -> None:
+    """Block (GIL released) until the tracer thread has written its dump.
+
+    The tracer runs on its own thread, so on a loaded CI host it can be
+    scheduled well after its 0.1s deadline. A fixed ``time.sleep`` then races
+    ``cancel()`` (which stops the thread before it dumps) — #3632. Poll for the
+    outcome instead; the budget only bounds a genuinely broken tracer.
+    """
+    end = time.monotonic() + budget
+    while time.monotonic() < end:
+        f.seek(0)
+        if "loop_lag stall dump" in f.read():
+            return
+        time.sleep(0.02)
+
+
 class _RecordingTracer:
     """Fake deadman switch: records arm/cancel calls instead of touching faulthandler."""
 
@@ -87,8 +103,9 @@ def test_thread_tracer_dumps_a_stack_while_the_thread_is_blocked():
     with tempfile.NamedTemporaryFile("w+", suffix=".txt") as f:
         tracer = ThreadStallTracer(file=f)
         tracer.arm(0.1)
-        # Block this thread longer than the timeout — exactly a sync sqlite read.
-        time.sleep(0.4)
+        # Block this thread past the timeout — exactly a sync sqlite read.
+        # time.sleep releases the GIL, so the tracer thread can dump the stack.
+        _wait_for_dump(f)
         tracer.cancel()
         f.seek(0)
         dumped = f.read()
@@ -107,7 +124,8 @@ def test_thread_tracer_fires_only_once_until_rearmed():
     with tempfile.NamedTemporaryFile("w+", suffix=".txt") as f:
         tracer = ThreadStallTracer(file=f)
         tracer.arm(0.1)
-        time.sleep(0.5)  # well past the deadline, but no re-arm
+        _wait_for_dump(f)
+        time.sleep(0.3)  # past the deadline with no re-arm: a repeat would land here
         tracer.cancel()
         f.seek(0)
         dumped = f.read()
@@ -137,7 +155,7 @@ def test_thread_tracer_can_be_rearmed_after_cancel():
         tracer.arm(10.0)
         tracer.cancel()          # stops the worker thread
         tracer.arm(0.1)          # must spin a fresh thread and fire
-        time.sleep(0.4)
+        _wait_for_dump(f)
         tracer.cancel()
         f.seek(0)
         assert "loop_lag stall dump" in f.read(), (
