@@ -817,7 +817,7 @@ All hosts ran `86d4e153` (controller rollout, no failed restores).
   - **Step 4.** Env is staged for thready (primary), dobby (worker) and rocky. The key check was
     clean, and the `gh` config dir was copied to thready.
   - **Step 5.** thready's Codex authority is installed and held (5/5 `ok`). It has a new
-    `ccswitch-codex-auth`-CA server cert for thready, the same pinned binary hash as dobby
+    thready server cert from the live authority server CA, the same pinned binary hash as dobby
     (`f8786262…`), and authority-user UID 979 against dobby's 982. dobby has the hold drop-in
     plus its marker; its authority's PID is unchanged.
   - **Step 6.** `ca3` files and the existing `CN=edge` client cert were copied (verified
