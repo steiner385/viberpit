@@ -288,15 +288,16 @@ export function useSessions() {
 
 /**
  * The Sessions badge's number, from the server (`GET /api/sessions/attention`) — the
- * same endpoint and rule the Android widget reads, so the two never disagree. Polled
- * like the list; a session status frame invalidates it too (ws/client.ts).
+ * same endpoint and rule the Android widget reads. Polled at 30 s, half the list's
+ * rate: each call is a full server-side listing, and the badge falls back to the
+ * local count over the (WS-patched) list whenever that is newer (useNavBadges).
  */
 export function useSessionAttention() {
   return useQuery<SessionAttention>({
     queryKey: QK.sessionAttention,
     queryFn: () => api.get<SessionAttention>('/sessions/attention'),
-    staleTime: 10_000,
-    refetchInterval: 15_000,
+    staleTime: 25_000,
+    refetchInterval: 30_000,
   })
 }
 

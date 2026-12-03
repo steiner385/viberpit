@@ -3,7 +3,7 @@
   "expectedCounts": {
     "needsYou": 13,
     "working": 9,
-    "waiting": 8,
+    "waiting": 9,
     "onlyNeedsYouSessionId": null
   },
   "cases": [
@@ -217,9 +217,20 @@
       "background": false
     },
     {
-      "name": "liveness stale demotes a working session",
+      "name": "a null status falls back to waiting",
       "session": {
         "id": "case-020",
+        "status": null,
+        "prs": []
+      },
+      "tier": "waiting",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "liveness stale demotes a working session",
+      "session": {
+        "id": "case-021",
         "status": "in_progress",
         "prs": [],
         "liveness": "stale"
@@ -231,7 +242,7 @@
     {
       "name": "liveness unknown demotes a needs-you session out of the count",
       "session": {
-        "id": "case-021",
+        "id": "case-022",
         "status": "waiting_input",
         "prs": [],
         "liveness": "unknown"
@@ -243,7 +254,7 @@
     {
       "name": "liveness dead never demotes a terminal status",
       "session": {
-        "id": "case-022",
+        "id": "case-023",
         "status": "complete",
         "prs": [],
         "liveness": "dead"
@@ -255,7 +266,7 @@
     {
       "name": "liveness stale never demotes archived (terminal)",
       "session": {
-        "id": "case-023",
+        "id": "case-024",
         "status": "archived",
         "prs": [],
         "liveness": "stale"
@@ -267,7 +278,7 @@
     {
       "name": "liveness fresh changes nothing",
       "session": {
-        "id": "case-024",
+        "id": "case-025",
         "status": "waiting_input",
         "prs": [],
         "liveness": "fresh"
@@ -279,7 +290,7 @@
     {
       "name": "liveness outranks the restart relabel",
       "session": {
-        "id": "case-025",
+        "id": "case-026",
         "status": "idle",
         "prs": [],
         "liveness": "stale",
@@ -292,7 +303,7 @@
     {
       "name": "restart relabels idle as needs you",
       "session": {
-        "id": "case-026",
+        "id": "case-027",
         "status": "idle",
         "prs": [],
         "interruptedByRestart": true
@@ -304,7 +315,7 @@
     {
       "name": "restart relabels needs_attention as needs you",
       "session": {
-        "id": "case-027",
+        "id": "case-028",
         "status": "needs_attention",
         "prs": [],
         "interruptedByRestart": true
@@ -316,7 +327,7 @@
     {
       "name": "restart never relabels a live turn",
       "session": {
-        "id": "case-028",
+        "id": "case-029",
         "status": "in_progress",
         "prs": [],
         "interruptedByRestart": true
@@ -328,7 +339,7 @@
     {
       "name": "restart never relabels done",
       "session": {
-        "id": "case-029",
+        "id": "case-030",
         "status": "done",
         "prs": [],
         "interruptedByRestart": true
@@ -340,7 +351,7 @@
     {
       "name": "restart wins over the usage stall",
       "session": {
-        "id": "case-030",
+        "id": "case-031",
         "status": "needs_attention",
         "prs": [],
         "interruptedByRestart": true,
@@ -353,7 +364,7 @@
     {
       "name": "usage stall parks needs_attention as waiting",
       "session": {
-        "id": "case-031",
+        "id": "case-032",
         "status": "needs_attention",
         "prs": [],
         "usageStalled": true
@@ -365,7 +376,7 @@
     {
       "name": "usage stall parks limited as waiting",
       "session": {
-        "id": "case-032",
+        "id": "case-033",
         "status": "limited",
         "prs": [],
         "usageStalled": true
@@ -377,7 +388,7 @@
     {
       "name": "usage stall never touches a live turn",
       "session": {
-        "id": "case-033",
+        "id": "case-034",
         "status": "in_progress",
         "prs": [],
         "usageStalled": true
@@ -389,7 +400,7 @@
     {
       "name": "detached with a merged PR is complete, even from needs_attention",
       "session": {
-        "id": "case-034",
+        "id": "case-035",
         "status": "needs_attention",
         "prs": [
           {
@@ -414,7 +425,7 @@
     {
       "name": "detached with an auto-merge-armed PR is complete",
       "session": {
-        "id": "case-035",
+        "id": "case-036",
         "status": "idle",
         "prs": [
           {
@@ -438,7 +449,7 @@
     {
       "name": "detached with a PR in the merge queue is complete",
       "session": {
-        "id": "case-036",
+        "id": "case-037",
         "status": "done",
         "prs": [
           {
@@ -462,7 +473,7 @@
     {
       "name": "detached delivered overrides ANY status, even a needs-you one",
       "session": {
-        "id": "case-037",
+        "id": "case-038",
         "status": "waiting_input",
         "prs": [
           {
@@ -486,7 +497,7 @@
     {
       "name": "detached: a merged PR wins over a failing sibling",
       "session": {
-        "id": "case-038",
+        "id": "case-039",
         "status": "done",
         "prs": [
           {
@@ -521,7 +532,7 @@
     {
       "name": "detached: an armed DRAFT is not delivered",
       "session": {
-        "id": "case-039",
+        "id": "case-040",
         "status": "idle",
         "prs": [
           {
@@ -545,7 +556,7 @@
     {
       "name": "detached at rest with no PR demotes complete to your turn",
       "session": {
-        "id": "case-040",
+        "id": "case-041",
         "status": "complete",
         "prs": [],
         "pausedReason": "automation_ownership_stale"
@@ -557,7 +568,7 @@
     {
       "name": "detached at rest with an open unarmed PR is your turn",
       "session": {
-        "id": "case-041",
+        "id": "case-042",
         "status": "done",
         "prs": [
           {
@@ -581,7 +592,7 @@
     {
       "name": "detached at rest with a failing open PR is error",
       "session": {
-        "id": "case-042",
+        "id": "case-043",
         "status": "done",
         "prs": [
           {
@@ -605,7 +616,7 @@
     {
       "name": "detached needs_attention with nothing delivered stays error",
       "session": {
-        "id": "case-043",
+        "id": "case-044",
         "status": "needs_attention",
         "prs": [
           {
@@ -629,7 +640,7 @@
     {
       "name": "not detached: a merged PR leaves needs_attention as error",
       "session": {
-        "id": "case-044",
+        "id": "case-045",
         "status": "needs_attention",
         "prs": [
           {
@@ -652,7 +663,7 @@
     {
       "name": "failing open PR lifts done to error",
       "session": {
-        "id": "case-045",
+        "id": "case-046",
         "status": "done",
         "prs": [
           {
@@ -675,7 +686,7 @@
     {
       "name": "failing open PR lifts complete to error",
       "session": {
-        "id": "case-046",
+        "id": "case-047",
         "status": "complete",
         "prs": [
           {
@@ -698,7 +709,7 @@
     {
       "name": "failing draft PR lifts idle to error",
       "session": {
-        "id": "case-047",
+        "id": "case-048",
         "status": "idle",
         "prs": [
           {
@@ -721,7 +732,7 @@
     {
       "name": "a closed PR's frozen red never lifts",
       "session": {
-        "id": "case-048",
+        "id": "case-049",
         "status": "done",
         "prs": [
           {
@@ -744,7 +755,7 @@
     {
       "name": "a merged PR's frozen red never lifts complete",
       "session": {
-        "id": "case-049",
+        "id": "case-050",
         "status": "complete",
         "prs": [
           {
@@ -767,7 +778,7 @@
     {
       "name": "a green PR leaves done at your turn",
       "session": {
-        "id": "case-050",
+        "id": "case-051",
         "status": "done",
         "prs": [
           {
@@ -790,7 +801,7 @@
     {
       "name": "failing PR never overrides needs you",
       "session": {
-        "id": "case-051",
+        "id": "case-052",
         "status": "waiting_input",
         "prs": [
           {
@@ -813,7 +824,7 @@
     {
       "name": "failing PR never overrides the restart relabel",
       "session": {
-        "id": "case-052",
+        "id": "case-053",
         "status": "idle",
         "prs": [
           {
@@ -837,7 +848,7 @@
     {
       "name": "failing PR never overrides waiting (an agent watches it)",
       "session": {
-        "id": "case-053",
+        "id": "case-054",
         "status": "waiting_external",
         "prs": [
           {
@@ -860,7 +871,7 @@
     {
       "name": "failing PR never overrides busy",
       "session": {
-        "id": "case-054",
+        "id": "case-055",
         "status": "in_progress",
         "prs": [
           {
@@ -883,7 +894,7 @@
     {
       "name": "a snoozed needs-you session is not counted",
       "session": {
-        "id": "case-055",
+        "id": "case-056",
         "status": "waiting_input",
         "prs": [],
         "snooze": {
@@ -900,7 +911,7 @@
     {
       "name": "an explicit null snooze is not snoozed",
       "session": {
-        "id": "case-056",
+        "id": "case-057",
         "status": "handed_back",
         "prs": [],
         "snooze": null
@@ -912,7 +923,7 @@
     {
       "name": "maintenance busy is background",
       "session": {
-        "id": "case-057",
+        "id": "case-058",
         "status": "in_progress",
         "prs": [],
         "workClass": "maintenance"
@@ -924,7 +935,7 @@
     {
       "name": "maintenance waiting is background",
       "session": {
-        "id": "case-058",
+        "id": "case-059",
         "status": "waiting_external",
         "prs": [],
         "workClass": "maintenance"
@@ -936,7 +947,7 @@
     {
       "name": "maintenance queued is background",
       "session": {
-        "id": "case-059",
+        "id": "case-060",
         "status": "queued",
         "prs": [],
         "workClass": "maintenance"
@@ -948,7 +959,7 @@
     {
       "name": "maintenance complete is background",
       "session": {
-        "id": "case-060",
+        "id": "case-061",
         "status": "complete",
         "prs": [],
         "workClass": "maintenance"
@@ -960,7 +971,7 @@
     {
       "name": "maintenance at needs-you is foreground and counted",
       "session": {
-        "id": "case-061",
+        "id": "case-062",
         "status": "waiting_input",
         "prs": [],
         "workClass": "maintenance"
@@ -972,7 +983,7 @@
     {
       "name": "maintenance at your-turn (stalled) is foreground",
       "session": {
-        "id": "case-062",
+        "id": "case-063",
         "status": "done",
         "prs": [],
         "workClass": "maintenance"
@@ -984,7 +995,7 @@
     {
       "name": "maintenance with a failing PR lifts to foreground",
       "session": {
-        "id": "case-063",
+        "id": "case-064",
         "status": "complete",
         "prs": [
           {
@@ -1008,7 +1019,7 @@
     {
       "name": "maintenance on an unreachable host is foreground",
       "session": {
-        "id": "case-064",
+        "id": "case-065",
         "status": "in_progress",
         "prs": [],
         "workClass": "maintenance",
@@ -1021,7 +1032,7 @@
     {
       "name": "maintenance detached-complete with no PR is your turn, foreground",
       "session": {
-        "id": "case-065",
+        "id": "case-066",
         "status": "complete",
         "prs": [],
         "workClass": "maintenance",
@@ -1034,7 +1045,7 @@
     {
       "name": "development busy is foreground",
       "session": {
-        "id": "case-066",
+        "id": "case-067",
         "status": "in_progress",
         "prs": [],
         "workClass": "development"
@@ -1046,7 +1057,7 @@
     {
       "name": "no workClass is foreground (fail visible)",
       "session": {
-        "id": "case-067",
+        "id": "case-068",
         "status": "in_progress",
         "prs": []
       },

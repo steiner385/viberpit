@@ -138,16 +138,16 @@ describe('SessionSocket status frame for a session the list lacks (#831)', () =>
   })
 })
 
-describe('SessionSocket status frame refreshes the badge summary (Plan 4 Task 1A)', () => {
-  it('invalidates exactly the attention summary on every status frame, coalescing bursts', () => {
+describe('SessionSocket status frame never fetches the badge summary (Plan 4 Task 1A)', () => {
+  it('a known-row status frame patches the list and requests nothing', () => {
     const { s, qc } = makeSocket(); seed(qc, { revAt: T1 })
     const calls: unknown[][] = []
     const orig = qc.invalidateQueries.bind(qc)
     qc.invalidateQueries = ((...a: Parameters<typeof orig>) => { calls.push(a); return orig(...a) }) as typeof qc.invalidateQueries
-
     s._handleInbound({ type: 'status', sessionId: 's1', status: 'waiting_input', revAt: T2 })
-    // The list is patched in place (no list refetch); the server summary cannot be,
-    // so it is refetched, without restarting a fetch already in flight.
-    expect(calls).toEqual([[{ queryKey: QK.sessionAttention, exact: true }, { cancelRefetch: false }]])
+    s._handleInbound({ type: 'status', sessionId: 's1', status: 'handed_back', revAt: T3 })
+    // The badge counts the patched list locally (useNavBadges); no per-frame fetch.
+    expect(calls).toEqual([])
+    expect(row(qc).status).toBe('handed_back')
   })
 })

@@ -885,6 +885,7 @@ def _remote_control_view(record: Any) -> dict[str, Any]:
 
 async def _session_dicts(
     request: Request, identity: str, *, want_assistant: bool = False, viewing: bool = False,
+    unread: bool = True,
 ) -> list[dict]:
     """The browser dicts for every listed session — THE one listing behind
     ``GET /api/sessions`` and ``GET /api/sessions/attention``, so the needs-you summary
@@ -892,7 +893,9 @@ async def _session_dicts(
 
     ``want_assistant`` passes ``include_assistant`` ONLY when asked for, so the default
     call is byte-identical for every orchestrator flavour (in-process, remote, fleet) and
-    for test doubles.
+    for test doubles. ``unread=False`` skips the per-identity read-state query (every row
+    reads ``unread: False``) for a caller that needs no unread flag — the summary, since
+    no triage input reads it.
     """
     orch = _get_orchestrator(request)
     await remote_control_mod.refresh_default()   # the sync serializer reads the cache
@@ -915,14 +918,14 @@ async def _session_dicts(
     except Exception:                          # DB down: report "unknown", never false-fresh (NFR-5)
         log.warning("list_sessions: heartbeat snapshot failed — liveness degrades to unknown",
                     exc_info=True)
-    unread = await _unread_ids_or_none(identity, "list_sessions")
+    unread_ids = await _unread_ids_or_none(identity, "list_sessions") if unread else set()
     return [
         {**_record_to_dict(
             r, repo=repo, suggestions=s, prs=pr_list, summary=summary,
             defer_seconds=defer_seconds, queue_position=positions.get(r.id),
             queue_stall_reason=stall_reasons.get(r.id),
             heartbeats=heartbeats, heartbeats_now=hb_now),
-         "unread": r.id in unread}
+         "unread": r.id in unread_ids}
         for r, repo, s, pr_list, summary in zip(records, repos, suggs, prs, summaries)
     ]
 
@@ -958,7 +961,7 @@ async def session_attention(
     id — never titles, repos or text: the widget can sit on a lock screen. Lists like the
     badge's own list does (no assistant threads) and never asks for summaries.
     """
-    return triage.counts(await _session_dicts(request, identity)).to_wire()
+    return triage.counts(await _session_dicts(request, identity, unread=False)).to_wire()
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

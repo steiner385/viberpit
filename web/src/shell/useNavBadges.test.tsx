@@ -80,7 +80,7 @@ describe('useNavBadges', () => {
     useSessions.mockReturnValue({ data: [] })
     // Not loaded yet: the badge falls back to the local count, which the
     // list-based cases below exercise.
-    useSessionAttention.mockReturnValue({ data: undefined })
+    useSessionAttention.mockReturnValue({ data: undefined, dataUpdatedAt: 0 })
     useAutomations.mockReturnValue({ data: [] })
     useAccounts.mockReturnValue({ data: [] })
     useTriage.mockReturnValue({ data: [] })
@@ -279,34 +279,49 @@ describe('useNavBadges', () => {
   })
 
   // Plan 4 Task 1A: the badge shows the server's summary — the same endpoint and
-  // rule the Android widget reads — so the phone's widget and the web badge agree.
-  it('sessions shows the server summary once it has loaded, over the local count', () => {
+  // rule the Android widget reads — but only while it is at least as fresh as the
+  // list. A WS frame patches the list in place; the local count (the same rule,
+  // fixture-locked to the server's) then answers at once instead of waiting a poll.
+  it('a summary fresher than the list wins over the local count', () => {
     useSessions.mockReturnValue({
-      data: [session({ id: 'd', status: 'waiting_input' })],
+      data: [session({ id: 'd', status: 'waiting_input' })], dataUpdatedAt: 100,
     })
     useSessionAttention.mockReturnValue({
-      data: { needsYou: 4, working: 1, waiting: 0, onlyNeedsYouSessionId: null },
+      data: { needsYou: 4, working: 1, waiting: 0, onlyNeedsYouSessionId: null }, dataUpdatedAt: 200,
     })
     const { result } = renderHook(() => useNavBadges())
     expect(result.current.sessions).toEqual({ count: 4, attention: true })
   })
 
-  it('a server summary of zero clears the badge even while the local list lags', () => {
+  it('a summary as fresh as the list wins too, including a zero', () => {
     useSessions.mockReturnValue({
-      data: [session({ id: 'd', status: 'waiting_input' })],
+      data: [session({ id: 'd', status: 'waiting_input' })], dataUpdatedAt: 200,
     })
     useSessionAttention.mockReturnValue({
-      data: { needsYou: 0, working: 0, waiting: 0, onlyNeedsYouSessionId: null },
+      data: { needsYou: 0, working: 0, waiting: 0, onlyNeedsYouSessionId: null }, dataUpdatedAt: 200,
     })
     const { result } = renderHook(() => useNavBadges())
     expect(result.current.sessions).toBeUndefined()
   })
 
+  it('a list newer than the summary (a WS patch) is counted locally, at once', () => {
+    useSessions.mockReturnValue({
+      data: [session({ id: 'd', status: 'waiting_input' }), session({ id: 'e', status: 'handed_back' })],
+      dataUpdatedAt: 300,
+    })
+    useSessionAttention.mockReturnValue({
+      data: { needsYou: 0, working: 0, waiting: 0, onlyNeedsYouSessionId: null }, dataUpdatedAt: 200,
+    })
+    const { result } = renderHook(() => useNavBadges())
+    expect(result.current.sessions).toEqual({ count: 2, attention: true })
+  })
+
   it('while the summary loads, the local count stands in so the badge never flashes empty', () => {
     useSessions.mockReturnValue({
       data: [session({ id: 'd', status: 'waiting_input' }), session({ id: 'e', status: 'handed_back' })],
+      dataUpdatedAt: 100,
     })
-    useSessionAttention.mockReturnValue({ data: undefined })
+    useSessionAttention.mockReturnValue({ data: undefined, dataUpdatedAt: 0 })
     const { result } = renderHook(() => useNavBadges())
     expect(result.current.sessions).toEqual({ count: 2, attention: true })
   })

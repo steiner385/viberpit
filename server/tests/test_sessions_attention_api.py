@@ -145,3 +145,21 @@ def test_device_token_reaches_attention_but_not_the_session_list():
             refused = c.get("/api/sessions", headers=bearer)
             assert refused.status_code == 403
             assert refused.json()["error"]["code"] == "DEVICE_ROUTE_FORBIDDEN"
+
+
+def test_attention_skips_the_unread_query_the_list_still_makes():
+    """`unread` is a per-identity cosmetic flag no tier reads: the summary never pays for
+    the read-state query, while the list keeps it."""
+    calls: list[str] = []
+
+    async def _spy(identity):
+        calls.append(identity)
+        return set()
+
+    with patch.dict(os.environ, _ENV):
+        c, _ = _client()
+        with c, patch("server.api.sessions.read_state.unread_ids", _spy):
+            assert c.get("/api/sessions/attention", headers=_ALICE).status_code == 200
+            assert calls == []
+            assert c.get("/api/sessions", headers=_ALICE).status_code == 200
+            assert calls == ["alice@example.com"]
