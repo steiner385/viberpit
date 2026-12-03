@@ -3209,7 +3209,7 @@ class SessionOrchestrator:
             # forwarded only when present, so a factory that never forks keeps its
             # signature.
             # D-23: the driver asks for the sandbox only when its build decided so
-            # (`_create_driver`); the block, the env and the stderr tail ride this spawn.
+            # (`_create_driver`); the block and the env ride this spawn.
             sandboxed = bool(fork_kw.pop("sandbox", False))
             stderr_sink = fork_kw.pop("stderr", None)
             gate = fork_kw.pop("sandbox_gate", None)
@@ -3224,8 +3224,6 @@ class SessionOrchestrator:
                     # this env, and pinned again in the flag layer below.
                     extra["CLAUDE_CODE_TMPDIR"] = sandbox_tmp.tmp
                     extra["TMPDIR"] = sandbox_tmp.sock
-                if stderr_sink is not None and "stderr" in declared:
-                    kw["stderr"] = stderr_sink
                 # Non-Bash tools are confined by an SDK PreToolUse hook (every mode). A
                 # factory that cannot take it still has the driver's can_use_tool check.
                 # The driver's in-flight gate (owner decision 2026-11-07) is shared by
@@ -3240,6 +3238,10 @@ class SessionOrchestrator:
                         gate=gate)
                 if gate is not None and "sandbox_done" in declared:
                     kw["sandbox_done"] = sandbox_mod.done_hook(gate)
+            # The driver's stderr tail rides every spawn (#3636), not only a sandboxed
+            # one: a CLI that exits at `initialize` names its reason there alone.
+            if stderr_sink is not None and "stderr" in declared:
+                kw["stderr"] = stderr_sink
             if "owns_pr" in declared:
                 kw["owns_pr"] = functools.partial(self._session_opened_pr, session_id)
             if "ready_grants" in declared:
@@ -32482,6 +32484,7 @@ class SessionOrchestrator:
             from server.automations.ownership import StaleOwnership
             from server.codex.protocol import CodexProtocolError
             from server.codex.redaction import scrub_exception
+            from server.sessions.claude_driver import ClaudeCliExited
             timed_out = isinstance(exc, TimeoutError)
             terminal = isinstance(exc, StaleOwnership)
             lease_held = isinstance(exc, SessionLeaseHeld)
@@ -32543,6 +32546,17 @@ class SessionOrchestrator:
                     "reassign.engine_unavailable session=%s trigger=%s cause=%s — "
                     "will retry once the runner is back", record.id, reason,
                     scrub_exception(exc))
+            elif isinstance(exc, ClaudeCliExited):
+                # Fourth sibling (#3636): the relaunched Claude CLI exited during
+                # `initialize` — an account whose login is still unusable on an
+                # auth_stale relaunch, most often. Retryable infrastructure state like
+                # `engine_down`: the retry ladder and the auth_stale cap own what comes
+                # next. The traceback ended in the SDK's "Check stderr output for
+                # details"; the scrubbed stderr tail is the cause it never named.
+                log.warning(
+                    "reassign.cli_exit session=%s trigger=%s exit_code=%s — the CLI "
+                    "exited during start; will retry. stderr: %s", record.id, reason,
+                    exc.exit_code, exc.stderr_excerpt or "(none captured)")
             else:
                 # The trigger belongs on THIS record, not in the pause reason: it
                 # answers "which loop kept retrying?" for a reader of the traceback,

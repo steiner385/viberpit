@@ -16,7 +16,7 @@ from typing import AsyncIterator, Awaitable, Callable
 from claude_agent_sdk import (AssistantMessage, PermissionResultAllow, PermissionResultDeny,
                               ResultMessage, SystemMessage, TaskStartedMessage, TaskUpdatedMessage,
                               TaskNotificationMessage, TERMINAL_TASK_STATUSES)
-from claude_agent_sdk._errors import CLIConnectionError
+from claude_agent_sdk._errors import CLIConnectionError, ProcessError
 from viberpit import brand
 from viberpit import copilot as _copilot_mod
 from viberpit.accounts import provider_or_none as _provider_of
@@ -30,6 +30,7 @@ from server.mcp_scope.resolve import McpToolRules
 from server.mcp_health.status import (apply_auth_latch, observed_auth_failure, read_mcp_oauth,
                                       rejected_error, sanitize_statuses, server_for_tool,
                                       token_fingerprint)
+from server.audit import redact_text as _redact_secret_shapes
 from server.mcp_spec import is_mcp_tool
 from server.obs.metrics import assistant_sessions_live, assistant_ttft_ms, assistant_turn_ms
 from server.obs.context import bind_session, log_event
@@ -370,6 +371,35 @@ class _MessageSource:
                            cancel_grace=grace)
 
 
+# How much of the CLI's stderr a failed start carries (#3636): enough for the CLI's own
+# reason ("Not logged in", an expired token), never a whole debug dump.
+_STDERR_EXCERPT_LINES = 20
+_STDERR_EXCERPT_CHARS = 2000
+
+
+class ClaudeCliExited(ProcessError):
+    """The Claude CLI exited while the driver was starting it (#3636).
+
+    The SDK's ``ProcessError`` from ``initialize`` says only "Check stderr output for
+    details"; this one carries the CLI's stderr tail, bounded and with credential-shaped
+    values removed (``stderr_excerpt``). A subclass, so every ``ProcessError`` check
+    still holds."""
+
+    def __init__(self, exit_code: int | None, stderr_excerpt: str):
+        self.stderr_excerpt = stderr_excerpt
+        super().__init__("Claude CLI exited during start", exit_code=exit_code,
+                         stderr=stderr_excerpt or "(no stderr captured)")
+
+
+def _accepts_kwarg(fn: Callable, name: str) -> bool:
+    """True when *fn* takes keyword *name* (named or through ``**kwargs``)."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
 def _is_control_error_reply(exc: BaseException) -> bool:
     """True when the SDK raised a control ``error`` REPLY from the CLI.
 
@@ -523,11 +553,13 @@ class ClaudeAgentDriver:
         # Serializes ``push_oauth_token``: one environment update in flight at a time.
         self._env_push_lock = asyncio.Lock()
         # Sandbox (D-23): this driver's spawn carries the sandbox block and start() does
-        # not return until the CLI proves it is running (`_enter_sandboxed`). The stderr
-        # tail is where the CLI's own refusal text lands when the spawn fails.
+        # not return until the CLI proves it is running (`_enter_sandboxed`).
         self._sandbox = bool(sandbox)
         self._on_sandbox_state = on_sandbox_state
-        self._sandbox_stderr: collections.deque[str] = collections.deque(maxlen=200)
+        # The CLI's stderr, every spawn (#3636): where its own refusal text lands when
+        # the spawn fails — the sandbox's, and an exit 1 at `initialize` (the SDK's
+        # ProcessError only ever says "Check stderr output for details").
+        self._stderr_tail: collections.deque[str] = collections.deque(maxlen=200)
         self._sandbox_tmp: sandbox_mod.SessionTmp | None = None
         # The in-flight registry a sandboxed CLI's hooks share (owner decision
         # 2026-11-07): writes are serialised against running Bash in every thread.
@@ -1482,7 +1514,6 @@ class ClaudeAgentDriver:
             # The orchestrator's factory merges the sandbox block and env for exactly
             # this flag, so the spawn that carries the block is the one verified below.
             fork_kw["sandbox"] = True
-            fork_kw["stderr"] = self._sandbox_stderr.append
             fork_kw["sandbox_gate"] = self._sandbox_gate
             # Its own temp root (#3367): t/ is CLAUDE_CODE_TMPDIR, s/ the CLI's TMPDIR
             # (proxy sockets), created private for this CLI.
@@ -1490,15 +1521,22 @@ class ClaudeAgentDriver:
                                                         self.session_id)
             fork_kw["sandbox_tmp"] = self._sandbox_tmp
             await self._report_sandbox(sandbox_mod.STATE_PENDING, None)
+        if _accepts_kwarg(self._factory, "stderr"):
+            fork_kw["stderr"] = self._stderr_tail.append
         client = self._factory(self.cwd, self.config_dir, self._can_use_tool, self.mode,
                                self.resume, on_pre_compact=self._on_pre_compact, **fork_kw)
         if inspect.isawaitable(client):
             client = await client
         self._client = client
-        if self._sandbox:
-            await self._enter_sandboxed()
-        else:
-            await self._client.__aenter__()
+        try:
+            if self._sandbox:
+                await self._enter_sandboxed()
+            else:
+                await self._client.__aenter__()
+        except ProcessError as exc:
+            if isinstance(exc, ClaudeCliExited):
+                raise
+            raise ClaudeCliExited(exc.exit_code, self._stderr_excerpt()) from exc
         self._source = _MessageSource(self._client)
         self._closing = False
         self._start_listener()
@@ -1569,6 +1607,15 @@ class ClaudeAgentDriver:
             resp, cwd=self.cwd, config_dir=self.config_dir,
             sock_dir=self._sandbox_tmp.sock if self._sandbox_tmp else None)
 
+    def _stderr_excerpt(self) -> str:
+        """The CLI's last stderr lines, bounded and with credential-shaped values
+        removed: safe to log and to carry on an exception."""
+        lines = [ln.rstrip() for ln in list(self._stderr_tail)[-_STDERR_EXCERPT_LINES:]]
+        text = "\n".join(ln for ln in lines if ln)
+        if len(text) > _STDERR_EXCERPT_CHARS:
+            text = "…" + text[-_STDERR_EXCERPT_CHARS:]
+        return _redact_secret_shapes(text)
+
     def _sandbox_failure_texts(self, exc: BaseException | None) -> list[str]:
         """Everything that may carry the CLI's sandbox refusal: the exception chain, the
         SDK's last error result (``startup_failure_reason``'s message) and stderr."""
@@ -1577,7 +1624,7 @@ class ClaudeAgentDriver:
                        None)
         if isinstance(last, str):
             texts.append(last)
-        texts.extend(self._sandbox_stderr)
+        texts.extend(self._stderr_tail)
         return texts
 
     async def _abort_sandboxed_start(self) -> None:

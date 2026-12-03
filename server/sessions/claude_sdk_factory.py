@@ -166,10 +166,10 @@ async def real_sdk_factory(cwd, config_dir, can_use_tool, mode, resume, extra_en
     *sandbox_done* (D-23): the PostToolUseFailure callback that takes a failed call out
     of the sandbox gate's in-flight registry (``sandbox.done_hook``).
 
-    *stderr* (D-23): a per-line callback for the CLI's stderr, passed only for a
-    sandboxed spawn, so the driver can read the CLI's own sandbox refusal ("❌ Sandbox
-    Error", "sandbox required but unavailable") when the spawn fails. The sandbox block
-    itself rides *flag_settings*.
+    *stderr* (D-23, #3636): a per-line callback for the CLI's stderr, passed on every
+    spawn, so the driver can read the CLI's own reason when the spawn fails — a sandbox
+    refusal ("❌ Sandbox Error", "sandbox required but unavailable") or an exit at
+    ``initialize``. The sandbox block itself rides *flag_settings*.
 
     The daemon's own configuration namespace is emptied in the CLI's env on every
     spawn (``env_compat.withheld_env``, #3386): the agent's shell inherits that env,
