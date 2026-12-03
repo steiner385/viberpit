@@ -51,8 +51,8 @@ Conversations, projects and memories are out of scope.
 **Notes** — Design: `docs/superpowers/specs/2026-11-29-account-parity-design.md`; plan:
 `docs/superpowers/plans/2026-11-29-account-parity.md`. Connector identity across accounts is
 `dir:<directory_entry_id>`, else `url:<normalized url>` with userinfo, query and fragment dropped,
-so a key never carries a secret into audit details or API responses. rocky needs no propagation: it
-mounts dobby's `~/.claude` and `~/.claude-accounts` (`docs/runbooks/rocky-session-host.md`). Lift is
+so a key never carries a secret into audit details or API responses. workers (rocky, dobby) need no propagation: they
+mount the primary's `~/.claude` and `~/.claude-accounts` (`docs/runbooks/rocky-session-host.md`). Lift is
 refused on a worker host. Refresh is on demand (the Refresh button) plus a 15-minute in-memory cache;
 there is no background refresh. A lifted connector not yet signed in shows as "Lifted — sign in to
 finish" with a Finish sign-in action. Lift reuses an existing shared server only when its URL

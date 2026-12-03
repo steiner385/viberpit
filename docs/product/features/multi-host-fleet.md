@@ -22,8 +22,8 @@ links:
 Distribute sessions across healthy hosts while keeping each session’s ownership and fleet-wide coordination unambiguous.
 
 **Problem** — a single host can only run so many live `claude` sessions, and it's a single point of
-failure. Running the session daemon across several hosts (a "fleet" — e.g. `dobby` as edge/primary
-plus `rocky` as a session runner) needs new sessions steered to a host with headroom, each session's
+failure. Running the session daemon across several hosts (a "fleet" — e.g. `thready` as edge/primary
+since 2026-12-03, plus `rocky` and `dobby` as session runners) needs new sessions steered to a host with headroom, each session's
 owning host recorded so recovery/rotation don't fight across daemons, exactly one host driving
 fleet-global automation, and stale cross-host bookkeeping cleaned up — without a two-primary
 split-brain silently double-driving everything.

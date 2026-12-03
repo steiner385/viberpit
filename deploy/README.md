@@ -77,14 +77,14 @@ console — `github.host_gh_unauthenticated` in the journal. See
 [gh credential without a keyring](../docs/runbooks/gh-credential-without-a-keyring.md) (#2052).
 
 `VIBERPIT_PUBLIC_ORIGIN` (edge only, optional) is the edge's public https origin, e.g.
-`https://dobby.tail0dd570.ts.net:8443` — the redirect base for one-tap MCP OAuth sign-in. It must be
+`https://viberpit.tail0dd570.ts.net` (the `svc:viberpit` service name the primary serves on `:443`) — the redirect base for one-tap MCP OAuth sign-in. It must be
 `https://host[:port]` with no path, query or fragment (a bare trailing `/` is dropped); an invalid
 value disables one-tap and logs an error (the daemon reads the same env file, so it never fails
 startup). Unset, one-tap
 is off and every MCP server signs in by paste-back; `GET /api/config` reports
 `oneTapEnabled`. The origin is never taken from request headers. `VIBERPIT_` spelling only.
-**The port must be the one the edge is actually served on** (the primary: `:8443`, `tailscale serve`;
-see "HTTPS" below). A no-port origin on a host where ViberPit does not own `:443` registers an OAuth
+**The port must be the one the edge is actually served on** (the primary: `:443` on the
+`svc:viberpit` Tailscale Service, so no port; a host-local `tailscale serve` uses `:8443`; see "HTTPS" below). A no-port origin on a host where ViberPit does not own `:443` registers an OAuth
 callback URL that lands on whatever else listens there — on dobby an unrelated nginx vhost answered
 it 502 for a month (#3336) — and trusts that port's owner with writes (#3325). The edge logs
 `origin.public_origin_port_mismatch` (WARNING, once) the first time a browser write arrives on
@@ -96,7 +96,7 @@ re-registers with the provider.
 upgrade (close 1008) and any POST/PUT/PATCH/DELETE (403 `ORIGIN_FORBIDDEN`) whose `Origin` is not
 allowed: otherwise any page in a tailnet browser could drive sessions. Allowed: `VIBERPIT_PUBLIC_ORIGIN`;
 a same-origin request (Origin = the `Host`/`X-Forwarded-Host` it arrived with) on the public
-origin's hostname or loopback, which covers `tailscale serve` on `:8443`; Vite under `VIBERPIT_DEV=1`;
+origin's hostname or loopback, which covers `tailscale serve` (the service name, or a host's `:8443`); Vite under `VIBERPIT_DEV=1`;
 and `VIBERPIT_ALLOWED_ORIGINS` (comma-separated `scheme://host[:port]`). No `Origin` (CLI,
 `viberpit ask`, the assistant) passes. Without `VIBERPIT_PUBLIC_ORIGIN`, a browser on the tailnet
 hostname is refused: set one of the two. `VIBERPIT_PUBLIC_ORIGIN` is trusted outright, so it must include the port the edge is actually served on (e.g. `https://host.ts.net:8443` behind `tailscale serve`), never a port another service owns (#3325). A Vite dev loop on a port other than 5173/4173 (e.g. `npx vite --port 5199` against a deployed edge) needs that origin in `VIBERPIT_ALLOWED_ORIGINS`. Refusals log `origin.refused` at INFO.
@@ -198,21 +198,39 @@ The edge server binds to `127.0.0.1:8787` (loopback). Exposing it over HTTPS on 
 Tailscale network is required for browser secure-context APIs such as microphone access.
 There are two ways; whichever you pick, `VIBERPIT_PUBLIC_ORIGIN` must name **that** host:port.
 
-### `tailscale serve` on `:8443` (what the primary runs)
+### Tailscale Service `svc:viberpit` on `:443` (what the primary runs)
+
+The UI's URL is the host-independent service name `https://viberpit.tail0dd570.ts.net`, which
+follows the primary (thready since 2026-12-03). Only a device tagged `tag:viberpit-primary` can
+host it; the tailnet policy, service definition and tagging are in
+[the primary host migration runbook](../docs/runbooks/primary-host-migration.md).
+
+```bash
+sudo tailscale serve --service=svc:viberpit --https=443 --bg http://127.0.0.1:8787
+tailscale serve status
+```
+
+Tailscale terminates TLS and stamps `Tailscale-User-Login`, so no nginx, no cert file and no
+renew timer are needed. Set `VIBERPIT_PUBLIC_ORIGIN=https://viberpit.tail0dd570.ts.net` (no port:
+the service listens on `:443`). The former primary's `https://dobby.tail0dd570.ts.net:8443` now
+serves only a static "ViberPit has moved" notice.
+
+### `tailscale serve` on `:8443` (host-local name)
 
 ```bash
 sudo tailscale serve --bg --https=8443 http://127.0.0.1:8787
-tailscale serve status        # https://dobby.tail0dd570.ts.net:8443 → http://127.0.0.1:8787
+tailscale serve status        # https://<host>.tail0dd570.ts.net:8443 → http://127.0.0.1:8787
 ```
 
-Tailscale terminates TLS with its own cert and stamps `Tailscale-User-Login`, so no nginx, no
-cert file and no renew timer are needed. Set `VIBERPIT_PUBLIC_ORIGIN=https://dobby.tail0dd570.ts.net:8443`
-and access ViberPit there. Nothing of ViberPit's listens on `:443` in this layout, so a no-port
-origin is wrong (above).
+Same TLS and identity handling, on the host's own name. Set
+`VIBERPIT_PUBLIC_ORIGIN=https://<host>.tail0dd570.ts.net:8443` and access ViberPit there. Nothing
+of ViberPit's listens on `:443` in this layout, so a no-port origin is wrong (above).
 
 ### nginx + tailscale cert on `:443`
 
-Run this once on the host (nginx must already be installed):
+Run this once on the host (nginx must already be installed). The shipped vhost and
+`viberpit-cert-renew.service` are written for `dobby.tail0dd570.ts.net`, as below; substitute the
+host's own name in the commands below, the vhost and the renew unit:
 
 ```bash
 sudo tailscale cert \
@@ -281,7 +299,7 @@ Check what a running edge actually resolved — this is the assistant's analogue
 and unlike STT it is **not** in `GET /api/config`, because the answer depends on DB state:
 
 ```bash
-curl -s https://dobby.tail0dd570.ts.net/api/assistant/status   # {"enabled":true,"sessionId":…,"model":"sonnet","engine":"claude_code"}
+curl -s https://viberpit.tail0dd570.ts.net/api/assistant/status   # {"enabled":true,"sessionId":…,"model":"sonnet","engine":"claude_code"}
 ```
 
 Assistant sessions are ordinary sessions with `kind == "assistant"`, hidden from the session
@@ -502,7 +520,7 @@ journalctl -u viberpit-daemon.service --since today | grep -E 'session-lease|orp
 
 `viberpit-codex-auth.service` runs `python -m server.codex.auth_main` — the **only**
 process in the fleet that holds an OpenAI/ChatGPT *refresh* token. Runners
-(dobby's daemon, rocky's worker) never hold one: they fetch short-lived access-token
+(every session daemon: the primary's and the workers') never hold one: they fetch short-lived access-token
 envelopes over mutual TLS and hand them straight to `codex app-server` over stdin.
 
 This is a separate trust domain from the session daemon, and the separation is the
@@ -549,7 +567,7 @@ VIBERPIT_CODEX_AUTHORITY_TLS_KEY=/etc/viberpit/codex-auth/server.key
 VIBERPIT_CODEX_AUTHORITY_TLS_CLIENT_CA=/etc/viberpit/codex-auth/client-ca.pem
 # Deny-by-default. Unlike the session daemon's allowlist, an EMPTY value is a
 # startup error, not "permissive".
-VIBERPIT_CODEX_AUTHORITY_CLIENT_ALLOWLIST=codex-edge,codex-runner:dobby,codex-runner:rocky
+VIBERPIT_CODEX_AUTHORITY_CLIENT_ALLOWLIST=codex-edge,codex-runner:dobby,codex-runner:rocky,codex-runner:thready
 ```
 
 Client certificate common names carry the role, and the per-route ACL is built on
@@ -562,7 +580,7 @@ presenting both identities is rejected outright.
 Every host that talks to the authority (the edge, and each runner) needs:
 
 ```bash
-VIBERPIT_CODEX_AUTHORITY_ENDPOINT=https://dobby:8442
+VIBERPIT_CODEX_AUTHORITY_ENDPOINT=https://thready.tail0dd570.ts.net:8442   # the primary's authority
 VIBERPIT_CODEX_AUTHORITY_CLIENT_CERT=/etc/viberpit/codex-auth/<role>.pem
 VIBERPIT_CODEX_AUTHORITY_CLIENT_KEY=/etc/viberpit/codex-auth/<role>.key
 VIBERPIT_CODEX_AUTHORITY_CLIENT_CA=/etc/viberpit/codex-auth/server-ca.pem
@@ -1215,9 +1233,12 @@ beside the script silently keeps running the old test.
 
 ## Remote mounts (`viberpit-mounts.service`, remote session host only)
 
-Workers (rocky, thready) run sessions; **the primary is canonical** for the account store, the
-shared `~/.claude` assets, and the archive dir (spec decision 4). A worker reaches all of them
-over sshfs across the tailnet. Without the mounts the daemon starts but every session
+Workers (rocky, and dobby since the 2026-12-03 primary move to thready) run sessions; **the primary is canonical** for the account store, the
+shared `~/.claude` assets and `~/avd-golden` (spec decision 4); the archive dir
+(`/mnt/hdd-storage`) stays on dobby. A worker reaches all of them over sshfs across the tailnet
+(the primary itself mounts only the archive dir, optionally). **sshfs by IP needs the source's host
+key in `tony`'s `~/.ssh/known_hosts` under that IP** — an entry under the hostname is not enough:
+ssh fails `Host key verification failed`, which sshfs reports as `read: Connection reset by peer`. Without the mounts the daemon starts but every session
 fails: no credentials, the wrong skill set, and archiving dies with `Permission denied`
 on `/mnt/hdd-storage`.
 

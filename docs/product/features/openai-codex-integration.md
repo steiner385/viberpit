@@ -44,7 +44,7 @@ customers who accept usage-based billing semantics.
 ChatGPT device login, launches a Codex session in a ViberPit-managed worktree, watches normalized
 messages/commands/file changes/searches stream into the existing terminal, handles approvals,
 interrupts or steers a turn, reconnects without losing history, and sees account-specific models,
-reasoning choices, and quota. The refresh credential remains canonical on dobby; a credential
+reasoning choices, and quota. The refresh credential remains canonical on the primary (thready since 2026-12-03, dobby before); a credential
 authority service, isolated under its own Unix identity and dedicated mTLS listener, supplies
 short-lived access tokens to local app-servers on multiple runners
 simultaneously, while the edge keeps vendor protocol connections out of the browser-facing path.
@@ -77,14 +77,14 @@ compatibility audit; API-key authentication in v1.
   `server/tests/test_codex_capabilities.py`.
 - Architecture uses two axes: `engine` (`claude_code` or `codex`) and account `provider`
   (`anthropic`, `copilot`, or `openai`). Copilot remains a Claude-engine account.
-- OpenAI credentials use the same canonical-master principle as Claude: dobby owns the only refresh
-  token and managed-auth home. The managed home is outside the runner-mounted NFS tree and belongs
+- OpenAI credentials use the same canonical-master principle as Claude: the primary (thready since
+  2026-12-03) owns the only refresh token and managed-auth home. The managed home is outside the runner-mounted NFS tree and belongs
   to a dedicated `ccswitch-auth` OS user; runners never refresh, read, or persist that credential.
 - The edge syncs a minimal, revisioned enabled-account projection to the isolated authority over an
   admin-only mTLS route. Disabling or removing an account revokes issuance first and invalidates its
   runner managers; the authority never needs read access to the Claude credential store.
-- OpenAI explicitly limits a managed `auth.json` to one machine or serialized job stream. Dobby
-  therefore runs the sole managed-auth authority, while each runner uses a host-local app-server in
+- OpenAI explicitly limits a managed `auth.json` to one machine or serialized job stream. The
+  primary therefore runs the sole managed-auth authority, while each runner uses a host-local app-server in
   experimental external-token mode. A runner receives only an in-memory access token and sends 401
   refresh requests to a dedicated authority listener that exposes no general daemon RPC methods.
 - The same account may run concurrently on several runners. Codex's SQLite/WAL databases, logs,

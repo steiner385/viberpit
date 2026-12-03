@@ -257,7 +257,7 @@ refused), `attachments.write_content` stores it content-addressed under `attachm
 `Attachment` row bound to the session is created so the edge serves it at `/api/attachments/{id}`
 and `delete_for_session` reclaims it with the session's other attachments. On a worker host the
 attachments dir is the sshfs-shared account root (`docs/runbooks/rocky-session-host.md`), which is
-why an ingest on rocky is servable from dobby with no RPC. The served URL rides the handler's
+why an ingest on rocky is servable from the edge on the primary with no RPC. The served URL rides the handler's
 result envelope; the card reads it from the `ToolResult` (`web/src/session/artifacts.ts`) and
 shows "Uploading image…" until it lands, or the handler's refusal if it never does — a broken
 share is visible, not silent. Every call is audited as `session.artifact` with its fields.

@@ -38,8 +38,8 @@ On the **target's** daemon env — whichever file its `viberpit-daemon.service` 
 (`systemctl show viberpit-daemon -p EnvironmentFiles`). On a worker that is
 `/etc/viberpit/viberpit.env`; on the **primary** it is **`/etc/viberpit/daemon.env`**,
 because the primary's daemon must not read the edge's `viberpit.env` (see
-`onboarding-a-session-runner.md` § "Env collision"). **dobby** (the usual target) loads
-`daemon.env` too. A value added to such a host's `viberpit.env` is silently ignored by its daemon.
+`onboarding-a-session-runner.md` § "Env collision"). **dobby** (the usual target; a worker since
+the 2026-12-03 primary move to thready, but it kept its primary-era unit) loads `daemon.env` too. A value added to such a host's `viberpit.env` is silently ignored by its daemon.
 
 | Variable | Default | Meaning |
 |---|---|---|
