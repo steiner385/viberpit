@@ -34,11 +34,12 @@ class WidgetStoreTest {
     }
 
     @Test fun `every state round-trips`() = runBlocking {
-        for (s in listOf(counts(a), counts(a, stale = true), WidgetState.SignIn(a), WidgetState.ServerTooOld(a), WidgetState.NoCounts(a))) {
+        for (s in listOf(WidgetState.NoCounts(a), counts(a), counts(a, stale = true), WidgetState.SignIn(a), WidgetState.ServerTooOld(a))) {
             assertEquals(s, store.put(s))
             assertEquals(s, store.state.first())
             assertEquals(s, store.current())
         }
+        active.value = null
         store.put(WidgetState.NoServer)
         assertEquals(WidgetState.NoServer, store.current())
     }
@@ -69,6 +70,24 @@ class WidgetStoreTest {
         assertEquals(WidgetState.NoCounts(b), store.state.first())
         store.put(WidgetState.SignIn(a))
         assertEquals(WidgetState.NoCounts(b), store.state.first())
+    }
+
+    @Test fun `a state for a server that is no longer active is dropped`() = runBlocking {
+        store.put(counts(a))
+        active.value = b
+        store.put(counts(b, at = 7L))
+        // A refresh that started before the switch finishes late: it must not overwrite B's state.
+        assertEquals(counts(b, at = 7L), store.put(counts(a, at = 9L)))
+        assertEquals(counts(b, at = 7L), store.current())
+        store.put(WidgetState.NoServer)
+        assertEquals(counts(b, at = 7L), store.current())
+    }
+
+    @Test fun `a failure after SignIn or ServerTooOld keeps that state`() = runBlocking {
+        store.put(WidgetState.SignIn(a))
+        assertEquals(WidgetState.SignIn(a), store.put(WidgetState.NoCounts(a)))
+        store.put(WidgetState.ServerTooOld(a))
+        assertEquals(WidgetState.ServerTooOld(a), store.put(WidgetState.NoCounts(a)))
     }
 
     @Test fun `fresh counts replace stale ones`() = runBlocking {

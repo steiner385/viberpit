@@ -25,7 +25,7 @@ import java.io.File
  */
 class WidgetStore private constructor(
     internal val dataStore: DataStore<Preferences>,
-    activeOrigin: Flow<String?>,
+    private val activeOrigin: Flow<String?>,
 ) {
     private val stored: Flow<WidgetState> = dataStore.data.map { decode(it[STATE]) }
 
@@ -42,9 +42,12 @@ class WidgetStore private constructor(
 
     /**
      * Stores [state] through [WidgetState.settle] in one transaction (a failure keeps the same
-     * origin's last counts, stale) and returns what was stored.
+     * origin's last counts, stale) and returns what is stored. A state for a server that is no
+     * longer the active one (a refresh that began before a switch) is dropped, so it never
+     * overwrites the new server's state; the stored state is returned unchanged.
      */
     suspend fun put(state: WidgetState): WidgetState {
+        if (WidgetState.originOf(state) != activeOrigin.first()) return current()
         var settled: WidgetState = state
         dataStore.edit { prefs ->
             settled = WidgetState.settle(decode(prefs[STATE]), state)

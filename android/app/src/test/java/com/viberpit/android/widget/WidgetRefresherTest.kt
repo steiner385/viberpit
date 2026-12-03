@@ -212,6 +212,17 @@ class WidgetRefresherTest {
         assertEquals(WidgetState.NoCounts(origin), refresh())
     }
 
+    @Test fun `a transient failure keeps the same origin's SignIn or ServerTooOld`() {
+        signIn()
+        attentionCode = 500
+        for (previous in listOf(WidgetState.SignIn(origin), WidgetState.ServerTooOld(origin))) {
+            last = previous
+            assertEquals(previous, refresh())
+        }
+        last = WidgetState.ServerTooOld("https://other.example.ts.net")
+        assertEquals(WidgetState.NoCounts(origin), refresh())
+    }
+
     @Test fun `another origin's last counts are never reused`() {
         signIn()
         last = lastCounts("https://other.example.ts.net")

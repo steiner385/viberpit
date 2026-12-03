@@ -81,9 +81,13 @@ sealed interface WidgetState {
 
         /**
          * The one failure rule: [next] replaces [previous], except that a failed refresh ([NoCounts])
-         * keeps the same origin's last [Counts], marked stale with their original age.
+         * keeps what the same origin last showed: its [Counts], marked stale with their original
+         * age, or its [SignIn] / [ServerTooOld] (a blip does not hide "Sign in" or "Update server").
          */
-        fun settle(previous: WidgetState, next: WidgetState): WidgetState =
-            if (next is NoCounts && previous is Counts && previous.origin == next.origin) previous.copy(stale = true) else next
+        fun settle(previous: WidgetState, next: WidgetState): WidgetState = when {
+            next !is NoCounts || originOf(previous) != next.origin -> next
+            previous is Counts -> previous.copy(stale = true)
+            else -> previous
+        }
     }
 }

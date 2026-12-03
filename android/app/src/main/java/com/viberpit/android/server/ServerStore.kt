@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.push.PushRegistrar
+import com.viberpit.android.widget.WidgetWork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,8 @@ class ServerStore private constructor(
     private val tokens: DeviceTokenStore,
     /** Unregisters the server's push; runs while its token still exists, so the DELETE can authenticate. */
     private val unregisterPush: suspend (String) -> Unit,
+    /** The active server became this origin (every [setActive] caller gets it): the widget refreshes. */
+    private val onActiveChanged: suspend (String) -> Unit,
 ) {
     val servers: Flow<List<SavedServer>> = dataStore.data.map { decode(it[SERVERS]) }
 
@@ -72,9 +75,14 @@ class ServerStore private constructor(
 
     /** Ignored when [origin] is not a saved server. */
     suspend fun setActive(origin: String) {
+        var changed = false
         dataStore.edit { prefs ->
-            if (decode(prefs[SERVERS]).any { it.origin == origin }) prefs[ACTIVE] = origin
+            if (decode(prefs[SERVERS]).any { it.origin == origin } && prefs[ACTIVE] != origin) {
+                prefs[ACTIVE] = origin
+                changed = true
+            }
         }
+        if (changed) onActiveChanged(origin)
     }
 
     suspend fun clearActive() {
@@ -93,6 +101,7 @@ class ServerStore private constructor(
                 File(context.applicationContext.filesDir, "datastore/servers.preferences_pb"),
                 DeviceTokenStore.get(context),
                 PushRegistrar.forContext(context)::unregister,
+                onActiveChanged = { WidgetWork.refreshSoon(context.applicationContext) },
             ).also { instance = it }
         }
 
@@ -101,6 +110,7 @@ class ServerStore private constructor(
             file: File,
             tokens: DeviceTokenStore,
             unregisterPush: suspend (String) -> Unit = {},
+            onActiveChanged: suspend (String) -> Unit = {},
         ): ServerStore = ServerStore(
             PreferenceDataStoreFactory.create(
                 scope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
@@ -108,6 +118,7 @@ class ServerStore private constructor(
             ),
             tokens,
             unregisterPush,
+            onActiveChanged,
         )
 
         private fun encode(list: List<SavedServer>): String = JSONArray(

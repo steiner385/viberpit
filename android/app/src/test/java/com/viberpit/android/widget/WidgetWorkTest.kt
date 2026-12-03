@@ -17,6 +17,7 @@ import com.viberpit.android.voice.SessionPhase
 import com.viberpit.android.voice.VoiceMode
 import com.viberpit.android.voice.WatchFrame
 import com.viberpit.android.push.PushPayload
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -47,6 +48,9 @@ class WidgetWorkTest {
     private val refreshes = AtomicInteger()
     private var result: WidgetState = WidgetState.Counts(origin, "a.example.ts.net", WidgetCounts(1, 0, 0, "s1"), 5L, false)
     private var refreshFails: Exception? = null
+
+    /** Set to hold the worker mid-fetch (RUNNING) until completed. */
+    @Volatile private var gate: CompletableDeferred<Unit>? = null
     private val active = MutableStateFlow<String?>(origin)
     private lateinit var store: WidgetStore
     private val redraws = AtomicInteger()
@@ -62,6 +66,7 @@ class WidgetWorkTest {
         WidgetWork.placed = { true }
         WidgetWork.refresh = {
             refreshes.incrementAndGet()
+            gate?.await()
             refreshFails?.let { throw it }
             result
         }
@@ -79,18 +84,28 @@ class WidgetWorkTest {
 
     private fun live(name: String) = infos(name).filter { !it.state.isFinished }
 
-    private fun runToEnd(info: WorkInfo): WorkInfo {
+    private fun start(info: WorkInfo) {
         val driver = WorkManagerTestInitHelper.getTestDriver(context)!!
         driver.setAllConstraintsMet(info.id)
         driver.setInitialDelayMet(info.id)
+    }
+
+    private fun awaitState(id: java.util.UUID, done: (WorkInfo.State) -> Boolean): WorkInfo {
         val deadline = System.currentTimeMillis() + 5_000
         while (System.currentTimeMillis() < deadline) {
-            val now = wm.getWorkInfoById(info.id).get()!!
-            if (now.state.isFinished) return now
+            val now = wm.getWorkInfoById(id).get()!!
+            if (done(now.state)) return now
             Thread.sleep(10)
         }
-        error("work did not finish")
+        error("work did not reach the expected state")
     }
+
+    private fun runToEnd(info: WorkInfo): WorkInfo {
+        start(info)
+        return awaitState(info.id) { it.isFinished }
+    }
+
+    private fun soon() = runBlocking { WidgetWork.refreshSoon(context) }
 
     @Test fun `periodic work is unique, every 30 min, needs a network, and KEEPs the existing one`() {
         WidgetWork.schedule(context)
@@ -104,12 +119,12 @@ class WidgetWorkTest {
     }
 
     @Test fun `three refreshSoon calls in a row make one fetch`() {
-        WidgetWork.refreshSoon(context)
+        soon()
         val first = infos(WidgetWork.REFRESH).single().id
-        repeat(2) { WidgetWork.refreshSoon(context) }
-        // REPLACE: the newest request stands alone under the name; the earlier ones are gone.
+        repeat(2) { soon() }
+        // Coalesced, not replaced: the first request stands, its delay is not reset.
         val pending = infos(WidgetWork.REFRESH).single()
-        assertTrue(pending.id != first)
+        assertEquals(first, pending.id)
         assertEquals(WorkInfo.State.ENQUEUED, pending.state)
         assertEquals(NetworkType.CONNECTED, pending.constraints.requiredNetworkType)
         assertEquals(3_000L, pending.initialDelayMillis)
@@ -119,10 +134,53 @@ class WidgetWorkTest {
         assertEquals(1, redraws.get())
     }
 
+    @Test fun `a call during a running fetch yields exactly one follow-up`() {
+        gate = CompletableDeferred()
+        soon()
+        val running = infos(WidgetWork.REFRESH).single()
+        start(running)
+        awaitState(running.id) { it == WorkInfo.State.RUNNING }
+        repeat(3) { soon() }
+        // The running fetch is never cancelled; one follow-up waits behind it.
+        val now = infos(WidgetWork.REFRESH)
+        assertEquals(2, now.size)
+        assertEquals(WorkInfo.State.RUNNING, now.single { it.id == running.id }.state)
+        val followUp = now.single { it.id != running.id }
+        assertEquals(WorkInfo.State.BLOCKED, followUp.state)
+
+        gate!!.complete(Unit)
+        assertEquals(WorkInfo.State.SUCCEEDED, awaitState(running.id) { it.isFinished }.state)
+        awaitState(followUp.id) { it == WorkInfo.State.ENQUEUED }
+        assertEquals(WorkInfo.State.SUCCEEDED, runToEnd(followUp).state)
+        assertEquals(2, refreshes.get())
+    }
+
+    @Test fun `after a finished fetch a new call enqueues a new one`() {
+        soon()
+        val first = infos(WidgetWork.REFRESH).single()
+        runToEnd(first)
+        soon()
+        val next = live(WidgetWork.REFRESH).single()
+        assertTrue(next.id != first.id)
+    }
+
+    @Test fun `a WorkManager failure never escapes refreshSoon or the voice consumer`() = runBlocking {
+        WidgetWork.workManager = { throw IllegalStateException("WorkManager is not initialized") }
+        WidgetWork.refreshSoon(context)
+        WidgetWork.watch(
+            context,
+            flowOf(
+                WatchFrame.Status(SessionPhase("s1", "idle", Phase.NeedsYou)),
+                WatchFrame.Status(SessionPhase("s2", "running", Phase.Working)),
+            ),
+        )
+        WidgetWork.onPush(context, origin)
+    }
+
     @Test fun `nothing is enqueued with no widget placed`() {
         WidgetWork.placed = { false }
         WidgetWork.schedule(context)
-        WidgetWork.refreshSoon(context)
+        soon()
         runBlocking { WidgetWork.onPush(context, origin) }
         assertEquals(emptyList<WorkInfo>(), infos(WidgetWork.PERIODIC))
         assertEquals(emptyList<WorkInfo>(), infos(WidgetWork.REFRESH))
@@ -135,7 +193,7 @@ class WidgetWorkTest {
 
     @Test fun `cancel removes both`() {
         WidgetWork.schedule(context)
-        WidgetWork.refreshSoon(context)
+        soon()
         WidgetWork.cancel(context)
         assertEquals(emptyList<WorkInfo>(), live(WidgetWork.PERIODIC))
         assertEquals(emptyList<WorkInfo>(), live(WidgetWork.REFRESH))
@@ -143,7 +201,7 @@ class WidgetWorkTest {
 
     @Test fun `the worker succeeds on every outcome, a failed refresh included`() {
         refreshFails = IllegalStateException("boom")
-        WidgetWork.refreshSoon(context)
+        soon()
         assertEquals(WorkInfo.State.SUCCEEDED, runToEnd(live(WidgetWork.REFRESH).single()).state)
         assertEquals(1, refreshes.get())
         assertEquals(WidgetState.NoCounts(origin), runBlocking { store.state.first() })
@@ -174,10 +232,11 @@ class WidgetWorkTest {
         assertEquals(emptyList<WorkInfo>(), infos(WidgetWork.REFRESH))
 
         WidgetWork.watch(context, flowOf(WatchFrame.Status(SessionPhase("s1", "idle", Phase.NeedsYou))))
-        val afterStatus = live(WidgetWork.REFRESH).single().id
+        val afterStatus = live(WidgetWork.REFRESH).single()
+        WidgetWork.cancel(context)
         WidgetWork.watch(context, flowOf(WatchFrame.Attention(PushPayload.parse("""{"title":"t","kind":"turn_done"}""")!!)))
-        val afterAttention = live(WidgetWork.REFRESH).single().id
-        assertTrue(afterStatus != afterAttention)
+        val afterAttention = live(WidgetWork.REFRESH).single()
+        assertTrue(afterStatus.id != afterAttention.id)
     }
 
     @Test fun `the voice runtime's widget consumer reads the run's frames and opens no socket of its own`() = runBlocking {
