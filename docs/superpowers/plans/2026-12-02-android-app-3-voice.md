@@ -324,7 +324,8 @@ Verify, before code depends on them, the Android behaviours this plan assumes (c
 - `VoiceTileService`:
   - The tile shows On/Off from `VoiceControl`, and a click toggles `Voice`.
   - When the server lacks `nativeApp.voiceWatch`, the tile is unavailable, with the subtitle "Server update needed".
-  - It uses the entry point Task 1 proved to work.
+  - It uses the entry point Task 1 proved to work. A tile click cannot start the `microphone` type from the background on API 34+ (`startForeground` throws `SecurityException`; `specialUse` alone is fine). So for `Voice` mode the click calls `startActivityAndCollapse(PendingIntent.getActivity(…, FLAG_IMMUTABLE))` to a translucent, `excludeFromRecents`, non-exported activity (`VoiceStartActivity`) that calls `VoiceControl.start(this, Voice)` and finishes; on API 28–33 the same activity is used so there is one path. `FollowOnly` may start the service directly from the click. The headset button can also start `Voice` from a media-button receiver. Spec "Spike findings - voice", items 1-4.
+  - The media-button `PendingIntent` passed to `MediaSession.setMediaButtonReceiver` must be `FLAG_MUTABLE` (an immutable one delivers no `KeyEvent`); its receiver is non-exported and ignores anything but `KEYCODE_HEADSETHOOK` and `KEYCODE_MEDIA_PLAY_PAUSE`. The session only receives keys while it is `STATE_PLAYING` and the app is playing audio (a silent track) on API 36 (items 11-13).
 
 - [ ] **Step 1: Write the failing tests:**
   - the service starts in the foreground with the `voice` channel, and its Stop PendingIntent is immutable and targets a non-exported component;
