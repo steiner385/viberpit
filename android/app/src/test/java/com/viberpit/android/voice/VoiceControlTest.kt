@@ -40,7 +40,15 @@ class VoiceControlTest {
 
     @After fun tearDown() {
         VoiceControl.runtime = ::AndroidVoiceRuntime
+        VoiceControl.foregroundStarter = VoiceControl.defaultForegroundStarter
         VoiceControl.report(VoiceMode.Off)
+    }
+
+    @Test fun aRefusedForegroundStartReturnsFalseInsteadOfCrashing() {
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+        VoiceControl.foregroundStarter = { _, _ -> throw android.app.ForegroundServiceStartNotAllowedException("background") }
+        assertFalse(VoiceControl.start(app, VoiceMode.Voice))
+        assertFalse(VoiceControl.start(app, VoiceMode.FollowOnly))
     }
 
     @Test fun missingRecordAudioStartsNoServiceAndOpensTheStartActivity() {

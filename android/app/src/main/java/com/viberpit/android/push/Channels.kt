@@ -17,7 +17,7 @@ enum class Channel(val id: String, val label: String, val importance: Int) {
     OTHER("other", "Other", NotificationManager.IMPORTANCE_LOW),
 
     /** The voice service's ongoing notification and why it stopped. Not a push kind. */
-    VOICE("voice", "Voice", NotificationManager.IMPORTANCE_LOW),
+    VOICE("voice", "Voice loop", NotificationManager.IMPORTANCE_LOW),
 
     /** A followed session's progress. Not a push kind. */
     PROGRESS("progress", "Session progress", NotificationManager.IMPORTANCE_LOW),

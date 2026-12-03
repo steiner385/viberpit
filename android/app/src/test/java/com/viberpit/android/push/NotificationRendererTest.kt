@@ -47,7 +47,7 @@ class NotificationRendererTest {
             "done" to ("Finished sessions" to NotificationManager.IMPORTANCE_LOW),
             "ci" to ("CI and PRs" to NotificationManager.IMPORTANCE_DEFAULT),
             "other" to ("Other" to NotificationManager.IMPORTANCE_LOW),
-            "voice" to ("Voice" to NotificationManager.IMPORTANCE_LOW),
+            "voice" to ("Voice loop" to NotificationManager.IMPORTANCE_LOW),
             "progress" to ("Session progress" to NotificationManager.IMPORTANCE_LOW),
         )
         for ((id, spec) in expected) {

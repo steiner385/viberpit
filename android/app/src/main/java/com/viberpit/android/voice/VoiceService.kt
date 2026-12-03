@@ -63,15 +63,19 @@ import kotlinx.coroutines.launch
 class VoiceService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(
-        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e ->
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { context, e ->
             // The class only: a message could carry server text.
             Log.w(TAG, "voice run failed: ${e.javaClass.simpleName}")
-            main.post { end(VoiceNotice.Disconnected) }
+            val failed = context[Job]
+            if (Looper.myLooper() == Looper.getMainLooper()) onRunFailed(failed) else main.post { onRunFailed(failed) }
         },
     )
     private val runtime: VoiceRuntime by lazy { VoiceControl.runtime(applicationContext) }
 
     private var run: Job? = null
+
+    /** The run now in charge (tests compare it across restarts). */
+    internal val currentRun: Job? get() = run
     private var runMode: VoiceMode? = null
     private var lastStartId = 0
     private var ended = false
@@ -150,6 +154,15 @@ class VoiceService : Service() {
             Log.w(TAG, "could not go to the foreground: ${e.javaClass.simpleName}")
             null
         }
+    }
+
+    /**
+     * A run's coroutine failed. Ends the service only when [failed] is still the current run: a
+     * failure reported late for a run a newer start already replaced must not kill the new one.
+     */
+    internal fun onRunFailed(failed: Job?) {
+        if (failed == null || failed !== run) return
+        end(VoiceNotice.Disconnected)
     }
 
     private fun restart(mode: VoiceMode) {

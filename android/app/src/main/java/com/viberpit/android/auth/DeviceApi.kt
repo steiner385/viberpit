@@ -69,7 +69,7 @@ class DeviceApi(
             .followSslRedirects(false)
             .build()
 
-        /** `nativeApp.<name>` of a `/api/config` body: an object, or a boolean flag. */
+        /** The `nativeApp` object of a `/api/config` body (null when absent); callers read their own keys from it. */
         fun nativeApp(config: JSONObject): JSONObject? = config.optJSONObject("nativeApp")
     }
 }

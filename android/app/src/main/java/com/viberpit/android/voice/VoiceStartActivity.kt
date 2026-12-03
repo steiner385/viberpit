@@ -2,7 +2,9 @@ package com.viberpit.android.voice
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,7 +20,16 @@ import kotlinx.coroutines.launch
  */
 class VoiceStartActivity : ComponentActivity() {
     private val ask = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (VoiceControl.missingPermissions(this).isEmpty()) begin() else refuse(VoiceNotice.Permissions)
+        val missing = VoiceControl.missingPermissions(this)
+        when {
+            missing.isEmpty() -> begin()
+            afterDenial(missing, ::shouldShowRequestPermissionRationale) == Denial.OpenSettings -> {
+                // "Don't ask again": the system will not show the dialog, only Settings can grant it.
+                startActivity(settingsIntent(this))
+                refuse(VoiceNotice.Permissions)
+            }
+            else -> refuse(VoiceNotice.Permissions)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,7 +64,20 @@ class VoiceStartActivity : ComponentActivity() {
         finish()
     }
 
+    enum class Denial { Refuse, OpenSettings }
+
     companion object {
         fun intent(context: Context): Intent = Intent(context, VoiceStartActivity::class.java)
+
+        /**
+         * After a request came back denied: a permission with no rationale to show is permanently
+         * denied, so asking again does nothing and the app's settings page is the way forward.
+         */
+        fun afterDenial(missing: List<String>, rationale: (String) -> Boolean): Denial =
+            if (missing.any { !rationale(it) }) Denial.OpenSettings else Denial.Refuse
+
+        fun settingsIntent(context: Context): Intent =
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 }

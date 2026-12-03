@@ -168,6 +168,37 @@ class VoiceServiceTest {
         assertEquals(VoiceService.notice(VoiceNotice.Disconnected), text(posted()))
     }
 
+    @Test fun aFailingRunStopsWithTheDisconnectedNotice() {
+        runtime.signIn(origin)
+        runtime.supportFails = IllegalStateException("boom")
+        val service = start(VoiceMode.Voice)
+        awaitMain { shadowOf(service).isStoppedBySelf }
+        assertEquals(VoiceService.notice(VoiceNotice.Disconnected), text(posted()))
+    }
+
+    /** A failure reported for a run that a newer start already replaced must not end the new run. */
+    @Test fun aStaleRunFailureDoesNotEndTheNewerRun() {
+        runtime.signIn(origin)
+        val service = start(VoiceMode.Voice)
+        awaitMain { VoiceControl.mode.value == VoiceMode.Voice }
+        val old = service.currentRun
+        assertNotNull(old)
+
+        service.onStartCommand(VoiceService.startIntent(app, VoiceMode.FollowOnly, "x"), 0, 2)
+        awaitMain { VoiceControl.mode.value == VoiceMode.FollowOnly }
+        val current = service.currentRun
+        assertTrue(old !== current)
+
+        service.onRunFailed(old)
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        assertEquals(VoiceMode.FollowOnly, VoiceControl.mode.value)
+
+        service.onRunFailed(current)
+        awaitMain { shadowOf(service).isStoppedBySelf }
+        assertEquals(VoiceService.notice(VoiceNotice.Disconnected), text(posted()))
+    }
+
     @Test fun noActiveServerDoesNotStartAndSaysWhy() {
         val service = start(VoiceMode.Voice)
         awaitMain { shadowOf(service).isStoppedBySelf }

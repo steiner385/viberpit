@@ -116,6 +116,11 @@ object VoiceControl {
 
     @Volatile internal var runtime: (Context) -> VoiceRuntime = ::AndroidVoiceRuntime
 
+    internal val defaultForegroundStarter: (Context, Intent) -> Unit = { c, i -> ContextCompat.startForegroundService(c, i) }
+
+    /** `startForegroundService`; tests swap it (Robolectric never refuses a background start). */
+    @Volatile internal var foregroundStarter: (Context, Intent) -> Unit = defaultForegroundStarter
+
     internal fun report(mode: VoiceMode) {
         state.value = mode
     }
@@ -131,8 +136,11 @@ object VoiceControl {
 
     /**
      * Starts [mode] on the active server. [VoiceMode.Voice] without the microphone or notification
-     * permission never starts: it opens [VoiceStartActivity] to ask, and returns false. Call it from
-     * the foreground (an activity): API 34+ refuses a background microphone service.
+     * permission never starts: it opens [VoiceStartActivity] to ask, and returns false.
+     *
+     * Callers must be in the foreground (a visible activity): API 31+ refuses a foreground-service
+     * start from the background (then this returns false and starts nothing), and API 34+ also
+     * refuses the microphone type there.
      */
     fun start(context: Context, mode: VoiceMode, followTitle: String? = null): Boolean {
         require(mode != VoiceMode.Off) { "use stop()" }
@@ -142,8 +150,13 @@ object VoiceControl {
             context.startActivity(ask)
             return false
         }
-        ContextCompat.startForegroundService(context, VoiceService.startIntent(context, mode, followTitle))
-        return true
+        return try {
+            foregroundStarter(context, VoiceService.startIntent(context, mode, followTitle))
+            true
+        } catch (_: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException (API 31+) and the pre-31 background-start refusal.
+            false
+        }
     }
 
     /** Stops the service whatever its mode; allowed from anywhere (no background-start limit). */

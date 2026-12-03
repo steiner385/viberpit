@@ -21,12 +21,18 @@ internal class FakeVoiceRuntime(dir: File) : VoiceRuntime {
 
     var support: VoiceSupport = VoiceSupport.Supported
 
+    /** Thrown by [support] when set: a run that fails outside the watch. */
+    var supportFails: Exception? = null
+
     /** What the server sends; close it to end the watch. */
     val watch = Channel<WatchFrame>(Channel.UNLIMITED)
     var framesOpened = 0
     val sessions = mutableListOf<FakeSession>()
 
-    override suspend fun support(origin: String): VoiceSupport = support
+    override suspend fun support(origin: String): VoiceSupport {
+        supportFails?.let { throw it }
+        return support
+    }
 
     override fun frames(origin: String): Flow<WatchFrame> {
         framesOpened++
