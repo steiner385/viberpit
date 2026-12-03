@@ -27,6 +27,8 @@ export const SHARE_LIMITS = {
   shareMaxFileBytes: 10485760,
   shareMaxTextChars: 100000,
   shareChunkBytes: 196608,
+  /** The image types a share may carry (sniffed by the app; `Sniff.ALLOWED` there). */
+  shareImageTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/heic', 'image/heif'],
 } as const
 
 /** Native methods (contract `nativeMethods`), async over the message transport. */

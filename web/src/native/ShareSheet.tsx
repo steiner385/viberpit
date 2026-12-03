@@ -19,16 +19,19 @@ export interface ShareSheetProps {
   onNew: () => void
   onPick: (id: string) => void
   onContinue: () => void
+  /** The Cancel button: drop the share. */
   onCancel: () => void
+  /** X, backdrop or Escape: hide the sheet but keep the share (one stray tap must not lose it). */
+  onDismiss: () => void
 }
 
 const images = (n: number) => `${n} image${n === 1 ? '' : 's'}`
 
 /** "Share to ViberPit": where a share from another app goes. Presentational. */
-export function ShareSheet({ text, files, targets, busy, failed, onNew, onPick, onContinue, onCancel }: ShareSheetProps) {
+export function ShareSheet({ text, files, targets, busy, failed, onNew, onPick, onContinue, onCancel, onDismiss }: ShareSheetProps) {
   const preview = text && (text.length > SHARE_PREVIEW_CHARS ? `${text.slice(0, SHARE_PREVIEW_CHARS)}…` : text)
   return (
-    <Sheet open side="bottom" title="Share to ViberPit" onClose={onCancel}>
+    <Sheet open side="bottom" title="Share to ViberPit" onClose={onDismiss}>
       <div className="space-y-4">
         {preview && (
           <p data-testid="share-text" className="whitespace-pre-wrap break-words text-sm text-ink-muted line-clamp-6">

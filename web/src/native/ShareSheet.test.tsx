@@ -14,6 +14,7 @@ function props(over: Partial<ShareSheetProps> = {}): ShareSheetProps {
     onPick: vi.fn(),
     onContinue: vi.fn(),
     onCancel: vi.fn(),
+    onDismiss: vi.fn(),
     ...over,
   }
 }
@@ -84,5 +85,14 @@ describe('ShareSheet', () => {
   it('pluralises the failure line', () => {
     render(<ShareSheet {...props({ failed: 2 })} />)
     expect(screen.getByText("2 images couldn't be uploaded")).toBeInTheDocument()
+  })
+
+  it('closing the sheet (X, backdrop, Escape) dismisses; only the Cancel button cancels', async () => {
+    const p = props()
+    render(<ShareSheet {...p} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Close Share to ViberPit' }))
+    await userEvent.keyboard('{Escape}')
+    expect(p.onDismiss).toHaveBeenCalled()
+    expect(p.onCancel).not.toHaveBeenCalled()
   })
 })

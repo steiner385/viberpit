@@ -18,7 +18,7 @@ object Sniff {
         "image/heif" to "heif",
     )
 
-    /** The allowed shared image types (the plan's Global Constraints). */
+    /** The allowed shared image types: the contract's `limits.shareImageTypes` (BridgeContractTest checks). */
     val ALLOWED: Set<String> = EXTENSIONS.keys
 
     private val PNG = bytes(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)

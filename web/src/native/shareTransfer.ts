@@ -6,8 +6,9 @@
  */
 import { SHARE_LIMITS, type NativeBridge } from './bridge'
 
-/** The image types a share may carry (sniffed natively; the plan's Global Constraints).
- *  Must match `Sniff.ALLOWED` in the app. HEIC/HEIF are converted by the upload path. */
+/** File extension per shared image type. Its keys are the contract's
+ *  `limits.shareImageTypes` (`SHARE_LIMITS`; `shareTransfer.test.ts` checks).
+ *  HEIC/HEIF are converted by the upload path. */
 export const SHARE_IMAGE_TYPES: Readonly<Record<string, string>> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -41,7 +42,12 @@ export function isShareImageType(mime: unknown): mime is string {
   return typeof mime === 'string' && Object.hasOwn(SHARE_IMAGE_TYPES, mime)
 }
 
+/** The longest base64 a `shareChunkBytes` chunk can be. */
+const MAX_CHUNK_BASE64 = 4 * Math.ceil(SHARE_LIMITS.shareChunkBytes / 3)
+
 function decode(chunk: string): Uint8Array<ArrayBuffer> {
+  // Checked before `atob`, so an oversized reply is never decoded.
+  if (chunk.length > MAX_CHUNK_BASE64) throw new Error('shared file chunk not allowed')
   const bin = atob(chunk)
   const out = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)

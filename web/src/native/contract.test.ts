@@ -5,6 +5,7 @@ import { MAX_BYTES, MAX_IMAGES } from '@/features/sessions/composer/useImageAtta
 import {
   BRIDGE_TRANSPORT, SHARE_LIMITS, WEB_BRIDGE_VERSION, getNativeBridge, resetBridgeForTests, type NativeBridge,
 } from './bridge'
+import { SHARE_IMAGE_TYPES } from './shareTransfer'
 
 const here = (f: string) => resolve(__dirname, f)
 const contract = JSON.parse(readFileSync(resolve(__dirname, '../../../android/bridge-contract.json'), 'utf8')) as {
@@ -12,7 +13,7 @@ const contract = JSON.parse(readFileSync(resolve(__dirname, '../../../android/br
   transport: string
   nativeMethods: Record<string, string[]>
   webMethods: Record<string, string[]>
-  limits: Record<string, number>
+  limits: Record<string, number | string[]>
 }
 
 afterEach(() => {
@@ -64,5 +65,9 @@ describe('android/bridge-contract.json', () => {
   it('share limits match the composer\'s attachment limits', () => {
     expect(contract.limits.shareMaxFiles).toBe(MAX_IMAGES)
     expect(contract.limits.shareMaxFileBytes).toBe(MAX_BYTES)
+  })
+
+  it('the shared image types are the contract list', () => {
+    expect(Object.keys(SHARE_IMAGE_TYPES).sort()).toEqual([...(contract.limits.shareImageTypes as string[])].sort())
   })
 })

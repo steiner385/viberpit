@@ -285,4 +285,46 @@ describe('ShareHost', () => {
     await act(async () => {})
     expect(called('finishShare')).toHaveLength(0)
   })
+
+  it('a routed share whose finishShare failed is never shown again, and finishing is retried', async () => {
+    handlers.finishShare = () => { throw new Error('shell busy') }
+    const onNew = renderHost()
+    await userEvent.click(await screen.findByRole('button', { name: 'New session' }))
+    await waitFor(() => expect(called('finishShare')).toHaveLength(1))
+    handlers.finishShare = () => null
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(called('finishShare')).toHaveLength(2))
+    expect(called('finishShare')[1].args).toEqual(['sh1'])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(onNew).toHaveBeenCalledTimes(1)
+    expect(uploadAttachmentFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('a nudge while a choice is uploading is not dropped: it pulls once the choice is done', async () => {
+    let release!: (a: Attachment) => void
+    vi.mocked(uploadAttachmentFile).mockImplementationOnce(() => new Promise<Attachment>((r) => { release = r }))
+    renderHost()
+    await userEvent.click(await screen.findByRole('button', { name: 'New session' }))
+    await waitFor(() => expect(uploadAttachmentFile).toHaveBeenCalled())
+    await push('shareReady')
+    expect(called('pendingShare')).toHaveLength(1)
+    handlers.pendingShare = () => share({ id: 'sh2', text: 'second' })
+    await act(async () => { release({ key: 'k', id: 'att1', mime: 'image/png', name: 'a.png', previewUrl: '' }) })
+    await waitFor(() => expect(called('pendingShare')).toHaveLength(2))
+    await waitFor(() => expect(screen.getByTestId('share-text')).toHaveTextContent('second'))
+  })
+
+  it('dismissing hides the sheet without finishing; a visibility pull keeps it hidden, a nudge reopens it', async () => {
+    renderHost()
+    await sheet()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(called('pendingShare')).toHaveLength(2))
+    await act(async () => {})
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(called('finishShare')).toHaveLength(0)
+    await push('shareReady')
+    await sheet()
+  })
 })

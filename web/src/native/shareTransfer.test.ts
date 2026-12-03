@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SHARE_LIMITS } from './bridge'
-import { readSharedFile, sharedFileName } from './shareTransfer'
+import { ALLOWED } from '@/features/sessions/composer/useImageAttachments'
+import { isHeic } from '@/features/sessions/composer/heicConvert'
+import { SHARE_IMAGE_TYPES, readSharedFile, sharedFileName } from './shareTransfer'
 
 const b64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes))
 
@@ -61,6 +63,16 @@ describe('readSharedFile', () => {
     expect(readShareChunk).not.toHaveBeenCalled()
   })
 
+  it('rejects an over-long base64 chunk before decoding it', async () => {
+    const decode = vi.spyOn(globalThis, 'atob')
+    const longest = 4 * Math.ceil(SHARE_LIMITS.shareChunkBytes / 3)
+    const readShareChunk = vi.fn(async () => 'A'.repeat(longest + 4))
+    await expect(readSharedFile({ readShareChunk }, 's1', 0,
+      { name: 'a.png', mime: 'image/png', size: SHARE_LIMITS.shareMaxFileBytes })).rejects.toThrow(/chunk/)
+    expect(decode).not.toHaveBeenCalled()
+    decode.mockRestore()
+  })
+
   it('rejects a chunk that is not base64', async () => {
     const readShareChunk = vi.fn(async () => '<not base64>')
     await expect(readSharedFile({ readShareChunk }, 's1', 0, { name: 'a.png', mime: 'image/png', size: 3 }))
@@ -86,5 +98,17 @@ describe('sharedFileName', () => {
     expect(sharedFileName('', 'image/webp', 1)).toBe('shared-2.webp')
     expect(sharedFileName(42 as unknown as string, 'image/png', 0)).toBe('shared-1.png')
     expect(sharedFileName(`${'a'.repeat(500)}.png`, 'image/png', 0).length).toBeLessThanOrEqual(100)
+  })
+})
+
+describe('SHARE_IMAGE_TYPES', () => {
+  it('is the contract list', () => {
+    expect(Object.keys(SHARE_IMAGE_TYPES).sort()).toEqual([...SHARE_LIMITS.shareImageTypes].sort())
+  })
+
+  it('is taken by the composer upload: each type is ALLOWED, or HEIC that it converts first', () => {
+    for (const mime of Object.keys(SHARE_IMAGE_TYPES)) {
+      expect(ALLOWED.includes(mime) || isHeic(new File([], 'x', { type: mime })), mime).toBe(true)
+    }
   })
 })

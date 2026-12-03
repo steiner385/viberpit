@@ -11,6 +11,7 @@ import com.viberpit.android.share.PendingShare
 import com.viberpit.android.share.ShareInbox
 import com.viberpit.android.share.ShareLimits
 import com.viberpit.android.share.SharedFile
+import com.viberpit.android.share.Sniff
 import com.viberpit.android.voice.VoiceSupport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -277,7 +278,7 @@ class BridgeContractTest {
 
     @Test fun shareLimitsMatchContract() {
         val limits = contract.getJSONObject("limits")
-        val expected = limits.keys().asSequence().associateWith { limits.getLong(it) }
+        val expected = limits.keys().asSequence().filter { it != "shareImageTypes" }.associateWith { limits.getLong(it) }
         assertEquals(
             expected,
             mapOf(
@@ -287,6 +288,11 @@ class BridgeContractTest {
                 "shareChunkBytes" to ShareLimits.CHUNK_BYTES.toLong(),
             ),
         )
+    }
+
+    @Test fun sniffedImageTypesAreTheContractList() {
+        val types = contract.getJSONObject("limits").getJSONArray("shareImageTypes")
+        assertEquals((0 until types.length()).map { types.getString(it) }.toSet(), Sniff.ALLOWED)
     }
 
     @Test fun shareReadyIsAContractWebMethodWithNoArguments() {

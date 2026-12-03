@@ -47,6 +47,12 @@ export default function ShareHost({ nudge, onShareToNewSession }: ShareHostProps
   /** The share on screen, for `pull` (which must not re-create per render). */
   const shownId = React.useRef<string | null>(null)
   const busyRef = React.useRef(false)
+  /** A nudge that came while a choice was being processed: pull once it is done. */
+  const pullAfterChoice = React.useRef(false)
+  /** Shares routed or cancelled on this page: never shown again, whatever the shell says. */
+  const finished = React.useRef(new Set<string>())
+  /** A share the user closed (X, backdrop, Escape): hidden until the next nudge or reload. */
+  const dismissed = React.useRef<string | null>(null)
   const reads = React.useRef<{ id: string; files: Promise<(File | null)[]> } | null>(null)
 
   const show = React.useCallback((next: PendingShare | null) => {
@@ -56,14 +62,23 @@ export default function ShareHost({ nudge, onShareToNewSession }: ShareHostProps
     setFailed(null)
   }, [])
 
+  /** Drop share `id` for good. A failed `finishShare` is retried by the next pull that still sees it. */
   const finish = React.useCallback((id: string) => {
+    finished.current.add(id)
     show(null)
     void getNativeBridge()?.finishShare(id).catch((err: unknown) => console.warn('finishShare failed', err))
   }, [show])
 
-  const pull = React.useCallback(async () => {
+  /** `nudged`: the shell said a share is ready (or the page loaded), which reopens a dismissed one. */
+  const pull = React.useCallback(async (nudged: boolean) => {
     const bridge = getNativeBridge()
-    if (!bridge || pulling.current || busyRef.current) return
+    if (!bridge) return
+    if (nudged) dismissed.current = null
+    if (busyRef.current) {
+      if (nudged) pullAfterChoice.current = true
+      return
+    }
+    if (pulling.current) return
     pulling.current = true
     try {
       const parsed = parseShare(await bridge.pendingShare())
@@ -72,7 +87,9 @@ export default function ShareHost({ nudge, onShareToNewSession }: ShareHostProps
       } else if ('bad' in parsed) {
         console.warn('ignoring a malformed share')
         if (parsed.bad !== null) finish(parsed.bad)
-      } else {
+      } else if (finished.current.has(parsed.id)) {
+        finish(parsed.id)
+      } else if (parsed.id !== dismissed.current) {
         show(parsed)
       }
     } catch (err) {
@@ -82,9 +99,9 @@ export default function ShareHost({ nudge, onShareToNewSession }: ShareHostProps
     }
   }, [show, finish])
 
-  React.useEffect(() => { void pull() }, [pull, nudge])
+  React.useEffect(() => { void pull(true) }, [pull, nudge])
   React.useEffect(() => {
-    const onVisible = () => { if (document.visibilityState === 'visible') void pull() }
+    const onVisible = () => { if (document.visibilityState === 'visible') void pull(false) }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [pull])
@@ -162,6 +179,10 @@ export default function ShareHost({ nudge, onShareToNewSession }: ShareHostProps
       else route(target, refs)
     } finally {
       setBusyBoth(false)
+      if (pullAfterChoice.current) {
+        pullAfterChoice.current = false
+        void pull(true)
+      }
     }
   }
 
@@ -181,6 +202,11 @@ export default function ShareHost({ nudge, onShareToNewSession }: ShareHostProps
       }}
       onContinue={() => { if (failed) route(failed.target, failed.refs) }}
       onCancel={() => { if (!busyRef.current) finish(share.id) }}
+      onDismiss={() => {
+        if (busyRef.current) return
+        dismissed.current = share.id
+        show(null)
+      }}
     />
   )
 }
