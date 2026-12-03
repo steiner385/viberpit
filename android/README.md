@@ -99,8 +99,6 @@ notification for a followed session.
   recognizer. The fallback may be network-backed, so audio may leave the phone through the system
   recognizer. Server Whisper (`/ws/stt`) is not used and still refuses device tokens.
 - **Known limitations.**
-  - Voice and progress cover only sessions hosted on the primary daemon until #3616 (worker-daemon
-    lifecycle fan-in) lands.
   - Headset push-to-talk is best-effort: on API 36 the media session only receives keys while the
     app is the active player. Starting voice from a headset while the service is stopped is
     deferred. With nothing to talk back to (no item being handled or recently read out), the voice

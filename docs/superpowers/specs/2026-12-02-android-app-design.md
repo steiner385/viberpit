@@ -205,7 +205,8 @@ a read-only device-token watch on `/ws`. On-device recognition first, falling ba
 default recognizer (which may be network-backed); server Whisper is not wired. Deferred: "new prompt
 for <session>" (Plan 4, needs a session directory read), starting voice from a headset while stopped
 (Android does not route media buttons to a stopped app), voice answers to AskUserQuestion cards (route
-not on `DEVICE_ROUTE_ALLOW`), worker-daemon sessions (#3616).
+not on `DEVICE_ROUTE_ALLOW`). Worker-daemon sessions are covered since #3619 fanned every host's
+lifecycle events into the edge `/ws`.
 
 ### 6. Share sheet and widget
 

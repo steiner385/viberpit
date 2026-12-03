@@ -108,7 +108,7 @@ session (`android/README.md`, "Voice loop and live progress"). It reads a device
 Notification rules and quiet hours govern push only: while voice is on it reads every permission
 card, hand-back and decision, whatever the rules do with the push. A card interrupted twice after
 it was read out is skipped, and three such cards in a row stop voice ("speech recognition isn't
-working on this phone"). Limits: it covers only sessions on the primary daemon until #3616 lands;
+working on this phone"). Limits:
 recognition may use the phone's network-backed default recognizer; the web's Follow/Voice labels
 are page memory and can be stale after a reload or a tile/notification stop. Still to verify on a
 phone: focus-retry barging into navigation or VoIP audio, headset PLAY_PAUSE passthrough, and the
