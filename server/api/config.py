@@ -136,5 +136,10 @@ async def get_config(request: Request, _identity: str = Depends(current_identity
             "push": {"webpush": bool(config.VAPID_PRIVATE_KEY), "actions": True},
             # The device token may open /ws as a read-only watch (Android plan 3).
             "voiceWatch": True,
+            # The SPA served here can take a shared payload over the bridge (Plan 4).
+            "share": True,
+            # This server serves GET /api/sessions/attention, the needs-you summary the
+            # web badge and the home-screen widget share (Plan 4 Task 1A).
+            "attention": True,
         }
     return body
