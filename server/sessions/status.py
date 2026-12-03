@@ -12,6 +12,7 @@ NOT modelled here.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from server.sessions.orphaned_asks import HOLD_KIND_BY_STATUS
 
@@ -47,6 +48,33 @@ ACTIVITY_STATUSES: frozenset[str] = frozenset({
 # set_model issued mid-turn (a "switch after this turn") is now in force for the next
 # turn — see SessionOrchestrator._settle_model_pending.
 MID_TURN_STATUSES: frozenset[str] = frozenset({"in_progress", "condensing", "retrying"})
+
+# Top-tier "needs you" and "crashed/failed" statuses that warrant an outbound push alert
+# (SessionOrchestrator._maybe_push; re-exported there).
+PUSH_STATUSES: frozenset[str] = frozenset(
+    {"waiting_input", "waiting_question", "ready_review", "needs_attention", "handed_back"}
+)
+
+# Statuses that count as "this session finished" for a kind="session" assistant watch
+# (#1354): a turn handed back with nothing more expected, mirroring ACTIVITY_STATUSES
+# minus the "still needs you" ones already covered by PUSH_STATUSES.
+SESSION_FINISHED_STATUSES: frozenset[str] = frozenset({"done", "complete"})
+
+StatusPhase = Literal["working", "needs_you", "finished", "other"]
+
+
+def status_phase(status: str) -> StatusPhase:
+    """The coarse phase a status belongs to — what a glanceable client (the Android
+    voice loop's live progress) shows. Derived from the sets above, never re-listed:
+    anything none of them names (``idle``, ``waiting_external``, the orchestrator
+    overlays, an unknown string) is ``other``."""
+    if status in MID_TURN_STATUSES:
+        return "working"
+    if status in PUSH_STATUSES:
+        return "needs_you"
+    if status in SESSION_FINISHED_STATUSES:
+        return "finished"
+    return "other"
 
 # Persisted statuses a freshly rebuilt driver may adopt as its attach snapshot
 # (AgentDriver.seed_status): resting hand-backs with nothing live behind them. Mid-turn
