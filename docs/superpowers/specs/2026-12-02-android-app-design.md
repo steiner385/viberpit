@@ -1,7 +1,27 @@
 # ViberPit for Android — Design
 
 **Date:** 2026-12-02
-**Status:** Draft (brainstorming) — pending owner approval, then an implementation plan
+**Status:** Shipped. All four implementation plans are merged:
+- #3609: foundations (shell, bridge, device token).
+- #3613: actionable notifications over UnifiedPush.
+- #3624: hands-free voice loop and live progress.
+- #3655: share target, home-screen widget and add-server QR. The widget's count is the server's badge count, the same rule as the web Sessions badge.
+
+Before a Play Store release, the owner still needs to:
+1. **Signing:** set up a Play Console account and Play App Signing, then set the app-signing fingerprint in `VIBERPIT_ANDROID_CERT_SHA256` so `/.well-known/assetlinks.json` publishes it.
+2. **Push:** put a VAPID key on the edge. Generate it with `python -m server.sessions.push --keygen`; push is off until then.
+3. **On-device pass:** check these on a real phone:
+   - ntfy delivery of a real permission card, with Approve/Deny/Reply from the shade and the lock screen;
+   - passkey sign-in;
+   - the voice loop on a real headset or in Android Auto;
+   - share from real apps (several images, into an existing session);
+   - the widget count rising on a real push;
+   - a camera or Google Lens opening the `viberpit://connect` QR;
+   - TalkBack.
+
+   The "Not verified on a device" lists in `android/README.md` are the checklist.
+
+Open follow-ups: #3653 and #3654.
 **Topic:** A Play Store Android app that connects to a user's own self-hosted ViberPit server, with
 100% feature parity with the web app plus native capabilities a browser cannot deliver.
 
