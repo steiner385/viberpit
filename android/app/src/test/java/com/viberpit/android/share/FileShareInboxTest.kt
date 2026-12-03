@@ -130,6 +130,52 @@ class FileShareInboxTest {
         assertEquals(2, result.skipped)
     }
 
+    @Test fun aProviderFailingWithAnyRuntimeExceptionSkipsOnlyThatFile() {
+        val failsMidRead = object : InputStream() {
+            private var served = 0
+
+            override fun read(): Int {
+                if (served < pngHead.size) return pngHead[served++].toInt() and 0xFF
+                throw IllegalStateException("provider died")
+            }
+        }
+        val result = stored(
+            put(
+                null,
+                "ise.png" to { throw IllegalStateException("x") },
+                "uoe.png" to { throw UnsupportedOperationException("x") },
+                "npe.png" to { throw NullPointerException("x") },
+                "mid.png" to { failsMidRead },
+                source("ok.png", png(40)),
+            ),
+        )
+        assertEquals(4, result.skipped)
+        assertEquals(listOf("ok.png"), result.share.files.map { it.name })
+        assertTrue(png(40).contentEquals(readAll(result.share, 0)))
+    }
+
+    @Test fun cancellationIsNotMistakenForAFaultySender() {
+        val thrown = runCatching {
+            put(null, "c.png" to { throw kotlinx.coroutines.CancellationException("cancelled") })
+        }.exceptionOrNull()
+        assertTrue("$thrown", thrown is kotlinx.coroutines.CancellationException)
+        assertTrue(dir.listFiles()!!.isEmpty())
+    }
+
+    @Test fun orphanedStagingCopiesAreSweptByTheInboxClock() {
+        val staging = File(tmp.root, "inbox.staging")
+        val modified = 1_700_000_000_000L
+        val orphan = File(staging, "dead").apply { mkdirs() }
+        File(orphan, "0").writeBytes(png(20))
+        val fresh = File(staging, "live").apply { mkdirs() }
+        assertTrue(orphan.setLastModified(modified))
+        now = modified + FileShareInbox.TTL_MS + 1_000
+        assertTrue(fresh.setLastModified(now - 1_000))
+        stored(put("t"))
+        assertFalse("a dead process's copy is swept", orphan.exists())
+        assertTrue("a copy still in progress is kept", fresh.exists())
+    }
+
     @Test fun moreThanTheFileLimitIsSkipped() {
         val sources = (0..6).map { source("p$it.png", png(50)) }.toTypedArray()
         val result = stored(put(null, *sources))

@@ -1,6 +1,7 @@
 package com.viberpit.android.share
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -69,12 +70,14 @@ class FileShareInbox(
                     val target = File(stageDir, n.toString())
                     val copied = try {
                         copy(source.second, target) { job?.isActive != false }
+                    } catch (e: CancellationException) {
+                        throw e // an IllegalStateException too: never mistaken for a faulty sender
                     } catch (_: IOException) {
                         null
-                    } catch (_: SecurityException) {
-                        null // the sender's grant does not cover it
-                    } catch (_: IllegalArgumentException) {
-                        null // a provider that rejects the URI
+                    } catch (_: RuntimeException) {
+                        // A missing grant (SecurityException) or whatever the provider threw across
+                        // the binder (IllegalState, UnsupportedOperation, NullPointer...): skip the file.
+                        null
                     }
                     coroutineContext.ensureActive()
                     if (copied == null) {
@@ -106,7 +109,7 @@ class FileShareInbox(
 
     /** Copies a dead process left in [staging] (a live copy is younger than [TTL_MS]). */
     private fun sweepStaging() {
-        val now = System.currentTimeMillis()
+        val now = clock()
         staging.listFiles()?.filter { now - it.lastModified() > TTL_MS }?.forEach { it.deleteRecursively() }
     }
 

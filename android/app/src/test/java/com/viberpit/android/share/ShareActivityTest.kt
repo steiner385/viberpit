@@ -17,6 +17,7 @@ import com.viberpit.android.web.WebHostActivity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -48,9 +49,11 @@ class ShareActivityTest {
         override val inbox = FileShareInbox(tmp.newFolder())
         var takesShares: Boolean? = true
         var asked = 0
+        var askedOn: Thread? = null
 
         override suspend fun serverTakesShares(origin: String): Boolean? {
             asked++
+            askedOn = Thread.currentThread()
             return takesShares
         }
 
@@ -128,6 +131,14 @@ class ShareActivityTest {
         assertEquals(flags, started.flags and flags)
         assertTrue(activity.isFinishing)
         assertNull(ShadowToast.getTextOfLatestToast())
+    }
+
+    /** Token lookups (Keystore) and the config read run off the main thread. */
+    @Test fun theChecksRunOffTheMainThread() {
+        runtime.server(signedIn = true)
+        launch(shareImage(photo))
+        assertNotNull(runtime.askedOn)
+        assertTrue(runtime.askedOn !== android.os.Looper.getMainLooper().thread)
     }
 
     @Test fun anUnknownServerAnswerStillShares() {

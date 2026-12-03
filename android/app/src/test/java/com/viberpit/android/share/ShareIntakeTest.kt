@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.text.SpannableString
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -120,6 +121,58 @@ class ShareIntakeTest {
             putExtra(Intent.EXTRA_TEXT, "A great article https://example.com/a")
         })
         assertEquals(IntakeResult.Ok("A great article https://example.com/a", emptyList()), result)
+    }
+
+    /** Worst case for a naive substring search: many near-matches of a long subject. */
+    @Test fun anAdversarialSubjectIsCheckedInLinearTime() {
+        fun timed(intent: Intent): Pair<IntakeResult, Long> {
+            val start = System.nanoTime()
+            val result = read(intent)
+            return result to (System.nanoTime() - start) / 1_000_000
+        }
+        fun sendWith(subject: String, text: String) = send {
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        // Together over the limit and not contained: refused, without a quadratic search.
+        val (over, overMs) = timed(sendWith("a".repeat(50_000) + "b", "a".repeat(100_000)))
+        assertEquals(IntakeResult.Refused(Refusal.TextTooLong), over)
+        assertTrue("took ${overMs}ms", overMs < 300)
+        // Within the limit: joined, again in linear time.
+        val subject = "a".repeat(30_000) + "b"
+        val body = "a".repeat(60_000)
+        val (joined, joinedMs) = timed(sendWith(subject, body))
+        assertEquals(IntakeResult.Ok("$subject\n$body", emptyList()), joined)
+        assertTrue("took ${joinedMs}ms", joinedMs < 300)
+        // Contained, and together over the limit: the text alone is kept.
+        val inside = "a".repeat(60_000) + subject
+        val (kept, keptMs) = timed(sendWith(subject, inside))
+        assertEquals(IntakeResult.Ok(inside, emptyList()), kept)
+        assertTrue("took ${keptMs}ms", keptMs < 300)
+    }
+
+    /** Counts every character read, to prove the subject search is linear, not O(n·m). */
+    private class Counting(private val s: String) : CharSequence {
+        var reads = 0L
+        override val length: Int get() = s.length
+
+        override fun get(index: Int): Char {
+            reads++
+            return s[index]
+        }
+
+        override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = throw UnsupportedOperationException()
+    }
+
+    @Test fun theSubjectSearchReadsEachCharacterABoundedNumberOfTimes() {
+        val text = Counting("a".repeat(100_000))
+        val pattern = Counting("a".repeat(50_000) + "b")
+        assertEquals(false, ShareIntake.contains(text, pattern))
+        assertTrue("${text.reads + pattern.reads} reads", text.reads + pattern.reads <= 6L * (text.length + pattern.length))
+        assertEquals(true, ShareIntake.contains("xxabcabd", "abcabd"))
+        assertEquals(true, ShareIntake.contains("abc", ""))
+        assertEquals(false, ShareIntake.contains("ab", "abc"))
+        assertEquals(true, ShareIntake.contains("aabaabaaab", "aaab"))
     }
 
     @Test fun anotherActionIsNotAShare() {

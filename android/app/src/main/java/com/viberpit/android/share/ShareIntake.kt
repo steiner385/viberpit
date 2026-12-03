@@ -52,14 +52,43 @@ object ShareIntake {
         if ((body?.length ?: 0) > ShareLimits.MAX_TEXT_CHARS || (subject?.length ?: 0) > ShareLimits.MAX_TEXT_CHARS) {
             return IntakeResult.Refused(Refusal.TextTooLong)
         }
-        val text = body?.toString()?.takeIf { it.isNotBlank() }?.let { t ->
-            val s = subject?.toString()?.trim()
-            if (s.isNullOrEmpty() || t.contains(s)) t else "$s\n$t"
+        val t = body?.toString()?.takeIf { it.isNotBlank() }
+        val s = subject?.toString()?.trim()
+        // Both are capped above, and the search is linear: no O(n·m) work on hostile input.
+        val text = if (t == null || s.isNullOrEmpty() || contains(t, s)) {
+            t
+        } else {
+            if (s.length + 1 + t.length > ShareLimits.MAX_TEXT_CHARS) return IntakeResult.Refused(Refusal.TextTooLong)
+            "$s\n$t"
         }
-        if (text != null && text.length > ShareLimits.MAX_TEXT_CHARS) return IntakeResult.Refused(Refusal.TextTooLong)
 
         if (text == null && uris.isEmpty()) return IntakeResult.Refused(Refusal.Empty)
         return IntakeResult.Ok(text, uris)
+    }
+
+    /**
+     * Whether [text] contains [pattern], in O(n + m) (Knuth–Morris–Pratt). `String.contains` is a
+     * naive search: a crafted subject and text make it quadratic.
+     */
+    internal fun contains(text: CharSequence, pattern: CharSequence): Boolean {
+        if (pattern.isEmpty()) return true
+        if (pattern.length > text.length) return false
+        val fallback = IntArray(pattern.length)
+        var k = 0
+        for (i in 1 until pattern.length) {
+            val c = pattern[i]
+            while (k > 0 && c != pattern[k]) k = fallback[k - 1]
+            if (c == pattern[k]) k++
+            fallback[i] = k
+        }
+        k = 0
+        for (i in 0 until text.length) {
+            val c = text[i]
+            while (k > 0 && c != pattern[k]) k = fallback[k - 1]
+            if (c == pattern[k]) k++
+            if (k == pattern.length) return true
+        }
+        return false
     }
 
     private fun unsupported() = IntakeResult.Refused(Refusal.UnsupportedUri)

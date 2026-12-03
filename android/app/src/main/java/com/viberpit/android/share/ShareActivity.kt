@@ -51,52 +51,63 @@ private class AndroidShareRuntime(context: Context) : ShareRuntime {
  * pulls the share over the bridge. It never hands data to the page itself.
  */
 class ShareActivity : ComponentActivity() {
+    /** What the share came to; decided off the main thread, shown on it. */
+    private sealed interface Outcome {
+        data class Refused(val reason: Refusal) : Outcome
+        data object NoServer : Outcome
+        data object SignIn : Outcome
+        data class ServerTooOld(val origin: String) : Outcome
+        data class NothingUsable(val offered: Int) : Outcome
+        data class Stored(val skipped: Int) : Outcome
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        when (val intake = ShareIntake.read(intent, packageName)) {
-            is IntakeResult.Refused -> {
-                toast(refusal(intake.reason))
-                finish()
+        // The read grant lasts while this activity lives; nothing is persisted from it.
+        lifecycleScope.launch {
+            // Parsing, the token (Keystore), the config read and the copy all stay off the main thread.
+            val outcome = try {
+                withContext(Dispatchers.IO) { decide() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
             }
-            // The read grant lasts while this activity lives; nothing is persisted from it.
-            is IntakeResult.Ok -> lifecycleScope.launch {
-                try {
-                    receive(intake)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    toast(getString(R.string.share_failed))
-                }
-                finish()
-            }
+            show(outcome)
+            finish()
         }
     }
 
-    private suspend fun receive(intake: IntakeResult.Ok) {
+    private suspend fun decide(): Outcome {
+        val intake = when (val read = ShareIntake.read(intent, packageName)) {
+            is IntakeResult.Refused -> return Outcome.Refused(read.reason)
+            is IntakeResult.Ok -> read
+        }
         val runtime = runtime(applicationContext)
-        val active = runtime.servers.active.first()
-        if (active == null) {
-            toast(getString(R.string.share_no_server))
-            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            return
-        }
-        val origin = active.origin
-        if (runtime.tokens.lookup(origin) == TokenLookup.Absent) {
-            toast(getString(R.string.share_sign_in))
-            return
-        }
+        val origin = runtime.servers.active.first()?.origin ?: return Outcome.NoServer
+        if (runtime.tokens.lookup(origin) == TokenLookup.Absent) return Outcome.SignIn
         // Only a readable config without the flag refuses; an unknown answer still shares.
-        if (runtime.serverTakesShares(origin) == false) {
-            toast(getString(R.string.share_update_server, origin.toUri().host ?: origin))
-            return
+        if (runtime.serverTakesShares(origin) == false) return Outcome.ServerTooOld(origin)
+        val sources = intake.uris.map { uri -> displayName(uri) to { open(uri) } }
+        return when (val result = runtime.inbox.put(origin, intake.text, sources)) {
+            PutResult.NothingUsable -> Outcome.NothingUsable(intake.uris.size)
+            is PutResult.Stored -> Outcome.Stored(result.skipped)
         }
-        val sources = withContext(Dispatchers.IO) {
-            intake.uris.map { uri -> displayName(uri) to { open(uri) } }
-        }
-        when (val result = runtime.inbox.put(origin, intake.text, sources)) {
-            PutResult.NothingUsable -> toast(skipped(intake.uris.size))
-            is PutResult.Stored -> {
-                if (result.skipped > 0) toast(skipped(result.skipped))
+    }
+
+    private fun show(outcome: Outcome?) {
+        when (outcome) {
+            null -> toast(getString(R.string.share_failed))
+            is Outcome.Refused -> toast(refusal(outcome.reason))
+            Outcome.NoServer -> {
+                toast(getString(R.string.share_no_server))
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            Outcome.SignIn -> toast(getString(R.string.share_sign_in))
+            is Outcome.ServerTooOld -> toast(getString(R.string.share_update_server, outcome.origin.toUri().host ?: outcome.origin))
+            is Outcome.NothingUsable -> toast(skipped(outcome.offered))
+            is Outcome.Stored -> {
+                if (outcome.skipped > 0) toast(skipped(outcome.skipped))
                 // No extras: the page finds the share itself (pendingShare), bound to its origin.
                 startActivity(
                     Intent(this, WebHostActivity::class.java)
