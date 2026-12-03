@@ -592,6 +592,11 @@ script and the held authority unit can stay (inert). No live config path changed
 
    **GO / NO-GO (owner):** counts and sequences match, the probe passed, every rsync exited 0,
    owners correct. **NO-GO** → on the old primary **release** its Codex authority, then
+   **before any daemon starts there**, check whether step 5 already moved its directories aside
+   (`ls -d /home/tony/*.pre-thready-*`); if so, undo that first (stop its daemon, `rmdir` each
+   empty mountpoint, `mv "/home/tony/$d.pre-thready-20261202" "/home/tony/$d"` for all three). A
+   daemon started over the empty replacement `~/.claude` resumes every session fresh and orphans
+   its transcripts (the 2026-12-03 dobby NO-GO, #3637). Then
    `systemctl enable --now` its daemon, edge, deploy controller and health timer. On the new
    primary, if the copies were already moved into place, move them back first so the mountpoints
    are empty again:
