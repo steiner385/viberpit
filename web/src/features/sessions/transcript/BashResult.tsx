@@ -1,5 +1,6 @@
 import { cn } from '@/lib/utils'
 import { stripAnsi, coerceText } from '@/lib/toolContent'
+import { CopyableBlock } from './CopyableBlock'
 
 interface Props { payload: Record<string, unknown>; ok?: boolean }
 
@@ -20,15 +21,17 @@ export function BashResult({ payload, ok = true }: Props) {
   const content = stripAnsi(extractContent(payload))
 
   return (
-    <pre
-      className={cn(
-        'max-h-64 overflow-auto rounded p-2 text-xs font-mono md:max-h-96',
-        ok
-          ? 'bg-canvas text-ink'
-          : 'bg-danger-wash text-danger',
-      )}
-    >
-      {content}
-    </pre>
+    <CopyableBlock text={content}>
+      <pre
+        className={cn(
+          'max-h-64 overflow-auto rounded p-2 pr-10 text-xs font-mono md:max-h-96',
+          ok
+            ? 'bg-canvas text-ink'
+            : 'bg-danger-wash text-danger',
+        )}
+      >
+        {content}
+      </pre>
+    </CopyableBlock>
   )
 }

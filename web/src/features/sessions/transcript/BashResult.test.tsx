@@ -41,6 +41,6 @@ describe('BashResult', () => {
 
   it('applies error styling when ok is false', () => {
     const { container } = render(<BashResult payload={{ content: 'error' }} ok={false} />)
-    expect(container.firstChild).toHaveClass('bg-danger-wash')
+    expect(container.querySelector('pre')).toHaveClass('bg-danger-wash')
   })
 })

@@ -5,8 +5,8 @@
     "initialJs": 250
   },
   "ceilingsKb": {
-    "entryJs": 151,
-    "initialJs": 301.5,
+    "entryJs": 151.3,
+    "initialJs": 301.7,
     "initialCss": 15.9
   }
 }
