@@ -18,6 +18,17 @@ export const BRIDGE_TRANSPORT = 'webMessageListener'
 /** How long a native call may take before its promise rejects. */
 export const BRIDGE_TIMEOUT_MS = 5000
 
+/**
+ * Share limits; must equal the contract `limits` (checked by `contract.test.ts`).
+ * `shareMaxFiles`/`shareMaxFileBytes` also equal the composer's `MAX_IMAGES`/`MAX_BYTES`.
+ */
+export const SHARE_LIMITS = {
+  shareMaxFiles: 5,
+  shareMaxFileBytes: 10485760,
+  shareMaxTextChars: 100000,
+  shareChunkBytes: 196608,
+} as const
+
 /** Native methods (contract `nativeMethods`), async over the message transport. */
 export interface NativeBridge {
   bridgeVersion(): Promise<string>
@@ -40,6 +51,28 @@ export interface NativeBridge {
   /** Follow one session with a live progress notification; replaces any earlier follow. */
   followSession(sessionId: string, title: string): Promise<void>
   unfollowSession(): Promise<void>
+  /*
+   * Share (capability "share", and only when the server reports `nativeApp.share`).
+   * The web pulls; the shell only nudges with the `shareReady` web method.
+   */
+  /**
+   * This server's pending share as a JSON object with `id`, `text` (string or null) and
+   * `files` (each with `name`, `mime`, `size`), or `"null"` when there is none.
+   */
+  pendingShare(): Promise<string>
+  /**
+   * Base64 of at most `SHARE_LIMITS.shareChunkBytes` of one file from `offset` (decimal
+   * strings); `""` at EOF. Rejects for an unknown, expired or foreign share.
+   */
+  readShareChunk(shareId: string, fileIndex: string, offset: string): Promise<string>
+  /** The share is taken: the shell drops it and its files. */
+  finishShare(shareId: string): Promise<void>
+}
+
+/** Handlers for the shell's data-free web methods (contract `webMethods` besides `navigate`). */
+export interface WebMethodHandlers {
+  /** A share is waiting; pull it with `pendingShare()`. */
+  shareReady?: () => void
 }
 
 /** The object `addWebMessageListener` injects. */
@@ -58,6 +91,7 @@ type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; time
 
 let connected: { port: NativePort; bridge: NativeBridge } | null = null
 let webNavigate: ((path: string) => void) | null = null
+let webHandlers: WebMethodHandlers | null = null
 
 function connect(port: NativePort): NativeBridge {
   const pending = new Map<number, Pending>()
@@ -79,6 +113,7 @@ function connect(port: NativePort): NativeBridge {
       return
     }
     if (msg.method === 'navigate' && Array.isArray(msg.args)) webNavigate?.(msg.args[0] as string)
+    else if (msg.method === 'shareReady') webHandlers?.shareReady?.()
   }
   const call = (method: string, ...args: string[]) =>
     new Promise<unknown>((resolve, reject) => {
@@ -105,6 +140,9 @@ function connect(port: NativePort): NativeBridge {
     stopVoice: async () => { await call('stopVoice') },
     followSession: async (sessionId, title) => { await call('followSession', sessionId, title) },
     unfollowSession: async () => { await call('unfollowSession') },
+    pendingShare: async () => String(await call('pendingShare')),
+    readShareChunk: async (shareId, fileIndex, offset) => String(await call('readShareChunk', shareId, fileIndex, offset)),
+    finishShare: async (shareId) => { await call('finishShare', shareId) },
   }
 }
 
@@ -121,7 +159,7 @@ export function getNativeBridge(): NativeBridge | null {
 }
 
 /** Handle the shell's web methods (contract `webMethods`); only same-origin paths navigate. */
-export function registerWebMethods(nav: (path: string) => void): () => void {
+export function registerWebMethods(nav: (path: string) => void, handlers?: WebMethodHandlers): () => void {
   const handler = (path: string) => {
     try {
       if (typeof path !== 'string' || !path.startsWith('/')) return
@@ -134,13 +172,19 @@ export function registerWebMethods(nav: (path: string) => void): () => void {
       console.warn('native navigate failed', err)
     }
   }
+  const registered = { ...handlers }
   webNavigate = handler
+  webHandlers = registered
   getNativeBridge() // attach the port's onmessage even before any native call
-  return () => { if (webNavigate === handler) webNavigate = null }
+  return () => {
+    if (webNavigate === handler) webNavigate = null
+    if (webHandlers === registered) webHandlers = null
+  }
 }
 
 /** Test seam: drop the cached port wrapper and web-method handler. */
 export function resetBridgeForTests(): void {
   connected = null
   webNavigate = null
+  webHandlers = null
 }

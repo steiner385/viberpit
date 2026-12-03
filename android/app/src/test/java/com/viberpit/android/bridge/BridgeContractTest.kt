@@ -7,6 +7,10 @@ import com.viberpit.android.auth.TestTokenStores
 import com.viberpit.android.push.PushRecord
 import com.viberpit.android.push.PushRecordStore
 import com.viberpit.android.push.PushState
+import com.viberpit.android.share.PendingShare
+import com.viberpit.android.share.ShareInbox
+import com.viberpit.android.share.ShareLimits
+import com.viberpit.android.share.SharedFile
 import com.viberpit.android.voice.VoiceSupport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +27,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -268,6 +273,145 @@ class BridgeContractTest {
         for (raw in listOf(null, "", "not json", "[]", "{}", """{"method":"bridgeVersion","args":[]}""")) {
             assertNull(raw, runBlocking { b.handle(raw) })
         }
+    }
+
+    @Test fun shareLimitsMatchContract() {
+        val limits = contract.getJSONObject("limits")
+        val expected = limits.keys().asSequence().associateWith { limits.getLong(it) }
+        assertEquals(
+            expected,
+            mapOf(
+                "shareMaxFiles" to ShareLimits.MAX_FILES.toLong(),
+                "shareMaxFileBytes" to ShareLimits.MAX_FILE_BYTES,
+                "shareMaxTextChars" to ShareLimits.MAX_TEXT_CHARS.toLong(),
+                "shareChunkBytes" to ShareLimits.CHUNK_BYTES.toLong(),
+            ),
+        )
+    }
+
+    @Test fun shareReadyIsAContractWebMethodWithNoArguments() {
+        val web = contract.getJSONObject("webMethods")
+        assertEquals(0, web.getJSONArray("shareReady").length())
+        val msg = JSONObject(NativeBridge.webCall(BridgeContract.WEB_SHARE_READY))
+        assertEquals(setOf("method", "args"), msg.keys().asSequence().toSet())
+        assertEquals("shareReady", msg.getString("method"))
+        assertEquals(0, msg.getJSONArray("args").length())
+    }
+
+    private class FakeShare(var share: PendingShare? = null, val bytes: ByteArray = ByteArray(0)) : ShareInbox {
+        val calls = mutableListOf<String>()
+
+        override suspend fun pending(origin: String): PendingShare? = share?.takeIf { it.origin == origin }
+
+        override suspend fun readChunk(origin: String, shareId: String, fileIndex: Int, offset: Long): ByteArray? {
+            calls += "read:$shareId:$fileIndex:$offset"
+            val s = share?.takeIf { it.origin == origin && it.id == shareId && fileIndex in it.files.indices } ?: return null
+            if (offset >= bytes.size) return ByteArray(0)
+            return bytes.copyOfRange(offset.toInt(), minOf(bytes.size, offset.toInt() + ShareLimits.CHUNK_BYTES))
+        }
+
+        override suspend fun finish(origin: String, shareId: String) {
+            calls += "finish:$shareId"
+        }
+    }
+
+    private fun aShare(origin: String = server) =
+        PendingShare("abc-123", origin, 1L, "hello", listOf(SharedFile("a.png", "image/png", 300_000)))
+
+    @Test fun capabilitiesListShareOnlyWithAnInbox() {
+        assertEquals("[]", call(bridge(), 1, "capabilities").getString("result"))
+        val b = NativeBridge(server, store(), share = FakeShare())
+        assertEquals("[\"share\"]", call(b, 2, "capabilities").getString("result"))
+    }
+
+    @Test fun pendingShareIsNullWithAnEmptyInbox() {
+        val b = NativeBridge(server, store(), share = FakeShare())
+        assertEquals("null", call(b, 1, "pendingShare").getString("result"))
+        // A share bound to another origin is not this bridge's.
+        val other = NativeBridge(server, store(), share = FakeShare(aShare("https://other.example")))
+        assertEquals("null", call(other, 2, "pendingShare").getString("result"))
+    }
+
+    @Test fun pendingShareDescribesTheShare() {
+        val b = NativeBridge(server, store(), share = FakeShare(aShare()))
+        val json = JSONObject(call(b, 1, "pendingShare").getString("result"))
+        assertEquals("abc-123", json.getString("id"))
+        assertEquals("hello", json.getString("text"))
+        val file = json.getJSONArray("files").getJSONObject(0)
+        assertEquals("a.png", file.getString("name"))
+        assertEquals("image/png", file.getString("mime"))
+        assertEquals(300_000L, file.getLong("size"))
+        assertFalse("never leaks the origin or timestamp", json.has("origin") || json.has("createdAtMs"))
+
+        val noText = NativeBridge(server, store(), share = FakeShare(aShare().copy(text = null)))
+        assertTrue(JSONObject(call(noText, 2, "pendingShare").getString("result")).isNull("text"))
+    }
+
+    @Test fun aChunkComesBackAsUnwrappedBase64() {
+        val bytes = ByteArray(300_000) { (it % 251).toByte() }
+        val b = NativeBridge(server, store(), share = FakeShare(aShare(), bytes))
+        val first = call(b, 1, "readShareChunk", "abc-123", "0", "0").getString("result")
+        assertFalse(first.contains('\n') || first.contains('\r'))
+        val decoded = Base64.getDecoder().decode(first)
+        assertEquals(ShareLimits.CHUNK_BYTES, decoded.size)
+        assertTrue(bytes.copyOfRange(0, ShareLimits.CHUNK_BYTES).contentEquals(decoded))
+        val rest = call(b, 2, "readShareChunk", "abc-123", "0", ShareLimits.CHUNK_BYTES.toString()).getString("result")
+        assertEquals(300_000 - ShareLimits.CHUNK_BYTES, Base64.getDecoder().decode(rest).size)
+        assertEquals("", call(b, 3, "readShareChunk", "abc-123", "0", "300000").getString("result"))
+    }
+
+    @Test fun anUnknownShareOrFileIsAnError() {
+        val b = NativeBridge(server, store(), share = FakeShare(aShare()))
+        assertTrue(call(b, 1, "readShareChunk", "other-id", "0", "0").has("error"))
+        assertTrue(call(b, 2, "readShareChunk", "abc-123", "1", "0").has("error"))
+    }
+
+    @Test fun badShareArgumentsAreRefusedBeforeTheInbox() {
+        val inbox = FakeShare(aShare())
+        val b = NativeBridge(server, store(), share = inbox)
+        for (args in listOf(
+            arrayOf<Any?>("abc-123", "-1", "0"),
+            arrayOf<Any?>("abc-123", "5", "0"),
+            arrayOf<Any?>("abc-123", "1e3", "0"),
+            arrayOf<Any?>("abc-123", " 1", "0"),
+            arrayOf<Any?>("abc-123", "", "0"),
+            arrayOf<Any?>("abc-123", 0, "0"),
+            arrayOf<Any?>("abc-123", "0", "-1"),
+            arrayOf<Any?>("abc-123", "0", "99999999999"),
+            arrayOf<Any?>("abc-123", "0", (ShareLimits.MAX_FILE_BYTES + 1).toString()),
+            arrayOf<Any?>("abc-123", "0", "1.5"),
+            arrayOf<Any?>("abc-123", "0", "+1"),
+            arrayOf<Any?>("abc-123", "0", 0),
+            arrayOf<Any?>("a/b", "0", "0"),
+            arrayOf<Any?>("", "0", "0"),
+            arrayOf<Any?>("a".repeat(65), "0", "0"),
+            arrayOf<Any?>("abc_123", "0", "0"),
+            arrayOf<Any?>(1, "0", "0"),
+        )) {
+            val reply = call(b, 9, "readShareChunk", *args)
+            assertTrue(args.toList().toString(), reply.has("error"))
+            assertFalse(reply.has("result"))
+        }
+        assertTrue(call(b, 10, "finishShare", "../x").has("error"))
+        assertTrue(inbox.calls.isEmpty())
+        // The bounds themselves are accepted.
+        assertTrue(call(b, 11, "readShareChunk", "abc-123", "0", ShareLimits.MAX_FILE_BYTES.toString()).has("result"))
+    }
+
+    @Test fun finishShareReachesTheInbox() {
+        val inbox = FakeShare(aShare())
+        val b = NativeBridge(server, store(), share = inbox)
+        val reply = call(b, 1, "finishShare", "abc-123")
+        assertTrue(reply.has("result"))
+        assertTrue(reply.isNull("result"))
+        assertEquals(listOf("finish:abc-123"), inbox.calls)
+    }
+
+    @Test fun shareMethodsWithoutAnInboxAreErrors() {
+        val b = bridge()
+        assertTrue(call(b, 1, "pendingShare").has("error"))
+        assertTrue(call(b, 2, "readShareChunk", "abc-123", "0", "0").has("error"))
+        assertTrue(call(b, 3, "finishShare", "abc-123").has("error"))
     }
 
     @Test fun acceptsOnlyTheServerOriginsMainFrame() {

@@ -6,6 +6,8 @@ import com.viberpit.android.auth.TokenLookup
 import com.viberpit.android.push.PushPayload
 import com.viberpit.android.push.PushRecordStore
 import com.viberpit.android.push.PushState
+import com.viberpit.android.share.ShareInbox
+import com.viberpit.android.share.ShareLimits
 import com.viberpit.android.web.NavigationPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +15,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.util.Base64
 
 /**
  * The native half of `window.ViberPitAndroid`, carried over `addWebMessageListener` (see
@@ -27,6 +30,8 @@ class NativeBridge(
     private val onTokenStored: () -> Unit = {},
     /** The voice methods' target; without it they answer an error and `"voice"` is never offered. */
     private val voice: VoiceBridge? = null,
+    /** The share methods' source; without it they answer an error and `"share"` is never offered. */
+    private val share: ShareInbox? = null,
 ) {
     /**
      * Defence in depth on top of the listener's origin rule: only the server origin's main frame.
@@ -97,16 +102,43 @@ class NativeBridge(
             voice().unfollow()
             JSONObject.NULL
         }
+        "pendingShare" -> share().pending(serverOrigin)?.let { pending ->
+            JSONObject()
+                .put("id", pending.id)
+                .put("text", pending.text ?: JSONObject.NULL)
+                .put(
+                    "files",
+                    JSONArray(pending.files.map { JSONObject().put("name", it.name).put("mime", it.mime).put("size", it.size) }),
+                )
+                .toString()
+        } ?: "null"
+        "readShareChunk" -> {
+            val inbox = share()
+            val shareId = shareId(args.opt(0))
+            val fileIndex = decimal(args.opt(1), ShareLimits.MAX_FILES - 1L)?.toInt() ?: throw BadArgument("invalid file index")
+            val offset = decimal(args.opt(2), ShareLimits.MAX_FILE_BYTES) ?: throw BadArgument("invalid offset")
+            val chunk = inbox.readChunk(serverOrigin, shareId, fileIndex, offset) ?: throw BadArgument("unknown share")
+            // The basic encoder never wraps lines (android.util.Base64.NO_WRAP's behaviour).
+            Base64.getEncoder().encodeToString(chunk)
+        }
+        "finishShare" -> {
+            val inbox = share()
+            inbox.finish(serverOrigin, shareId(args.opt(0)))
+            JSONObject.NULL
+        }
         else -> throw BadArgument("unknown method")
     }
 
     private fun voice(): VoiceBridge = voice ?: throw BadArgument("voice unavailable")
+
+    private fun share(): ShareInbox = share ?: throw BadArgument("share unavailable")
 
     private suspend fun capabilities(): List<String> = buildList {
         val push = pushRecords?.let { withContext(Dispatchers.IO) { it.get(serverOrigin) } }
         if (push?.state == PushState.Active) add(BridgeContract.CAPABILITY_NOTIFICATIONS)
         // Never waits on the server's config: the cached answer (a check starts in the background).
         if (voice?.supported() == true) add(BridgeContract.CAPABILITY_VOICE)
+        if (share != null) add(BridgeContract.CAPABILITY_SHARE)
     }
 
     private class BadArgument(message: String) : Exception(message)
@@ -125,12 +157,30 @@ class NativeBridge(
             "stopVoice" to 0,
             "followSession" to 2,
             "unfollowSession" to 0,
+            "pendingShare" to 0,
+            "readShareChunk" to 3,
+            "finishShare" to 1,
         )
+
+        /** The message that calls web method [method] (contract `webMethods`) on the page: `{method, args}`, no id. */
+        fun webCall(method: String, vararg args: String): String =
+            JSONObject().put("method", method).put("args", JSONArray(args.toList())).toString()
 
         private const val MAX_ID = 128
         private const val MAX_TOKEN = 4096
         private const val MAX_TITLE = 80
         private val SESSION_ID = Regex("[A-Za-z0-9._:-]+")
+        private val SHARE_ID = Regex("[A-Za-z0-9-]{1,64}")
+
+        /** Unsigned decimal, no sign, spaces, exponent or leading zeros. */
+        private val DECIMAL = Regex("0|[1-9][0-9]{0,15}")
+
+        private fun shareId(value: Any?): String =
+            (value as? String)?.takeIf { SHARE_ID.matches(it) } ?: throw BadArgument("invalid share id")
+
+        /** A strictly-parsed decimal string in `0..max`, or null. */
+        private fun decimal(value: Any?, max: Long): Long? =
+            (value as? String)?.takeIf { DECIMAL.matches(it) }?.toLongOrNull()?.takeIf { it <= max }
 
         /** A session title for a notification: plain text on one line, at most [MAX_TITLE] chars. */
         private fun plainTitle(value: Any?): String {

@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BRIDGE_TRANSPORT, WEB_BRIDGE_VERSION, getNativeBridge, resetBridgeForTests, type NativeBridge } from './bridge'
+import { MAX_BYTES, MAX_IMAGES } from '@/features/sessions/composer/useImageAttachments'
+import {
+  BRIDGE_TRANSPORT, SHARE_LIMITS, WEB_BRIDGE_VERSION, getNativeBridge, resetBridgeForTests, type NativeBridge,
+} from './bridge'
 
 const here = (f: string) => resolve(__dirname, f)
 const contract = JSON.parse(readFileSync(resolve(__dirname, '../../../android/bridge-contract.json'), 'utf8')) as {
@@ -9,6 +12,7 @@ const contract = JSON.parse(readFileSync(resolve(__dirname, '../../../android/br
   transport: string
   nativeMethods: Record<string, string[]>
   webMethods: Record<string, string[]>
+  limits: Record<string, number>
 }
 
 afterEach(() => {
@@ -52,6 +56,13 @@ describe('android/bridge-contract.json', () => {
   })
 
   it('registers exactly the contract web methods', () => {
-    expect(Object.keys(contract.webMethods)).toEqual(['navigate'])
+    expect(Object.keys(contract.webMethods)).toEqual(['navigate', 'shareReady'])
+  })
+
+  it('SHARE_LIMITS equals the contract limits', () => expect(SHARE_LIMITS).toEqual(contract.limits))
+
+  it('share limits match the composer\'s attachment limits', () => {
+    expect(contract.limits.shareMaxFiles).toBe(MAX_IMAGES)
+    expect(contract.limits.shareMaxFileBytes).toBe(MAX_BYTES)
   })
 })

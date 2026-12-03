@@ -9,9 +9,19 @@
     "startVoice": [],
     "stopVoice": [],
     "followSession": ["sessionId", "title"],
-    "unfollowSession": []
+    "unfollowSession": [],
+    "pendingShare": [],
+    "readShareChunk": ["shareId", "fileIndex", "offset"],
+    "finishShare": ["shareId"]
   },
   "webMethods": {
-    "navigate": ["path"]
+    "navigate": ["path"],
+    "shareReady": []
+  },
+  "limits": {
+    "shareMaxFiles": 5,
+    "shareMaxFileBytes": 10485760,
+    "shareMaxTextChars": 100000,
+    "shareChunkBytes": 196608
   }
 }

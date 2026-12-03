@@ -16,7 +16,7 @@ object BridgeContract {
 
     /**
      * `capabilities()` value: this server's push registration is [com.viberpit.android.push.PushState.Active],
-     * so the phone, not the browser, delivers its notifications. Later plans add "share".
+     * so the phone, not the browser, delivers its notifications.
      */
     const val CAPABILITY_NOTIFICATIONS = "notifications"
 
@@ -25,4 +25,13 @@ object BridgeContract {
      * the web may call `startVoice`/`stopVoice`/`followSession`/`unfollowSession`.
      */
     const val CAPABILITY_VOICE = "voice"
+
+    /**
+     * `capabilities()` value: this host has a share inbox, so the web may call
+     * `pendingShare`/`readShareChunk`/`finishShare` (when the server reports `nativeApp.share`).
+     */
+    const val CAPABILITY_SHARE = "share"
+
+    /** Contract web method: a nudge with no data that a share is waiting; the web pulls it. */
+    const val WEB_SHARE_READY = "shareReady"
 }

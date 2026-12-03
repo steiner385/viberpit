@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.lifecycleScope
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -61,6 +62,13 @@ class WebHostActivity : ComponentActivity() {
     private lateinit var webView: WebView
     @Volatile private var origin: String? = null // also read by shouldInterceptRequest's thread
     private var pendingMic: PermissionRequest? = null
+
+    /**
+     * The reply channel of the current page: taken from the most recent accepted (server-origin,
+     * main-frame) bridge message and dropped in onPageStarted, so a web-method push never reaches a
+     * document that has not yet spoken to the bridge. Main thread only.
+     */
+    private var pageProxy: JavaScriptReplyProxy? = null
     private var lastGoodUrl: String? = null
     private val governor = RedirectGovernor()
     private var halted = false
@@ -286,6 +294,7 @@ class WebHostActivity : ComponentActivity() {
             override fun onPageStarted(v: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 pendingMic?.deny() // a mic prompt belongs to the page that asked
                 pendingMic = null
+                pageProxy = null // so does the reply channel
                 when (NavigationPolicy.onMainFrameStart(origin, url, halted)) {
                     NavigationPolicy.PageStart.Accept -> {
                         if (!halted) lastGoodUrl = url
@@ -397,9 +406,20 @@ class WebHostActivity : ComponentActivity() {
         WebViewCompat.addWebMessageListener(webView, BridgeContract.NATIVE_OBJECT, setOf(serverOrigin)) {
                 _, message, sourceOrigin, isMainFrame, replyProxy ->
             if (halted || !bridge.accepts(sourceOrigin.toString(), isMainFrame)) return@addWebMessageListener
+            pageProxy = replyProxy
             val data = message.data
             lifecycleScope.launch { bridge.handle(data)?.let { replyProxy.postMessage(it) } }
         }
+    }
+
+    /**
+     * Tells the page a share is waiting (contract web method `shareReady`, no data: the web pulls it
+     * with `pendingShare`). Does nothing before the page has spoken to the bridge; the web also pulls
+     * on mount, so a missed nudge loses nothing.
+     */
+    fun nudgeShareReady() {
+        if (halted) return
+        pageProxy?.postMessage(NativeBridge.webCall(BridgeContract.WEB_SHARE_READY))
     }
 
     /** Mirrors [server]'s stored push state into the banner; asks for POST_NOTIFICATIONS on the first Active. */
