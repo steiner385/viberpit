@@ -23,6 +23,13 @@ class VoicePolicyTest {
     private val approve = ActionRequest.approve(origin, "s1", "p1", "perm:p1", "/s/s1")
     private val deny = ActionRequest.deny(origin, "s1", "p1", "perm:p1", "/s/s1")
 
+    @Test fun dropForgetsADictatedReply() {
+        val item = input()
+        policy.decide(item, VoiceCommand.Reply("use main"), false)
+        policy.drop()
+        assertEquals(VoiceDecision.AskAgain, policy.decide(item, VoiceCommand.Send, false))
+    }
+
     @Test fun dangerousLockedApproveIsRefused() {
         assertEquals(VoiceDecision.Refuse("That one needs you to unlock."), policy.decide(perm(true), VoiceCommand.Approve, locked = true))
     }

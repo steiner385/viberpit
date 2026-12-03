@@ -33,6 +33,12 @@ class VoicePolicy(private val origin: String) {
 
     private var pending: PendingReply? = null
 
+    /** Forgets any dictated reply: the loop calls this whenever it starts (or restarts) an item. */
+    @Synchronized
+    fun drop() {
+        pending = null
+    }
+
     @Synchronized
     fun decide(item: PushPayload, command: VoiceCommand, locked: Boolean): VoiceDecision {
         val waiting = pending
