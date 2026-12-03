@@ -12,6 +12,7 @@ import json
 import logging
 import random
 import time
+from datetime import datetime
 from typing import Awaitable, Callable, Union
 
 from viberpit import gitrepos
@@ -42,6 +43,24 @@ def pr_head_ref(repo: str, number: int) -> str | None:
         token=gitrepos.app_token_for_owner(repo.partition("/")[0]))
     out = (proc.stdout or "").strip()
     return out if proc.returncode == 0 and out else None
+
+
+def pr_created_at(repo: str, number: int) -> float | None:
+    """When GitHub created ``repo#number``, as epoch milliseconds (blocking ``gh`` call;
+    run off the event loop), or None when it cannot be read. The draft-PR guard uses it
+    to tell a PR a session's ``gh pr create`` just made from one the command merely
+    echoed."""
+    proc = gitrepos._run_gh(
+        ["pr", "view", str(int(number)), "-R", repo, "--json", "createdAt",
+         "--jq", ".createdAt"],
+        token=gitrepos.app_token_for_owner(repo.partition("/")[0]))
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not out:
+        return None
+    try:
+        return datetime.fromisoformat(out.replace("Z", "+00:00")).timestamp() * 1000
+    except ValueError:
+        return None
 
 
 def _default_query(pairs: list[tuple[str, str]]) -> dict:

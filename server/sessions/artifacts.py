@@ -23,6 +23,7 @@ by extension: a text file named ``.png`` is refused, not served as an image.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -91,7 +92,6 @@ def created_pr_refs(events) -> set[tuple[str, int]]:
     Reads provider-neutral replay events only. Prose, failed tools, view/list
     output and unpaired results cannot associate a PR with the session.
     """
-    import json
     import shlex
     from server.sessions.events import ToolCall, ToolResult
 
@@ -153,6 +153,58 @@ def created_pr_refs(events) -> set[tuple[str, int]]:
             if len(found) == 1:
                 refs.update(found)
     return refs
+
+
+_GH_PR_CREATE = re.compile(r"\bgh\s+pr\s+create\b")
+
+
+def _runs_gh_pr_create(command: str) -> bool:
+    """Does shell *command* invoke ``gh pr create`` (any position, pipes and chains
+    included)? Quoted prose (``echo "gh pr create"``) is one token and does not; the
+    command string of a ``bash -c``/``eval`` is searched whole. Unbalanced quoting
+    falls back to the raw text — an over-match only costs a failed corroboration."""
+    import shlex
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return bool(_GH_PR_CREATE.search(command))
+    return any(
+        tokens[i:i + 3] == ["gh", "pr", "create"]
+        or (i > 0 and tokens[i - 1] in ("-c", "eval") and bool(_GH_PR_CREATE.search(tok)))
+        for i, tok in enumerate(tokens))
+
+
+def create_attempt_windows(events) -> dict[tuple[str, int], tuple[float, float]]:
+    """``{(repo.lower(), number): (start_ms, end_ms)}`` for every PR URL a successful
+    shell call that RAN ``gh pr create`` printed, in any command shape — piped through
+    ``grep``, after ``git push &&``, with ``2>&1``. The window is the tool call's own
+    start/end.
+
+    Never proof alone (``created_pr_refs`` is the strict reader that is): a failed
+    create prints the URL of the PR that already exists, and a pipeline hides the
+    failure. The caller corroborates with GitHub — only a PR whose ``createdAt`` falls
+    inside the window was created by that call (#3650).
+    """
+    from server.sessions.events import ToolCall, ToolResult
+    calls: dict[tuple[str | None, str], float] = {}
+    out: dict[tuple[str, int], tuple[float, float]] = {}
+    for event in events:
+        key = (getattr(event, "parent_tool_use_id", None), getattr(event, "tool_id", ""))
+        if isinstance(event, ToolCall):
+            command = event.input.get("command") or event.input.get("cmd") or ""
+            if (event.name in ("Bash", "exec_command", "functions.exec_command")
+                    and isinstance(command, str) and _runs_gh_pr_create(command)
+                    and event.ts is not None):
+                calls[key] = event.ts
+        elif isinstance(event, ToolResult) and key in calls:
+            start = calls.pop(key)
+            if event.ok and event.ts is not None:
+                for repo, number in github_pr_refs(json.dumps(event.payload, ensure_ascii=False)):
+                    out[(repo, number)] = (start, event.ts)
+    return out
 
 
 def created_worktree_candidates(events) -> list[tuple[str, str, float, float]]:

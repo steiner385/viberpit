@@ -36,7 +36,9 @@ and the session asks again.
 
 Ownership is the caller's ``owns_pr(repo, number, head_ref)`` (the orchestrator's
 ``_session_opened_pr``: a successful ``gh pr create`` for that PR in the session's own
-transcript, else the PR's head is the session's own worktree branch). Without one —
+transcript; else a ``gh pr create`` in any command shape (piped, chained, ``2>&1``) whose
+output names the PR and which GitHub dates inside that very call (#3650); else the PR's
+head is the session's own worktree branch). Without one —
 a client built outside the orchestrator — no PR is the session's own.
 
 Command shapes: ``gh pr ready [<number>|<url>|<branch>] [-R repo]`` anywhere in the
