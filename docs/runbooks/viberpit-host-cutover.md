@@ -1,5 +1,8 @@
 # Dobby and rocky naming cutover
 
+> **Historical.** Written when dobby was the primary (edge). Since 2026-12-03 the primary is thready;
+> see [primary-host-migration.md](primary-host-migration.md).
+
 This runbook has two stages: an additive bridge for hosts with live sessions,
 then a drained canonical host/service cutover. The first-stage installer below
 retains legacy canonical unit and directory names.

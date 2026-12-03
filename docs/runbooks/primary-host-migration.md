@@ -390,6 +390,15 @@ and installing host files").
    than on the old primary. Copy the old primary's installed unit file and the pinned binary
    at the path `VIBERPIT_CODEX_AUTHORITY_BIN` names (compare its `sha256sum` across hosts),
    refusing to overwrite any existing path.
+   Then make sure `$AUTH_USER` can reach its files: every directory on the path to
+   `VIBERPIT_CODEX_AUTHORITY_TLS_CERT` must be traversable by it. The legacy config path is a
+   symlink to `/etc/viberpit`, so check that directory: `0755 root:root` as on dobby, not `0750 root:tony`
+   (thready's, until 2026-12-03). Each env file and key keeps its own restrictive mode. Check with
+   `sudo -u "$AUTH_USER" test -r "$(sudo sed -n 's/^VIBERPIT_CODEX_AUTHORITY_TLS_CERT=//p' /etc/viberpit/codex-auth.env)" && echo ok`.
+   Holding the authority hides the problem until stage 3 step 6.1, where it fails with
+   `VIBERPIT_CODEX_AUTHORITY_TLS_CERT is not readable`. After fixing it, run
+   `systemctl reset-failed viberpit-codex-auth.service` before starting again: the crash loop
+   trips the start-rate limit.
 6. **Fleet CA.** Copy `ca3.pem`, `ca3.key`, `ca3.srl`, `ca.pem` and `ca-bundle.pem` to the new
    primary's `/etc/viberpit/tls` (root, key `0600`). Mint its server cert for
    `thready.tail0dd570.ts.net` (if its worker cert does not already cover it) and an edge client
@@ -417,6 +426,15 @@ and installing host files").
      `/root/primary-migration/staged/<host>/etc/systemd/system/`: the
      `viberpit-mounts.service.d/source.conf` per host, and on the old primary
      `viberpit-daemon.service.d/require-mounts.conf` (from `deploy/`). Contents in stage 3 step 5.
+   - **Check every mount leg by the exact address its drop-in names**, as `tony`, on each
+     mounting host: `ssh -o BatchMode=yes tony@<source IP> true` must exit 0 (the old primary and
+     every worker → the new primary's IP; the new primary → the old primary's IP for the
+     archives). `known_hosts` matches the name you typed: an entry under the hostname or FQDN does
+     not cover the IP, and ssh then fails `Host key verification failed`, which sshfs reports
+     only as `read: Connection reset by peer`. If it fails, add the IP entry with the key already
+     trusted for that host's FQDN (`ssh-keygen -F <fqdn>`), after checking
+     `ssh-keyscan -t ed25519 <IP>` serves the same key. On 2026-12-03 both dobby and rocky lacked
+     thready's IP entry, which stopped the forced swap at dobby's mounts.
 8. **Pre-warm rsync** into staging copies on the new primary, never onto live paths (there they
    are still SSHFS mounts of the old primary). On the new primary first:
    `install -d -o tony -g tony -m 0700 /home/tony/.primary-migration-staging` and
@@ -660,6 +678,18 @@ script and the held authority unit can stay (inert). No live config path changed
    `/etc/viberpit/daemon-endpoint.env`, `/etc/viberpit/daemon.env` **and**
    `/etc/viberpit/codex-runner.env`; a missing one → fix the drop-in names before step 6.
 
+   **Stamp the old primary's sessions with its name** in the new primary's `$PGDB`, before step 6
+   starts the new primary's daemon:
+   `UPDATE sessions SET host = 'dobby' WHERE host IS NULL;`. A NULL `sessions.host` means "the
+   primary": `FleetOrchestrator` routes it to whichever host is the primary now
+   (`rec.host or self._primary`). The old primary's sessions are usually unstamped, but their
+   worktrees, transcripts and recovery refs stay on the old primary's disk. Skip the stamp and the
+   new primary tries to resume them where the worktree does not exist (`worktree.missing`, and
+   `resume_recovery_status` gives up). On 2026-12-03, 107 sessions were unstamped (1 live,
+   106 ended or archived).
+   Check: `SELECT count(*) FROM sessions WHERE host IS NULL;` → `0`. The stamp stays correct
+   after a rollback, because rows name dobby explicitly.
+
    **If step 5 fails partway** (before step 6.1 releases the new authority; no write has reached
    the new primary): on every host where the install block ran, run its **undo** block; on the old
    primary, for each of the three directories, `rmdir` the empty mountpoint (it is not mounted
@@ -686,6 +716,10 @@ script and the held authority unit can stay (inert). No live config path changed
    2. Old primary: `systemctl enable --now viberpit-mounts.service`, then
       `systemctl enable --now viberpit-daemon.service`. Workers: mounts, then daemon. New primary:
       `systemctl enable --now viberpit-mounts.service` (the archive mount).
+      Verify the mounts **as `tony`**:
+      `sudo -u tony mountpoint -q /home/tony/.claude-accounts && echo ok`. Root gets
+      `Permission denied` on another user's sshfs mount (FUSE without `allow_other`), so a root
+      `mountpoint` reports a live mount as missing.
    3. Fleet registry (`PUT`, not `PATCH`):
       1. Record the current `dobby` and `thready` rows first (`GET /api/fleet/hosts`; keep their
          `sshHost` and `repoPath` in `/root/primary-migration/fleet-rows-before.json`): rollback
@@ -704,6 +738,10 @@ script and the held authority unit can stay (inert). No live config path changed
       from the template): expected.
    4. `restore_deploy` on each daemon; inspect every failed or replayed result; check
       `resume_recovery_status`. A lease denial can be correct if another host owns the session.
+      Make the RPC calls (`server.ipc.client.DaemonClient`) with the deploy checkout's
+      interpreter, `/home/tony/GitHub/viberpit-deploy/.venv/bin/python`. The system `python3`
+      has no `httpx`, and every call fails with `ModuleNotFoundError` before reaching a daemon.
+      That happened to the 2026-12-03 finish, which then had to re-run the restore.
 7. **Address.** On the new primary (the tagged service host):
    `tailscale serve --service=svc:viberpit --https=443 --bg http://127.0.0.1:8787`; check
    `https://viberpit.tail0dd570.ts.net/api/auth/me` returns the owner. On the old primary,
@@ -872,3 +910,54 @@ All hosts ran `86d4e153` (controller rollout, no failed restores).
     0 sessions and no children. The service gave `healthz` 200 and `/api/auth/me` returned the
     owner over Tailscale auth, and the UI loaded in the owner's Chrome. Everything was torn
     down; the service definition, policy and tag remain.
+
+### 2026-12-02 / 03 — dobby → thready, stage 3 (America/New_York)
+
+thready has been the primary since **2026-12-03 10:13**, on `36a6d40e` on all three hosts. Five
+gated attempts failed before any role went live, and each one undid cleanly. Each failure fixed
+this runbook:
+
+| Attempt | Failed at | Cause → fix |
+|---|---|---|
+| 1 (12-02 21:47) | step 4, sequence sync | `format('%s', bool)` rendered `t` → `column "t" does not exist`; generator fixed (#3631) |
+| 2 (12-02 22:23) | step 2, drain | not ready within the 30-minute cap; clean abort |
+| 3 (12-03 07:45) | step 4, files | thready's bare `~/.claude` mountpoint was not empty; files moved before the subscription drop (#3631) |
+| 4 (12-03 08:11) | step 5, key check | the `/etc/viberpit/*.env` glob matched a stray unloaded file on rocky; check now reads the loaded env files (#3638) |
+| 5 (12-03 08:36) | step 5, move aside | an earlier undo had left a non-empty `~/.claude.pre-thready-20261202`; NO-GO now restores the aside dirs first (#3640, #3641) |
+
+- **Forced swap (09:23–09:36).** The owner stopped waiting for a quiet fleet. The watcher
+  stopped, ViberPit was shut down on every host (09:26–09:30; dobby's daemon drained one turn
+  for its 3-minute cap and wrote a recovery ref), and the swap ran without the gate or auto-undo
+  (`/root/primary-migration/b3-force.py`).
+  - **Step 4:** caught up at `32A/B35D4B58`. The files moved into place and were verified
+    (`~/.claude` HEAD `c276ba73` on both). All 83 tables and every sequence matched, and the
+    integer-key probe passed.
+  - **Step 5:** installed on all three hosts, with dobby's dirs moved aside, the fleet rows
+    updated and the key check clean.
+  - It stopped at dobby's `viberpit-mounts.service`: dobby and rocky had thready's host key under
+    its FQDN only, not under the IP the drop-in uses. Now a stage 2 step 7 check.
+- **Finish (10:05–10:13).** The missing `known_hosts` IP entries were added on dobby and rocky
+  (key checked against the trusted FQDN entry). 3 + 3 files written to dobby's aside
+  `.claude-accounts` and `.claude` after the final rsync were carried over (`--update`).
+  - **Step 6.1** failed once: thready's `/etc/viberpit` was `0750 root:tony`, so the authority
+    user could not read its cert. It is now `0755 root:root` (stage 2 step 5). The authority,
+    daemon, edge and controller then came up. dobby and rocky started as workers with their
+    mounts from thready.
+  - **Restore:** the first `restore_deploy` round ran under the system `python3` and failed on
+    `httpx` (step 6.4 note). The rerun under the deploy venv found nothing to restore on any host.
+    `resume_recovery_status` gave up on `8df6adaf`, the session mid-turn at shutdown: an unstamped
+    old-primary session the new primary could not find a worktree for. The cause is now a step 5
+    check.
+  - **Step 7:** `https://viberpit.tail0dd570.ts.net/api/auth/me` returned the owner at 10:12:55,
+    and dobby's `:8443` now shows the moved notice.
+  - **Step 9:** the health timer is enabled on thready and the ensure timer on rocky.
+- **Stage 4 so far (10:30).**
+  - `healthz` is `ok` at the service URL, and every host runs `36a6d40e`.
+  - Torn reads and corruptions are 0 on all three hosts.
+  - dobby's daemon logged no credential mint after the swap; tokens are pushed from thready.
+  - The remaining Stage 4 items (fresh turns per host, reauth, a controller deploy, the latency
+    check, client re-pointing) and the 7-day soak are open.
+- **Still open from stage 3:** step 8 (reverse replication `viberpit_back`, and the nightly rsync
+  timer on dobby) and stamping the NULL-host sessions as `dobby`. Until step 8 runs, rollback
+  uses the dump/restore path. dobby's `ccswitch` database is the stale pre-swap copy, and its
+  `viberpit_move` publication is still in place.

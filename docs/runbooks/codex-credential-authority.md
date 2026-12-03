@@ -13,6 +13,10 @@ OpenAI **refresh** token. Runners hold none: they fetch short-lived access-token
 envelopes over mutual TLS and hand them straight to `codex app-server` over stdin.
 Everything below exists to keep that true.
 
+**Where it runs.** On the primary — thready since 2026-12-03 (dobby before), reached at
+`https://thready.tail0dd570.ts.net:8442`. Moving it with the primary role is part of
+[primary-host-migration.md](primary-host-migration.md).
+
 ---
 
 ## 1. The two kinds of Codex home — never confuse them
@@ -77,8 +81,9 @@ A certificate presenting both identities is rejected outright.
 
 > **Where the live fleet's authority CAs are.** The block below shows a fresh mint into
 > `/etc/viberpit/codex-auth-ca`, but the CAs this fleet actually runs on were minted on
-> 2026-09-05 into a root-only directory on dobby holding `client-ca.{pem,key,srl}` and
-> `server-ca.{pem,key,srl}`:
+> 2026-09-05 into a root-only directory holding `client-ca.{pem,key,srl}` and
+> `server-ca.{pem,key,srl}`, on the authority host (dobby until 2026-12-03; copied to thready by the
+> primary migration):
 >
 > ```bash
 > LIVE_CODEX_CA_DIR=/root/ccswitch-codex-auth-ca-20260905
@@ -115,7 +120,7 @@ sudo openssl req -x509 -newkey rsa:2048 -nodes -keyout client-ca.key -out client
 #    (VIBERPIT_CODEX_AUTHORITY_ENDPOINT) — use the tailnet name, never a LAN name.
 sudo openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr \
      -subj "/CN=ccswitch-codex-auth"
-printf 'subjectAltName=DNS:dobby.tail0dd570.ts.net,DNS:dobby\n' | sudo tee san.cnf >/dev/null
+printf 'subjectAltName=DNS:thready.tail0dd570.ts.net,DNS:thready\n' | sudo tee san.cnf >/dev/null
 sudo openssl x509 -req -in server.csr -CA server-ca.pem -CAkey server-ca.key \
      -CAcreateserial -out server.pem -days 825 -extfile san.cnf
 
@@ -130,7 +135,7 @@ sudo install -m 0640 -o ccswitch-auth -g ccswitch-auth client-ca.pem /etc/viberp
 ```bash
 # ROLE is exactly the CN the allowlist pins: codex-edge, or codex-runner:<host>.
 ROLE=codex-runner:rocky
-cd "$LIVE_CODEX_CA_DIR"      # the live CA dir on dobby named in the note above
+cd "$LIVE_CODEX_CA_DIR"      # the live CA dir on the authority host named in the note above
 sudo openssl req -newkey rsa:3072 -nodes -keyout "${ROLE//:/-}.key" -out "${ROLE//:/-}.csr" \
      -subj "/CN=${ROLE}"
 printf 'keyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n' | sudo tee client-ext.cnf >/dev/null
@@ -143,7 +148,7 @@ sudo openssl x509 -req -in "${ROLE//:/-}.csr" -CA client-ca.pem -CAkey client-ca
 
 Copy `<role>.pem`, `<role>.key` (**0600, owned by the caller's user**) and
 `server-ca.pem` to the caller, then add the CN to
-`VIBERPIT_CODEX_AUTHORITY_CLIENT_ALLOWLIST` and restart the authority. On dobby the
+`VIBERPIT_CODEX_AUTHORITY_CLIENT_ALLOWLIST` and restart the authority. On the authority host the
 allowlist lives in the authority's own env file, `/etc/viberpit/codex-auth.env`
 (`viberpit-codex-auth.service`). An empty
 allowlist is a startup error here, not "permissive" — this is the one service that
@@ -200,7 +205,7 @@ sudo install -d -m 0750 -o root -g tony /etc/viberpit/codex-auth/<host>
 #    drop-in /etc/systemd/system/viberpit-daemon.service.d/90-codex-auth.conf:
 #      [Service]
 #      EnvironmentFile=/etc/viberpit/codex-runner.env
-VIBERPIT_CODEX_AUTHORITY_ENDPOINT=https://dobby.tail0dd570.ts.net:8442
+VIBERPIT_CODEX_AUTHORITY_ENDPOINT=https://thready.tail0dd570.ts.net:8442   # the primary's authority
 VIBERPIT_CODEX_AUTHORITY_CLIENT_CERT=/etc/viberpit/codex-auth/<host>/client.pem
 VIBERPIT_CODEX_AUTHORITY_CLIENT_KEY=/etc/viberpit/codex-auth/<host>/client.key
 VIBERPIT_CODEX_AUTHORITY_CLIENT_CA=/etc/viberpit/codex-auth/<host>/server-ca.pem

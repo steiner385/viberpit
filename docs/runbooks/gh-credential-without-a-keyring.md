@@ -112,7 +112,8 @@ systemctl cat viberpit.service        | grep EnvironmentFile   # and the EDGE?
 ```
 
 > **The daemon and the edge do not necessarily read the same env file, and the daemon is the one
-> running the failing loops.** On dobby a drop-in (`viberpit-daemon.service.d/env-file.conf`) *resets*
+> running the failing loops.** On the primary (thready since 2026-12-03) and on dobby a drop-in
+> (`viberpit-daemon.service.d/env-file.conf`) *resets*
 > `EnvironmentFile=` and then sets `/etc/viberpit/daemon.env`, so the daemon never reads the edge's
 > `/etc/viberpit/viberpit.env` at all. Add the line to **each** file the two units actually load, or
 > the storm continues from the daemon with the edge looking fixed.

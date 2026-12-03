@@ -41,7 +41,7 @@ cooldown: the row is the carrier, and the reconciler will put the card back. Fol
 - **The reconciler is in `apply`** (Automations → GitHub Reconcile, mode `apply`), and pm-sync is
   enabled — the migrated rows only reach the boards through the reconciler's next tick, and its
   freshness gate refuses to write against a mirror older than the newest decision.
-- Run from the edge host (dobby), where the live DB and the reconciler's token are reachable:
+- Run from the edge host (the primary — thready since 2026-12-03), where the live DB and the reconciler's token are reachable:
 
   ```bash
   set -a; . /etc/viberpit/viberpit.env; . /etc/viberpit/daemon.env; set +a

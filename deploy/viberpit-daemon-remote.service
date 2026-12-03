@@ -1,6 +1,7 @@
 # viberpit session daemon for a REMOTE session host (e.g. rocky), reached by the
 # edge over mTLS instead of a Unix socket. Install as viberpit-daemon.service ON
-# THE REMOTE HOST; dobby keeps deploy/viberpit-daemon.service for the local case.
+# THE REMOTE HOST; the primary (and dobby, a worker since 2026-12-03) run
+# deploy/viberpit-daemon.service from the deploy checkout instead.
 #
 # The endpoint, TLS material and client allowlist all come from
 # /etc/viberpit/viberpit.env — an https:// endpoint with missing TLS files fails

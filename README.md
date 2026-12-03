@@ -137,7 +137,10 @@ sudo cp deploy/viberpit-cert-renew.{service,timer} /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now viberpit-cert-renew.timer
 ```
 
-Open `https://dobby.tail0dd570.ts.net/` on your phone. The server never binds to a public interface.
+Open `https://dobby.tail0dd570.ts.net/` on your phone (substitute your host's tailnet name). The server
+never binds to a public interface. The live deployment instead serves the host-independent
+`https://viberpit.tail0dd570.ts.net` (Tailscale Service `svc:viberpit`) from the primary; see
+`deploy/README.md` § "HTTPS on the tailnet".
 
 #### Development (hot reload)
 

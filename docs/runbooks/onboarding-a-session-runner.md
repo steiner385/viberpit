@@ -8,7 +8,7 @@ Specs:
 
 Placeholders: `<host>` = the new runner's short hostname (e.g. `rocky`), `<cap>` = the `max_sessions` cap for this host,
 `<primary>` / `<primary-tailnet-ip>` = the fleet's primary host (it runs the edge, the primary daemon, Postgres,
-the canonical account store and the fleet CA) and its tailnet IP.
+the canonical account store and the fleet CA) and its tailnet IP — thready (`100.65.135.111`) since 2026-12-03.
 
 > The primary is a role, not a fixed machine. To move it to another host, follow
 > [the primary host migration runbook](primary-host-migration.md).
@@ -280,12 +280,18 @@ host is `VIBERPIT_MOUNT_SOURCE_HOST` (per-path overrides: `VIBERPIT_MOUNT_PATH_S
 - [ ] Mount each account's `cfg/<account>/` from the primary on `<host>`.
 - [ ] Mount the shared `.claude/` from the primary on `<host>`.
 - [ ] Mount unit has retry configured (or autofs); define daemon behavior if mount vanishes mid-turn.
+- [ ] Set the sources in `viberpit-mounts.service.d/source.conf`: `VIBERPIT_MOUNT_SOURCE_HOST=tony@<primary-tailnet-ip>`
+  and, for the archives, which stay on dobby, `VIBERPIT_MOUNT_PATH_SOURCES=/mnt/hdd-storage=tony@100.102.11.121`
+  with `VIBERPIT_MOUNT_OPTIONAL_PATHS=/mnt/hdd-storage`. Do not rely on the script's built-in default source.
 - [ ] Pre-create every mountpoint the script cannot make itself. `bin-viberpit-mounts.sh` runs as
   `tony` and `mkdir`s missing mountpoints, which fails under root-owned `/mnt`:
   `sudo install -d -o tony -g tony /mnt/hdd-storage` (otherwise: `sshfs: bad mount point
   '/mnt/hdd-storage': No such file or directory` and the unit fails).
-- [ ] The host's own key (`tony@<host>`) is in the primary's `~/.ssh/authorized_keys`, and the primary's host
-  key is in `<host>`'s `known_hosts` — the mounts use `BatchMode`-style non-interactive ssh.
+- [ ] The host's own key (`tony@<host>`) is in the primary's `~/.ssh/authorized_keys` (and in dobby's, for the
+  archive mount), and each source's host key is in `tony`'s `known_hosts` on `<host>` **under the IP the
+  drop-in names** — the mounts use `BatchMode`-style non-interactive ssh, and an entry under the hostname
+  alone fails `Host key verification failed`, which sshfs reports as `read: Connection reset by peer`.
+  Check with `ssh -o BatchMode=yes <source-ip> true` as `tony`.
 - [ ] Verify mounts are live: `ls ~/.claude-accounts/cfg/` on `<host>` lists the same accounts as on the primary.
 
 > **A failed mounts unit leaves stale FUSE mounts.** Its `ExecStop` unmounts what it can, but a
@@ -641,7 +647,7 @@ collision must be avoided:
 
 ### What is missing on the primary
 
-**Server cert** — *re-keyed 2026-10-07 on dobby*: the primary's `/etc/viberpit/tls/server.pem` + `server.key` exist
+**Server cert** — *re-keyed 2026-10-07 on dobby, the primary then; every host's is ca3-signed*: the primary's `/etc/viberpit/tls/server.pem` + `server.key` exist
 and are **ca3-signed**. For renewal, mint with Option A above (sign with `ca3.key`, verify with
 `-x509_strict` against `ca-bundle.pem`), then:
 
