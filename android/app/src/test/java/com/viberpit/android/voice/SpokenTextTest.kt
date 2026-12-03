@@ -55,6 +55,24 @@ class SpokenTextTest {
         assertFalse(text.contains("`"))
     }
 
+    private fun said(body: String) = SpokenText.announce(item(PushPayload.PERMISSION_NEEDED, body = body), locked = false)
+
+    @Test fun lonelyAsterisksAreKept() {
+        assertEquals("rm -rf /tmp/*. Approve or deny?", said("rm -rf /tmp/*"))
+        assertEquals("ls *.txt *.md. Approve or deny?", said("ls *.txt *.md"))
+        assertEquals("rm *.log && rm *.tmp. Approve or deny?", said("rm *.log && rm *.tmp"))
+    }
+
+    @Test fun asterisksInsideBacktickSpansAreKept() {
+        assertEquals("Run rm -rf /tmp/* now. Approve or deny?", said("Run `rm -rf /tmp/*` now"))
+        assertEquals("Run find . -name *.o. Approve or deny?", said("Run ```find . -name *.o```"))
+    }
+
+    @Test fun pairedEmphasisIsStripped() {
+        assertEquals("a bold and italic word. Approve or deny?", said("a **bold** and *italic* word"))
+        assertEquals("a b c. Approve or deny?", said("a ~~b~~ c"))
+    }
+
     @Test fun emptyBodyFallsBackToTitle() {
         assertEquals(
             "Bash wants to run. Approve or deny?",

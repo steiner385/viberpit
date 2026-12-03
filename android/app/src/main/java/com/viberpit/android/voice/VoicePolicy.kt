@@ -28,7 +28,8 @@ sealed interface VoiceDecision {
  * One instance per voice loop; [origin] is the server the items came from.
  */
 class VoicePolicy(private val origin: String) {
-    private class PendingReply(val tag: String, val text: String)
+    /** Bound to the exact [item] instance: a refreshed same-tag item is a different question. */
+    private class PendingReply(val item: PushPayload, val text: String)
 
     private var pending: PendingReply? = null
 
@@ -51,13 +52,13 @@ class VoicePolicy(private val origin: String) {
                 if (!item.canReply || tag == null || text.isEmpty()) {
                     VoiceDecision.AskAgain
                 } else {
-                    pending = PendingReply(tag, text)
+                    pending = PendingReply(item, text)
                     VoiceDecision.ConfirmReply(text)
                 }
             }
             VoiceCommand.Send ->
-                if (waiting != null && waiting.tag == tag && item.canReply) {
-                    VoiceDecision.Act(ActionRequest.reply(origin, item.sessionId.orEmpty(), waiting.text, waiting.tag, item.url))
+                if (waiting != null && waiting.item === item && item.canReply) {
+                    VoiceDecision.Act(ActionRequest.reply(origin, item.sessionId.orEmpty(), waiting.text, waiting.item.tag.orEmpty(), item.url))
                 } else {
                     VoiceDecision.AskAgain
                 }

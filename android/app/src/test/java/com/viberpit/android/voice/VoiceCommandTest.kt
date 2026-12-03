@@ -36,6 +36,15 @@ class VoiceCommandTest {
             .forEach { assertEquals(it, VoiceCommand.Unknown, p(it)) }
     }
 
+    @Test fun everyQuestionMarkFormIsUnknown() {
+        listOf("approve？", "approve‽", "approve⁇", "approve¿", "approve⸮", "¿approve", "approve ？", "deny？")
+            .forEach { assertEquals(it, VoiceCommand.Unknown, p(it)) }
+    }
+
+    @Test fun replyMayStillContainFullWidthQuestion() {
+        assertEquals(VoiceCommand.Reply("ready？"), p("reply ready？"))
+    }
+
     @Test fun bareAssentIsUnknown() {
         listOf("yes", "okay", "ok", "sure", "yeah", "go ahead", "", "   ", "...").forEach { assertEquals(it, VoiceCommand.Unknown, p(it)) }
     }

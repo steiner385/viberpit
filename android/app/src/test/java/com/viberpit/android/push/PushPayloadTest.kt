@@ -72,8 +72,20 @@ class PushPayloadTest {
     @Test fun wrongTypesAreTolerated() {
         val p = parse("""{"title":"t","kind":"permission_needed","sessionId":"s1","permId":7,"dangerous":"yes","handBack":1}""")
         assertNull(p.permId)
-        assertFalse(p.dangerous)
+        assertTrue(p.dangerous) // a non-boolean flag on a permission fails closed
         assertFalse(p.canAnswerPermission) // no permId: no Approve/Deny
+    }
+
+    @Test fun permissionWithoutDangerousFailsClosed() {
+        assertTrue(parse("""{"kind":"permission_needed","sessionId":"s1","permId":"p1","tag":"t"}""").dangerous)
+        assertTrue(parse("""{"kind":"permission_needed","dangerous":null}""").dangerous)
+        assertTrue(parse("""{"kind":"permission_needed","dangerous":"false"}""").dangerous)
+    }
+
+    @Test fun explicitFalseStaysFalseAndOtherKindsAreUnaffected() {
+        assertFalse(parse("""{"kind":"permission_needed","dangerous":false}""").dangerous)
+        assertFalse(parse("""{"kind":"needs_input","tag":"t"}""").dangerous)
+        assertFalse(parse("""{"kind":"decision_needed","tag":"t"}""").dangerous)
     }
 
     @Test fun pathNavigatingIdsAreDropped() {

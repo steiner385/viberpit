@@ -30,6 +30,7 @@ sealed interface VoiceCommand {
             "stop listening" to Stop, "voice off" to Stop,
         )
         private val REPLY = Regex("^(?:reply|answer|tell\\s+it)\\b[\\s,:.\\-]*(.*)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        private const val QUESTION_MARKS = "?？¿‽⁇⸮❓❔﹖"
         private val NON_WORD = Regex("[^\\p{L}\\p{N}']+")
         private val NEGATIONS = setOf("no", "not", "never", "nope", "dont", "cant", "wont", "cannot")
 
@@ -40,7 +41,7 @@ sealed interface VoiceCommand {
                 ?.takeIf { text -> text.any { it.isLetterOrDigit() } }
                 ?.let { return Reply(it) }
             // A question is not an instruction ("approve?").
-            if ('?' in raw) return Unknown
+            if (raw.any { it in QUESTION_MARKS }) return Unknown
             val words = raw.lowercase().replace('’', '\'').split(NON_WORD).filter { it.isNotEmpty() }
             if (words.any { it in NEGATIONS || it.endsWith("n't") }) return Unknown
             return PHRASES[words.joinToString(" ")] ?: Unknown

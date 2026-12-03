@@ -69,6 +69,21 @@ class VoicePolicyTest {
         assertFalse(results.any { it is VoiceDecision.Act })
     }
 
+    @Test fun sendAfterASameTagRefreshAsksAgainAndDropsTheReply() {
+        val a = input(tag = "session:s1:needs")
+        val b = input(tag = "session:s1:needs") // the refreshed question: same tag, new instance
+        assertEquals(VoiceDecision.ConfirmReply("X"), policy.decide(a, VoiceCommand.Reply("X"), false))
+        assertEquals(VoiceDecision.AskAgain, policy.decide(b, VoiceCommand.Send, false))
+        // dropped, not merely refused: sending against the original item no longer works either
+        assertEquals(VoiceDecision.AskAgain, policy.decide(a, VoiceCommand.Send, false))
+    }
+
+    @Test fun permissionWithoutDangerousFieldIsRefusedWhenLocked() {
+        val item = PushPayload.parse("""{"kind":"permission_needed","tag":"perm:p1","sessionId":"s1","permId":"p1"}""")!!
+        assertEquals(VoiceDecision.Refuse("That one needs you to unlock."), policy.decide(item, VoiceCommand.Approve, locked = true))
+        assertTrue(policy.decide(item, VoiceCommand.Deny, locked = true) is VoiceDecision.Act)
+    }
+
     @Test fun sendWithoutPendingReplyAsksAgain() {
         assertEquals(VoiceDecision.AskAgain, policy.decide(input(), VoiceCommand.Send, false))
     }
