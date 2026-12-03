@@ -592,6 +592,11 @@ script and the held authority unit can stay (inert). No live config path changed
 
    **GO / NO-GO (owner):** counts and sequences match, the probe passed, every rsync exited 0,
    owners correct. **NO-GO** → on the old primary **release** its Codex authority, then
+   **before any daemon starts there**, check whether step 5 already moved its directories aside
+   (`ls -d /home/tony/*.pre-thready-*`); if so, undo that first (stop its daemon, `rmdir` each
+   empty mountpoint, `mv "/home/tony/$d.pre-thready-20261202" "/home/tony/$d"` for all three). A
+   daemon started over the empty replacement `~/.claude` resumes every session fresh and orphans
+   its transcripts (the 2026-12-03 dobby NO-GO, #3637). Then
    `systemctl enable --now` its daemon, edge, deploy controller and health timer. On the new
    primary, if the copies were already moved into place, move them back first so the mountpoints
    are empty again:
@@ -642,8 +647,15 @@ script and the held authority unit can stay (inert). No live config path changed
    - **Every host:** `VIBERPIT_CODEX_AUTHORITY_ENDPOINT` (runner env, and the new primary's edge
      env) → `https://thready.tail0dd570.ts.net:8442`.
 
-   After installing, re-run the step-4 key check of stage 2 against each host's live
-   `/etc/viberpit/*.env` (the old primary's unused edge `viberpit.env` is exempt). On the new
+   After installing, re-run the step-4 key check of stage 2 against the env files each host's
+   units actually **load**, not the `/etc/viberpit/*.env` glob. On the new primary and the other
+   workers, list them with
+   `for u in $(systemctl list-unit-files 'viberpit*' --no-legend | awk '{print $1}'); do systemctl show -p EnvironmentFiles --value "$u"; done | awk 'NF{print $1}' | sed 's/^-//' | sort -u`.
+   On the old primary, check only its worker daemon's `daemon.env` and `codex-runner.env` (its
+   `daemon-endpoint.env` is its own bind and its edge `viberpit.env` is unused). A stray, unloaded
+   file is not live config: rocky keeps an old copy of dobby's `daemon.env`
+   (`VIBERPIT_SESSIOND_ENDPOINT=…dobby…`) that its daemon never reads, and the glob rolled back
+   the 2026-12-03 attempt 4 after the subscription was dropped. On the new
    primary, `systemctl show -p EnvironmentFiles --value viberpit-daemon.service` must list
    `/etc/viberpit/daemon-endpoint.env`, `/etc/viberpit/daemon.env` **and**
    `/etc/viberpit/codex-runner.env`; a missing one → fix the drop-in names before step 6.
