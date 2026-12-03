@@ -12,6 +12,7 @@ import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import com.viberpit.android.R
 import com.viberpit.android.web.WebHostActivity
+import com.viberpit.android.widget.WidgetWork
 import kotlinx.coroutines.launch
 
 /**
@@ -184,7 +185,8 @@ class NotificationRenderer(
 
         /**
          * Makes the renderer the [PushMessageSink]. A payload is shown only for a server this phone
-         * is registered with ([renders]); anything else is dropped.
+         * is registered with ([renders]); anything else is dropped. A push for the active server
+         * also refreshes the home-screen widget ([WidgetWork.onPush]).
          */
         fun install(context: Context) {
             val app = context.applicationContext
@@ -192,6 +194,7 @@ class NotificationRenderer(
             PushMessageSink.current = PushMessageSink { origin, json ->
                 val payload = PushPayload.parse(json) ?: return@PushMessageSink
                 PushRegistrar.scope.launch {
+                    WidgetWork.onPush(app, origin)
                     if (renders(PushRecordStore.get(app).get(origin))) renderer.render(origin, payload)
                 }
             }

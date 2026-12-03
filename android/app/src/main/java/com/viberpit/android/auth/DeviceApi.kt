@@ -39,7 +39,7 @@ class DeviceApi(
      */
     suspend fun nativeAppFlag(origin: String, key: String): Boolean? = try {
         when (val r = config(origin)) {
-            is Outcome.Ok -> nativeApp(r.json)?.optBoolean(key, false) == true
+            is Outcome.Ok -> flag(r.json, key)
             else -> null
         }
     } catch (e: CancellationException) {
@@ -88,5 +88,8 @@ class DeviceApi(
 
         /** The `nativeApp` object of a `/api/config` body (null when absent); callers read their own keys from it. */
         fun nativeApp(config: JSONObject): JSONObject? = config.optJSONObject("nativeApp")
+
+        /** Boolean [key] of a readable config's `nativeApp` (missing = false); [nativeAppFlag] for callers that need no other outcome. */
+        fun flag(config: JSONObject, key: String): Boolean = nativeApp(config)?.optBoolean(key, false) == true
     }
 }

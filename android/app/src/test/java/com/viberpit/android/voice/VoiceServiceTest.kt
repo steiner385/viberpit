@@ -403,9 +403,21 @@ class VoiceServiceTest {
                 "org.unifiedpush.android.connector.internal.RaiseToForegroundService",
                 "org.unifiedpush.android.connector.internal.MessagingReceiverImpl",
                 "androidx.profileinstaller.ProfileInstallReceiver",
+                // Glance and WorkManager (Plan 4 widget), each bound only by the system (pinned below).
+                "androidx.glance.appwidget.GlanceRemoteViewsService",
+                "androidx.work.impl.background.systemjob.SystemJobService",
+                "androidx.work.impl.diagnostics.DiagnosticsReceiver",
             ),
             exported,
         )
+        for ((name, permission) in mapOf(
+            "androidx.glance.appwidget.GlanceRemoteViewsService" to "android.permission.BIND_REMOTEVIEWS",
+            "androidx.work.impl.background.systemjob.SystemJobService" to "android.permission.BIND_JOB_SERVICE",
+            "androidx.work.impl.diagnostics.DiagnosticsReceiver" to "android.permission.DUMP",
+            "androidx.profileinstaller.ProfileInstallReceiver" to "android.permission.DUMP",
+        )) {
+            assertEquals(name, permission, components.getValue(name).getAttributeNS(ns, "permission"))
+        }
         val tile = components.getValue("com.viberpit.android.voice.VoiceTileService")
         assertEquals("android.permission.BIND_QUICK_SETTINGS_TILE", tile.getAttributeNS(ns, "permission"))
 
