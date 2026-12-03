@@ -103,8 +103,9 @@ notification for a followed session.
     lifecycle fan-in) lands.
   - Headset push-to-talk is best-effort: on API 36 the media session only receives keys while the
     app is the active player. Starting voice from a headset while the service is stopped is
-    deferred. With nothing to talk back to (no item being handled or recently read out), play/pause
-    is passed through to the music app.
+    deferred. With nothing to talk back to (no item being handled or recently read out), the voice
+    loop declines play/pause; whether Android then hands the key to the music app is not verified
+    (the framework may simply drop it while our session is active), so this is on the phone list.
   - The web's Follow/Voice labels are page memory and can be stale after a reload or after a
     tile/notification stop.
   - The device watch snapshot exposes every session's id and status to a device token (a 3-key

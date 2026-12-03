@@ -396,8 +396,8 @@ class VoiceStopReceiver : BroadcastReceiver() {
 
 /**
  * The headset button: one press (key down, not its repeats) is one push-to-talk. Other keys are
- * not ours, and neither is play/pause while the loop has nothing to talk back to: returning false
- * lets it through to the user's music app.
+ * not ours, and neither is play/pause while the loop has nothing to talk back to: we return false
+ * (decline it). Whether the framework then re-dispatches it to the user's music app is unverified.
  */
 internal class HeadsetCallback(
     private val hasTarget: () -> Boolean,
