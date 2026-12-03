@@ -351,9 +351,10 @@ export interface ConfigInfo {
    * Native-app (Android) support. Absent on a server that predates it — the
    * shell then shows an "update the server" banner. `voiceWatch`: the server
    * serves the device watch the app's voice loop and session follow run on
-   * (absent on a server that predates it).
+   * (absent on a server that predates it). `share`: the SPA takes a shared payload
+   * over the bridge (Plan 4; absent on an older server).
    */
-  nativeApp?: { apiLevel: number; deviceTokens: boolean; deviceTokenMaxDays: number; voiceWatch?: boolean }
+  nativeApp?: { apiLevel: number; deviceTokens: boolean; deviceTokenMaxDays: number; voiceWatch?: boolean; share?: boolean }
 }
 
 export function useConfig() {

@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import { toast } from 'sonner'
@@ -655,5 +656,16 @@ describe('DispatchBar — a shared payload (share request)', () => {
     expect(screen.getAllByRole('img')).toHaveLength(MAX_IMAGES)
     await waitFor(() => expect(toast).toHaveBeenCalledTimes(1))
     expect(vi.mocked(toast).mock.calls[0][0]).toMatch(/2 files not attached/)
+  })
+
+  it('adopts a share request\'s chips exactly once under StrictMode', async () => {
+    const onDispatchRequestHandled = vi.fn()
+    const request: DispatchRequest = { kind: 'share', text: 'see',
+      attachments: [{ id: 'a1', mime: 'image/png', name: 'one.png' }, { id: 'a2', mime: 'image/png', name: 'two.png' }] }
+    render(<StrictMode><DispatchBar {...makeProps({ onDispatchRequestHandled })} dispatchRequest={request} /></StrictMode>)
+    expect(screen.getAllByRole('img').map((i) => i.getAttribute('alt'))).toEqual(['one.png', 'two.png'])
+    expect((screen.getByRole('textbox', { name: /new session prompt/i }) as HTMLTextAreaElement).value).toBe('see')
+    await waitFor(() => expect(onDispatchRequestHandled).toHaveBeenCalled())
+    expect(toast).not.toHaveBeenCalled()
   })
 })

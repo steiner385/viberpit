@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useConfig } from '@/api/hooks'
 import { getNativeBridge } from './bridge'
+import { hasNativeCapability, resetCapabilitiesForTests } from './capabilities'
 
 export interface NativeVoice {
   /** The bridge exists, it reports `"voice"`, and the server serves the watch (`nativeApp.voiceWatch`). */
@@ -19,27 +20,6 @@ export interface NativeVoice {
   unfollow(): Promise<void>
 }
 
-/** One answer per page load once the shell said yes; a no or a failure is asked again. */
-let voiceCapability: Promise<boolean> | null = null
-
-function hasVoiceCapability(): Promise<boolean> {
-  const bridge = getNativeBridge()
-  if (!bridge) return Promise.resolve(false)
-  if (voiceCapability) return voiceCapability
-  const asked = bridge.capabilities()
-    .then((raw) => {
-      const caps = JSON.parse(raw) as unknown
-      return Array.isArray(caps) && caps.includes('voice')
-    })
-    .catch(() => false)
-    .then((yes) => {
-      if (!yes && voiceCapability === asked) voiceCapability = null
-      return yes
-    })
-  voiceCapability = asked
-  return asked
-}
-
 /** Page-wide so every menu and the settings button agree. */
 let state = { followedId: null as string | null, voiceOn: false }
 const listeners = new Set<() => void>()
@@ -56,7 +36,7 @@ function subscribe(listener: () => void) {
 
 /** Test seam: forget the capability answer and the page's follow / voice state. */
 export function resetNativeVoiceForTests(): void {
-  voiceCapability = null
+  resetCapabilitiesForTests()
   state = { followedId: null, voiceOn: false }
 }
 
@@ -103,7 +83,7 @@ export function useNativeVoice(): NativeVoice {
   useEffect(() => {
     if (!served) return
     let live = true
-    void hasVoiceCapability().then((yes) => { if (live) setCapable(yes) })
+    void hasNativeCapability('voice').then((yes) => { if (live) setCapable(yes) })
     return () => { live = false }
   }, [served])
 

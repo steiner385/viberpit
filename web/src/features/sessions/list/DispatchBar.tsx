@@ -10,7 +10,7 @@ import {
 } from '@/api/types'
 import { engineReasonLabel, hostDispatchable, type HostEngineState } from '@/api/fleet'
 import { getLastRepo, setLastRepo } from '@/lib/lastRepo'
-import { getPreferredEngine, setPreferredEngine } from '@/lib/enginePreference'
+import { dispatchEngine, getPreferredEngine, setPreferredEngine } from '@/lib/enginePreference'
 import { getDispatchToggle, setDispatchToggle } from '@/lib/dispatchToggles'
 import { caretLineEdges } from '@/lib/caretLineEdges'
 import { DISPATCH_PROMPT_ID } from '@/lib/detachKeyGuard'
@@ -249,10 +249,7 @@ export function DispatchBar({
   // (Codex uninstalled, credential authority removed) can never be honoured —
   // an `available: false` engine falls back to Claude Code every render rather
   // than only on the mount that happened to notice.
-  const engine: AgentEngine =
-    engineChoice && engines.some((e) => e.engine === engineChoice && e.available)
-      ? engineChoice
-      : DEFAULT_AGENT_ENGINE
+  const engine = dispatchEngine(engineChoice, engines)
   const engineOffer = engines.find((e) => e.engine === engine)
   const capabilities = engineOffer?.capabilities
   // Below `engine`: the attachment allowlist is engine-aware (Codex has no

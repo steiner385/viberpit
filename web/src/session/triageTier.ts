@@ -86,5 +86,10 @@ export function triageRank(session: Session): number {
  * A snoozed session is out of the list and must not nag, so it never counts.
  */
 export function needsYouCount(sessions: readonly Session[]): number {
-  return sessions.reduce((n, s) => n + (!isSnoozed(s) && triageTier(s) === 'needs-you' ? 1 : 0), 0)
+  return sessions.reduce((n, s) => n + (needsYou(s) ? 1 : 0), 0)
+}
+
+/** Is this session waiting on a human — the one rule {@link needsYouCount} counts. */
+export function needsYou(s: Session): boolean {
+  return !isSnoozed(s) && triageTier(s) === 'needs-you'
 }
