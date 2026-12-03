@@ -98,6 +98,8 @@ vi.mock('@/api/hooks', () => ({
   useStageModels: () => ({ data: undefined, isLoading: false, isError: false }),
   useCapacity: () => ({ data: undefined, isLoading: false, isError: false }),
   useCapacityBinding: () => ({ data: undefined }),
+  // The Sessions badge's server summary; not loaded, so the badge uses the local count.
+  useSessionAttention: () => ({ data: undefined }),
   useReauthAccount: vi.fn(() => NOOP),
   useReauthStatus: vi.fn(() => ({ data: { state: 'idle', message: null, startedAt: null }, isLoading: false })),
   useCancelReauth: vi.fn(() => NOOP),

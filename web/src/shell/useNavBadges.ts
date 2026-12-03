@@ -1,6 +1,8 @@
 import { automationTier } from '@/features/delivery/automationTier'
 import type { NavBadgeKey, NavDef } from './navDefs'
-import { useAccounts, useSessions, useAutomations, useCapacityBinding, useDecisions, useTriage } from '@/api/hooks'
+import {
+  useAccounts, useSessions, useSessionAttention, useAutomations, useCapacityBinding, useDecisions, useTriage,
+} from '@/api/hooks'
 import { useDeployState } from '@/lib/deployState'
 import { isBackgroundSession } from '@/session/backgroundSessions'
 import { needsYouCount } from '@/session/triageTier'
@@ -33,7 +35,11 @@ export type NavBadges = Record<NavBadgeKey, boolean | AttentionCount | undefined
  * human (`needsYouCount` — the `needs-you` tier of the same triage read the
  * card pill and group header use). Quiet maintenance sessions are excluded:
  * they live in the Background scope precisely so they do not draw the eye, and
- * one that needs a human lifts into Active and is counted then.
+ * one that needs a human lifts into Active and is counted then. The number comes
+ * from the server (`useSessionAttention`), the one the Android widget shows too;
+ * until it first loads, the local `needsYouCount` stands in — the same rule,
+ * locked to the server's by `session/triage-parity.json` — so the badge never
+ * flashes empty.
  *
  * `roadmap` is the Inbox queue: proposals and decisions awaiting a human.
  *
@@ -53,6 +59,7 @@ export type NavBadges = Record<NavBadgeKey, boolean | AttentionCount | undefined
  */
 export function useNavBadges(): NavBadges {
   const { data: sessions = [] } = useSessions()
+  const { data: attention } = useSessionAttention()
   const { data: automationsData = [], isError: automationsError } = useAutomations({ poll: true })
   const { data: accounts = [] } = useAccounts()
   // Deliberately UNSCOPED and ungated, unlike the Roadmap column's copy
@@ -85,7 +92,9 @@ export function useNavBadges(): NavBadges {
     (a) => a.status === 'needs-reauth' || a.status === 'needs-relogin' || a.status === 'org-denied',
   )
 
-  const queue = needsYouCount(sessions.filter((s) => !isBackgroundSession(s)))
+  const queue = typeof attention?.needsYou === 'number'
+    ? attention.needsYou
+    : needsYouCount(sessions.filter((s) => !isBackgroundSession(s)))
   const inbox = pendingProposals([...proposals, ...decisions]).length
   return {
     sessions: queue > 0 ? { count: queue, attention: true } : undefined,

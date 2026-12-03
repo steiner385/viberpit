@@ -349,6 +349,10 @@ DEVICE_ROUTE_ALLOW: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("GET", r"/api/push/config"),
         ("POST", r"/api/push/subscribe"),
         ("DELETE", r"/api/push/subscribe"),
+        # The needs-you summary for the home-screen widget (Android plan 4, Task 1A):
+        # counts plus at most one session id, never titles. The web badge reads it too.
+        # The full list (`GET /api/sessions`) stays off this list.
+        ("GET", r"/api/sessions/attention"),
     ]
 )
 

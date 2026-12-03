@@ -1,0 +1,1058 @@
+{
+  "_doc": "Parity fixture for the needs-you triage rule. The web copy (web/src/session/triageTier.ts + statusTier.ts + backgroundSessions.ts) and the server copy (server/sessions/triage.py) are both tested against every case: web/src/session/triageTier.parity.test.ts and server/tests/test_triage_parity.py. `tier` is the triage tier, `background` is isBackgroundSession, `needsYou` is whether the Sessions badge counts it. `expectedCounts` is GET /api/sessions/attention over every case's session.",
+  "expectedCounts": {
+    "needsYou": 13,
+    "working": 9,
+    "waiting": 8,
+    "onlyNeedsYouSessionId": null
+  },
+  "cases": [
+    {
+      "name": "status in_progress is busy",
+      "session": {
+        "id": "case-001",
+        "status": "in_progress",
+        "prs": []
+      },
+      "tier": "busy",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "status working is busy",
+      "session": {
+        "id": "case-002",
+        "status": "working",
+        "prs": []
+      },
+      "tier": "busy",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "status retrying is busy",
+      "session": {
+        "id": "case-003",
+        "status": "retrying",
+        "prs": []
+      },
+      "tier": "busy",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "status condensing is busy",
+      "session": {
+        "id": "case-004",
+        "status": "condensing",
+        "prs": []
+      },
+      "tier": "busy",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "status ready_review needs you",
+      "session": {
+        "id": "case-005",
+        "status": "ready_review",
+        "prs": []
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "status waiting_input needs you",
+      "session": {
+        "id": "case-006",
+        "status": "waiting_input",
+        "prs": []
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "status waiting_question needs you",
+      "session": {
+        "id": "case-007",
+        "status": "waiting_question",
+        "prs": []
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "status handed_back needs you",
+      "session": {
+        "id": "case-008",
+        "status": "handed_back",
+        "prs": []
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "status pending_approval needs you",
+      "session": {
+        "id": "case-009",
+        "status": "pending_approval",
+        "prs": []
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "status done is your turn",
+      "session": {
+        "id": "case-010",
+        "status": "done",
+        "prs": []
+      },
+      "tier": "your-turn",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "status idle is your turn",
+      "session": {
+        "id": "case-011",
+        "status": "idle",
+        "prs": []
+      },
+      "tier": "your-turn",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "status complete is complete",
+      "session": {
+        "id": "case-012",
+        "status": "complete",
+        "prs": []
+      },
+      "tier": "complete",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "status ended is complete",
+      "session": {
+        "id": "case-013",
+        "status": "ended",
+        "prs": []
+      },
+      "tier": "complete",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "status waiting_external is waiting",
+      "session": {
+        "id": "case-014",
+        "status": "waiting_external",
+        "prs": []
+      },
+      "tier": "waiting",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "status queued is waiting",
+      "session": {
+        "id": "case-015",
+        "status": "queued",
+        "prs": []
+      },
+      "tier": "waiting",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "status needs_attention is error",
+      "session": {
+        "id": "case-016",
+        "status": "needs_attention",
+        "prs": []
+      },
+      "tier": "error",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "status limited is error",
+      "session": {
+        "id": "case-017",
+        "status": "limited",
+        "prs": []
+      },
+      "tier": "error",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "an unknown status falls back to waiting",
+      "session": {
+        "id": "case-018",
+        "status": "teleporting",
+        "prs": []
+      },
+      "tier": "waiting",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "archived is terminal but has no row: falls back to waiting",
+      "session": {
+        "id": "case-019",
+        "status": "archived",
+        "prs": []
+      },
+      "tier": "waiting",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "liveness stale demotes a working session",
+      "session": {
+        "id": "case-020",
+        "status": "in_progress",
+        "prs": [],
+        "liveness": "stale"
+      },
+      "tier": "unreachable",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "liveness unknown demotes a needs-you session out of the count",
+      "session": {
+        "id": "case-021",
+        "status": "waiting_input",
+        "prs": [],
+        "liveness": "unknown"
+      },
+      "tier": "unreachable",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "liveness dead never demotes a terminal status",
+      "session": {
+        "id": "case-022",
+        "status": "complete",
+        "prs": [],
+        "liveness": "dead"
+      },
+      "tier": "complete",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "liveness stale never demotes archived (terminal)",
+      "session": {
+        "id": "case-023",
+        "status": "archived",
+        "prs": [],
+        "liveness": "stale"
+      },
+      "tier": "waiting",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "liveness fresh changes nothing",
+      "session": {
+        "id": "case-024",
+        "status": "waiting_input",
+        "prs": [],
+        "liveness": "fresh"
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "liveness outranks the restart relabel",
+      "session": {
+        "id": "case-025",
+        "status": "idle",
+        "prs": [],
+        "liveness": "stale",
+        "interruptedByRestart": true
+      },
+      "tier": "unreachable",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "restart relabels idle as needs you",
+      "session": {
+        "id": "case-026",
+        "status": "idle",
+        "prs": [],
+        "interruptedByRestart": true
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "restart relabels needs_attention as needs you",
+      "session": {
+        "id": "case-027",
+        "status": "needs_attention",
+        "prs": [],
+        "interruptedByRestart": true
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "restart never relabels a live turn",
+      "session": {
+        "id": "case-028",
+        "status": "in_progress",
+        "prs": [],
+        "interruptedByRestart": true
+      },
+      "tier": "busy",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "restart never relabels done",
+      "session": {
+        "id": "case-029",
+        "status": "done",
+        "prs": [],
+        "interruptedByRestart": true
+      },
+      "tier": "your-turn",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "restart wins over the usage stall",
+      "session": {
+        "id": "case-030",
+        "status": "needs_attention",
+        "prs": [],
+        "interruptedByRestart": true,
+        "usageStalled": true
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "usage stall parks needs_attention as waiting",
+      "session": {
+        "id": "case-031",
+        "status": "needs_attention",
+        "prs": [],
+        "usageStalled": true
+      },
+      "tier": "waiting",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "usage stall parks limited as waiting",
+      "session": {
+        "id": "case-032",
+        "status": "limited",
+        "prs": [],
+        "usageStalled": true
+      },
+      "tier": "waiting",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "usage stall never touches a live turn",
+      "session": {
+        "id": "case-033",
+        "status": "in_progress",
+        "prs": [],
+        "usageStalled": true
+      },
+      "tier": "busy",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "detached with a merged PR is complete, even from needs_attention",
+      "session": {
+        "id": "case-034",
+        "status": "needs_attention",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "merged",
+            "checks": "passing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false,
+            "merged": true
+          }
+        ],
+        "pausedReason": "automation_ownership_stale"
+      },
+      "tier": "complete",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "detached with an auto-merge-armed PR is complete",
+      "session": {
+        "id": "case-035",
+        "status": "idle",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "passing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": true,
+            "in_merge_queue": false
+          }
+        ],
+        "pausedReason": "automation_ownership_stale"
+      },
+      "tier": "complete",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "detached with a PR in the merge queue is complete",
+      "session": {
+        "id": "case-036",
+        "status": "done",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "passing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": true
+          }
+        ],
+        "pausedReason": "automation_ownership_stale"
+      },
+      "tier": "complete",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "detached delivered overrides ANY status, even a needs-you one",
+      "session": {
+        "id": "case-037",
+        "status": "waiting_input",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "merged",
+            "checks": "passing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ],
+        "pausedReason": "automation_ownership_stale"
+      },
+      "tier": "complete",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "detached: a merged PR wins over a failing sibling",
+      "session": {
+        "id": "case-038",
+        "status": "done",
+        "prs": [
+          {
+            "number": 7,
+            "url": "https://github.com/o/r/pull/7",
+            "state": "open",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          },
+          {
+            "number": 8,
+            "url": "https://github.com/o/r/pull/8",
+            "state": "merged",
+            "checks": "passing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ],
+        "pausedReason": "automation_ownership_stale"
+      },
+      "tier": "complete",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "detached: an armed DRAFT is not delivered",
+      "session": {
+        "id": "case-039",
+        "status": "idle",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "draft",
+            "checks": "passing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": true,
+            "auto_merge_enabled": true,
+            "in_merge_queue": false
+          }
+        ],
+        "pausedReason": "automation_ownership_stale"
+      },
+      "tier": "your-turn",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "detached at rest with no PR demotes complete to your turn",
+      "session": {
+        "id": "case-040",
+        "status": "complete",
+        "prs": [],
+        "pausedReason": "automation_ownership_stale"
+      },
+      "tier": "your-turn",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "detached at rest with an open unarmed PR is your turn",
+      "session": {
+        "id": "case-041",
+        "status": "done",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "passing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ],
+        "pausedReason": "automation_ownership_stale"
+      },
+      "tier": "your-turn",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "detached at rest with a failing open PR is error",
+      "session": {
+        "id": "case-042",
+        "status": "done",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ],
+        "pausedReason": "automation_ownership_stale"
+      },
+      "tier": "error",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "detached needs_attention with nothing delivered stays error",
+      "session": {
+        "id": "case-043",
+        "status": "needs_attention",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "passing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ],
+        "pausedReason": "automation_ownership_stale"
+      },
+      "tier": "error",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "not detached: a merged PR leaves needs_attention as error",
+      "session": {
+        "id": "case-044",
+        "status": "needs_attention",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "merged",
+            "checks": "passing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ]
+      },
+      "tier": "error",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "failing open PR lifts done to error",
+      "session": {
+        "id": "case-045",
+        "status": "done",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ]
+      },
+      "tier": "error",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "failing open PR lifts complete to error",
+      "session": {
+        "id": "case-046",
+        "status": "complete",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ]
+      },
+      "tier": "error",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "failing draft PR lifts idle to error",
+      "session": {
+        "id": "case-047",
+        "status": "idle",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "draft",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": true,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ]
+      },
+      "tier": "error",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "a closed PR's frozen red never lifts",
+      "session": {
+        "id": "case-048",
+        "status": "done",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "closed",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ]
+      },
+      "tier": "your-turn",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "a merged PR's frozen red never lifts complete",
+      "session": {
+        "id": "case-049",
+        "status": "complete",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "merged",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ]
+      },
+      "tier": "complete",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "a green PR leaves done at your turn",
+      "session": {
+        "id": "case-050",
+        "status": "done",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "passing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ]
+      },
+      "tier": "your-turn",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "failing PR never overrides needs you",
+      "session": {
+        "id": "case-051",
+        "status": "waiting_input",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ]
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "failing PR never overrides the restart relabel",
+      "session": {
+        "id": "case-052",
+        "status": "idle",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ],
+        "interruptedByRestart": true
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "failing PR never overrides waiting (an agent watches it)",
+      "session": {
+        "id": "case-053",
+        "status": "waiting_external",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ]
+      },
+      "tier": "waiting",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "failing PR never overrides busy",
+      "session": {
+        "id": "case-054",
+        "status": "in_progress",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ]
+      },
+      "tier": "busy",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "a snoozed needs-you session is not counted",
+      "session": {
+        "id": "case-055",
+        "status": "waiting_input",
+        "prs": [],
+        "snooze": {
+          "at": "2026-11-06T00:00:00Z",
+          "until": null,
+          "reason": "waiting on deploy",
+          "by": "user"
+        }
+      },
+      "tier": "needs-you",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "an explicit null snooze is not snoozed",
+      "session": {
+        "id": "case-056",
+        "status": "handed_back",
+        "prs": [],
+        "snooze": null
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "maintenance busy is background",
+      "session": {
+        "id": "case-057",
+        "status": "in_progress",
+        "prs": [],
+        "workClass": "maintenance"
+      },
+      "tier": "busy",
+      "needsYou": false,
+      "background": true
+    },
+    {
+      "name": "maintenance waiting is background",
+      "session": {
+        "id": "case-058",
+        "status": "waiting_external",
+        "prs": [],
+        "workClass": "maintenance"
+      },
+      "tier": "waiting",
+      "needsYou": false,
+      "background": true
+    },
+    {
+      "name": "maintenance queued is background",
+      "session": {
+        "id": "case-059",
+        "status": "queued",
+        "prs": [],
+        "workClass": "maintenance"
+      },
+      "tier": "waiting",
+      "needsYou": false,
+      "background": true
+    },
+    {
+      "name": "maintenance complete is background",
+      "session": {
+        "id": "case-060",
+        "status": "complete",
+        "prs": [],
+        "workClass": "maintenance"
+      },
+      "tier": "complete",
+      "needsYou": false,
+      "background": true
+    },
+    {
+      "name": "maintenance at needs-you is foreground and counted",
+      "session": {
+        "id": "case-061",
+        "status": "waiting_input",
+        "prs": [],
+        "workClass": "maintenance"
+      },
+      "tier": "needs-you",
+      "needsYou": true,
+      "background": false
+    },
+    {
+      "name": "maintenance at your-turn (stalled) is foreground",
+      "session": {
+        "id": "case-062",
+        "status": "done",
+        "prs": [],
+        "workClass": "maintenance"
+      },
+      "tier": "your-turn",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "maintenance with a failing PR lifts to foreground",
+      "session": {
+        "id": "case-063",
+        "status": "complete",
+        "prs": [
+          {
+            "number": 1,
+            "url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "checks": "failing",
+            "title": "t",
+            "deployed": false,
+            "is_draft": false,
+            "auto_merge_enabled": false,
+            "in_merge_queue": false
+          }
+        ],
+        "workClass": "maintenance"
+      },
+      "tier": "error",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "maintenance on an unreachable host is foreground",
+      "session": {
+        "id": "case-064",
+        "status": "in_progress",
+        "prs": [],
+        "workClass": "maintenance",
+        "liveness": "stale"
+      },
+      "tier": "unreachable",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "maintenance detached-complete with no PR is your turn, foreground",
+      "session": {
+        "id": "case-065",
+        "status": "complete",
+        "prs": [],
+        "workClass": "maintenance",
+        "pausedReason": "automation_ownership_stale"
+      },
+      "tier": "your-turn",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "development busy is foreground",
+      "session": {
+        "id": "case-066",
+        "status": "in_progress",
+        "prs": [],
+        "workClass": "development"
+      },
+      "tier": "busy",
+      "needsYou": false,
+      "background": false
+    },
+    {
+      "name": "no workClass is foreground (fail visible)",
+      "session": {
+        "id": "case-067",
+        "status": "in_progress",
+        "prs": []
+      },
+      "tier": "busy",
+      "needsYou": false,
+      "background": false
+    }
+  ]
+}

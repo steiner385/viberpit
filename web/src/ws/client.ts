@@ -987,6 +987,11 @@ export class SessionSocket {
       this._unknownStatusIds.add(sessionId)
       void qc.invalidateQueries({ queryKey: QK.sessions })
     }
+    // The list below is patched in place, but the Sessions badge reads the server's
+    // summary (`QK.sessionAttention`), which a patch cannot reach — so a status frame
+    // refetches it. `cancelRefetch: false` coalesces a burst of frames into the one
+    // fetch already in flight instead of restarting it per frame.
+    void qc.invalidateQueries({ queryKey: QK.sessionAttention, exact: true }, { cancelRefetch: false })
     qc.setQueryData<Session[]>(QK.sessions, (old) => {
       if (!old) return old
       return old.map((s) => {

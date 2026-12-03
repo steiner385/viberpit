@@ -18,7 +18,7 @@ import {
 import { DEFAULT_AGENT_ENGINE } from './types'
 import type {
   ParityMatrix, LiftConnectorResult,
-  McpStatusRow, McpServerState, Account, Session, ReauthState, ArchivedSession, DeleteState, AdoptionCandidate, AdoptOutcome, ModelOption, BatchResult,
+  McpStatusRow, McpServerState, Account, Session, SessionAttention, ReauthState, ArchivedSession, DeleteState, AdoptionCandidate, AdoptOutcome, ModelOption, BatchResult,
   DeployStatusResponse, PendingDeploy, DeployProgress, PipelinePr, StageModel, CheckInsights,
   DaemonHealth, DeviceCodeState, McpAuthState, AgentEngine, AgentCapabilities, EngineOffer,
   LibrarySkill, LibraryCommand, PluginBrowseQuery,
@@ -106,6 +106,10 @@ export const QK = {
   models: (engine: AgentEngine = DEFAULT_AGENT_ENGINE, account?: string | null) =>
     ['models', engine, account ?? null] as const,
   sessions: ['sessions'] as const,
+  // Nested under `sessions` ON PURPOSE: every `invalidateQueries({ queryKey:
+  // QK.sessions })` prefix-matches it, so the badge's summary refreshes wherever the
+  // list does without each mutation naming it.
+  sessionAttention: ['sessions', 'attention'] as const,
   archived: ['archived-sessions'] as const,
   adoptable: ['adoptable-sessions'] as const,
   config: ['config'] as const,
@@ -280,6 +284,20 @@ export function useSessions() {
     return [...(query.data ?? []), ...pending]
   }, [query.data, pending])
   return { ...query, data }
+}
+
+/**
+ * The Sessions badge's number, from the server (`GET /api/sessions/attention`) — the
+ * same endpoint and rule the Android widget reads, so the two never disagree. Polled
+ * like the list; a session status frame invalidates it too (ws/client.ts).
+ */
+export function useSessionAttention() {
+  return useQuery<SessionAttention>({
+    queryKey: QK.sessionAttention,
+    queryFn: () => api.get<SessionAttention>('/sessions/attention'),
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+  })
 }
 
 /** Tell the server to (re)generate summaries only while the sessions list is on-screen. */
