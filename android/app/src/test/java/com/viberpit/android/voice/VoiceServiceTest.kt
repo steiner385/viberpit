@@ -396,6 +396,8 @@ class VoiceServiceTest {
             setOf(
                 "com.viberpit.android.web.WebHostActivity",
                 "com.viberpit.android.voice.VoiceTileService",
+                // The share target: untrusted input, validated by ShareIntake (see ShareActivityTest).
+                "com.viberpit.android.share.ShareActivity",
                 // Libraries, unchanged by this app: UnifiedPush's distributor entry points and
                 // the profile installer (behind android.permission.DUMP).
                 "org.unifiedpush.android.connector.internal.RaiseToForegroundService",

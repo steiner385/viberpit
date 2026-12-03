@@ -118,6 +118,8 @@ class NativeBridge(
             val fileIndex = decimal(args.opt(1), ShareLimits.MAX_FILES - 1L)?.toInt() ?: throw BadArgument("invalid file index")
             val offset = decimal(args.opt(2), ShareLimits.MAX_FILE_BYTES) ?: throw BadArgument("invalid offset")
             val chunk = inbox.readChunk(serverOrigin, shareId, fileIndex, offset) ?: throw BadArgument("unknown share")
+            // The contract's chunk size bounds every reply, whatever the inbox hands back.
+            if (chunk.size > ShareLimits.CHUNK_BYTES) throw BadArgument("chunk too large")
             // The basic encoder never wraps lines (android.util.Base64.NO_WRAP's behaviour).
             Base64.getEncoder().encodeToString(chunk)
         }

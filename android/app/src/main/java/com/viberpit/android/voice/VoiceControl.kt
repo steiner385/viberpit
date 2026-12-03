@@ -13,7 +13,6 @@ import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TokenLookup
 import com.viberpit.android.push.ActionClient
 import com.viberpit.android.server.ServerStore
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -273,15 +272,9 @@ object VoiceControl {
      * [VoiceSupport.ServerTooOld]; any failure (a 401 included, which this read never acts on) is
      * [VoiceSupport.Unknown].
      */
-    suspend fun support(api: DeviceApi, origin: String): VoiceSupport = try {
-        when (val r = api.config(origin)) {
-            is DeviceApi.Outcome.Ok ->
-                if (DeviceApi.nativeApp(r.json)?.optBoolean("voiceWatch", false) == true) VoiceSupport.Supported else VoiceSupport.ServerTooOld
-            else -> VoiceSupport.Unknown
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        VoiceSupport.Unknown
+    suspend fun support(api: DeviceApi, origin: String): VoiceSupport = when (api.nativeAppFlag(origin, "voiceWatch")) {
+        true -> VoiceSupport.Supported
+        false -> VoiceSupport.ServerTooOld
+        null -> VoiceSupport.Unknown
     }
 }

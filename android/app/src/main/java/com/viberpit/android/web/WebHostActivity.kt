@@ -51,8 +51,10 @@ import com.viberpit.android.push.PushRegistrar
 import com.viberpit.android.push.PushState
 import com.viberpit.android.push.UnifiedPushConnector
 import com.viberpit.android.server.ServerStore
+import com.viberpit.android.share.FileShareInbox
 import com.viberpit.android.ui.PushStatusBanner
 import com.viberpit.android.ui.openNtfyListing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -75,6 +77,10 @@ class WebHostActivity : ComponentActivity() {
     private lateinit var errorView: TextView
     private val fileChooser = FileChooser(this)
     private val revalidation = RevalidationThrottle()
+    private val shareInbox by lazy { FileShareInbox.get(applicationContext) }
+
+    /** The share the current page was last told about: onNewIntent and the onResume after it nudge once. */
+    private var nudgedShareId: String? = null
     private val pushRecords by lazy { PushRecordStore.get(applicationContext) }
     private val pushRegistrar by lazy {
         // This activity as the connector's context: the distributor choice may show the OS picker.
@@ -175,6 +181,7 @@ class WebHostActivity : ComponentActivity() {
                     pushRecords,
                     onTokenStored = { registerPush(blessed) },
                     voice = voice,
+                    share = shareInbox,
                 ),
                 blessed,
             )
@@ -197,6 +204,7 @@ class WebHostActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         val server = origin ?: return // onCreate has not opened a server yet; it revalidates itself
+        nudgeIfShareWaiting()
         // "Install ntfy, then come back": only that state retries on resume. A declined picker
         // (an Error) waits for the next launch, so cancelling it never re-opens it on every resume.
         if (!halted && pushState == PushState.NoDistributor) registerPush(server)
@@ -215,6 +223,7 @@ class WebHostActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        nudgeIfShareWaiting() // the share target reopens this host on top (CLEAR_TOP, no extras)
         val (linkOrigin, path) = notificationLink(intent) ?: return
         val server = origin ?: return // onCreate is still opening a server; it read the link itself
         if (NavigationPolicy.isSameOrigin(server, linkOrigin)) {
@@ -295,6 +304,7 @@ class WebHostActivity : ComponentActivity() {
                 pendingMic?.deny() // a mic prompt belongs to the page that asked
                 pendingMic = null
                 pageProxy = null // so does the reply channel
+                nudgedShareId = null
                 when (NavigationPolicy.onMainFrameStart(origin, url, halted)) {
                     NavigationPolicy.PageStart.Accept -> {
                         if (!halted) lastGoodUrl = url
@@ -418,8 +428,29 @@ class WebHostActivity : ComponentActivity() {
      * on mount, so a missed nudge loses nothing.
      */
     fun nudgeShareReady() {
-        if (halted) return
+        // A proxy exists only where the listener was attached; the check keeps that explicit.
+        if (halted || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         pageProxy?.postMessage(NativeBridge.webCall(BridgeContract.WEB_SHARE_READY))
+    }
+
+    /**
+     * Nudges the open page when this server has a pending share it has not been told about. A
+     * share bound to another server is never this page's ([FileShareInbox.pending] checks origin).
+     */
+    private fun nudgeIfShareWaiting() {
+        val server = origin ?: return
+        lifecycleScope.launch {
+            val share = try {
+                shareInbox.pending(server)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return@launch
+            if (origin != server || pageProxy == null || nudgedShareId == share.id) return@launch
+            nudgedShareId = share.id
+            nudgeShareReady()
+        }
     }
 
     /** Mirrors [server]'s stored push state into the banner; asks for POST_NOTIFICATIONS on the first Active. */

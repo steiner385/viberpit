@@ -1,4 +1,21 @@
 <resources>
     <string name="app_name">ViberPit</string>
     <string name="voice_tile_label">ViberPit voice</string>
+
+    <!-- Share target (ShareActivity) -->
+    <string name="share_no_server">Choose a ViberPit server in the app first.</string>
+    <string name="share_sign_in">Open ViberPit and sign in first.</string>
+    <string name="share_update_server">Update ViberPit on %1$s to share into it.</string>
+    <string name="share_failed">Couldn\'t share that. Try again.</string>
+    <string name="share_refused_empty">There was nothing to share.</string>
+    <string name="share_refused_text_too_long">That text is too long to share.</string>
+    <string name="share_refused_unsupported">ViberPit can\'t take that share.</string>
+    <plurals name="share_refused_too_many">
+        <item quantity="one">Share up to %1$d image at a time.</item>
+        <item quantity="other">Share up to %1$d images at a time.</item>
+    </plurals>
+    <plurals name="share_skipped">
+        <item quantity="one">%1$d item couldn\'t be shared: only images up to 10 MB.</item>
+        <item quantity="other">%1$d items couldn\'t be shared: only images up to 10 MB.</item>
+    </plurals>
 </resources>

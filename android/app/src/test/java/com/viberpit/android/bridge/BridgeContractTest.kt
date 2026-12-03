@@ -360,6 +360,20 @@ class BridgeContractTest {
         assertEquals("", call(b, 3, "readShareChunk", "abc-123", "0", "300000").getString("result"))
     }
 
+    @Test fun aChunkOverTheLimitIsRefusedNotForwarded() {
+        val oversized = object : ShareInbox {
+            override suspend fun pending(origin: String): PendingShare? = aShare()
+
+            override suspend fun readChunk(origin: String, shareId: String, fileIndex: Int, offset: Long): ByteArray =
+                ByteArray(ShareLimits.CHUNK_BYTES + 1)
+
+            override suspend fun finish(origin: String, shareId: String) = Unit
+        }
+        val reply = call(NativeBridge(server, store(), share = oversized), 1, "readShareChunk", "abc-123", "0", "0")
+        assertTrue(reply.has("error"))
+        assertFalse(reply.has("result"))
+    }
+
     @Test fun anUnknownShareOrFileIsAnError() {
         val b = NativeBridge(server, store(), share = FakeShare(aShare()))
         assertTrue(call(b, 1, "readShareChunk", "other-id", "0", "0").has("error"))
