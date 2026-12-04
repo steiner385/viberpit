@@ -28,11 +28,8 @@ function PushToggle() {
     let live = true
     void (async () => {
       try {
-        const { getNativeBridge } = await import('@/native/bridge')
-        const caps = JSON.parse((await getNativeBridge()?.capabilities()) ?? '[]') as unknown
-        if (live && Array.isArray(caps) && caps.includes('notifications')) setManagedByApp(true)
-      } catch {
-        // No answer from the shell: fall back to the Web Push toggle.
+        const { hasNativeCapability } = await import('@/native/capabilities')
+        if (live && await hasNativeCapability('notifications')) setManagedByApp(true)
       } finally {
         if (live) setChecking(false)
       }
