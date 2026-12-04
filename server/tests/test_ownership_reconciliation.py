@@ -181,13 +181,32 @@ async def test_legacy_pr_work_excludes_verified_linked_issue(monkeypatch, ref):
         await guard.reconcile_legacy_targets([CanonicalTarget("I_one", "different/issues#1")])
 
 
-async def test_malformed_ref_names_its_source_and_never_reaches_resolver(monkeypatch):
+async def test_malformed_ref_is_skipped_with_attributed_warning(monkeypatch, caplog):
+    """#3677: an unparseable legacy ref names no canonical target, so it cannot
+    overlap one. It is logged (once, naming its source) and skipped — never raised,
+    which used to refuse every claim fleet-wide — and never reaches the resolver."""
+    monkeypatch.setattr(guard, "_warned_malformed", set())
     await legacy_state({"claimed": True, "issues": ["owner/repo#abc"]})
     resolver = AsyncMock(return_value=())
     monkeypatch.setattr(target_identity, "resolve_targets", resolver)
-    with pytest.raises(OwnershipConflict, match=r"malformed: backlog-runner:old/repo#1: 'owner/repo#abc'"):
+    with caplog.at_level("WARNING", logger=guard.__name__):
         await guard.reconcile_legacy_targets([CanonicalTarget("NODE", "new/repo#1")])
+        await guard.reconcile_legacy_targets([CanonicalTarget("NODE", "new/repo#2")])
     resolver.assert_not_awaited()
+    warnings = [r.getMessage() for r in caplog.records if "unparseable" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "'owner/repo#abc'" in warnings[0] and "backlog-runner:old/repo#1" in warnings[0]
+
+
+async def test_malformed_ref_does_not_hide_a_parseable_overlapping_sibling(monkeypatch):
+    """Skipping the bad ref keeps guarding the good ones in the same batch."""
+    monkeypatch.setattr(guard, "_warned_malformed", set())
+    await legacy_state({"claimed": True, "issues": ["owner/repo#abc", "new/repo#1"]})
+    resolver = AsyncMock(return_value=(CanonicalTarget("NODE", "new/repo#1"),))
+    monkeypatch.setattr(target_identity, "resolve_targets", resolver)
+    with pytest.raises(OwnershipConflict, match="legacy work needs reconciliation"):
+        await guard.reconcile_legacy_targets([CanonicalTarget("NODE", "new/repo#1")])
+    resolver.assert_awaited_once_with(["new/repo#1"], kind="issue")
 
 
 async def test_malformed_ref_in_unrelated_product_is_skipped(monkeypatch):
@@ -215,3 +234,25 @@ async def test_systemic_incident_claim_is_not_a_malformed_pr_ref(monkeypatch):
     monkeypatch.setattr(target_identity, "resolve_targets", resolver)
     await guard.reconcile_legacy_targets([CanonicalTarget("NODE", "new/repo#1")])
     resolver.assert_not_awaited()
+
+
+@pytest.mark.parametrize("wanted", [
+    "cairnea/quantum-freight#4",  # another repo: the reported PR Doctor job
+    "cairnea/hedgerow#12",        # a PR in the red repo itself
+])
+async def test_live_main_red_episode_does_not_block_pr_claims(monkeypatch, caplog, wanted):
+    """#3677: a live CI/CD Doctor main-red episode (row ``main-red:<repo>`` with its
+    fix session ``<repo>#main-red:<fp>``) is a repo-wide episode, not a PR/issue
+    claim. PR Doctor claims on other repos and PRs pass, and nothing is logged as
+    malformed."""
+    from server.automations.cicd import main_red
+    sha = "0123456789abcdef0123"
+    await legacy_state({"session_id": "legacy", "confirmed": True}, actor="cicd-doctor",
+                       ref=f"{main_red.STATE_PREFIX}cairnea/hedgerow")
+    await legacy_session(main_red.origin_ref("cairnea/hedgerow", sha), origin="cicd-doctor")
+    resolver = AsyncMock(return_value=())
+    monkeypatch.setattr(target_identity, "resolve_targets", resolver)
+    with caplog.at_level("WARNING", logger=guard.__name__):
+        await guard.reconcile_legacy_targets([CanonicalTarget("NODE", wanted)])
+    resolver.assert_not_awaited()
+    assert not [r for r in caplog.records if "unparseable" in r.getMessage()]
