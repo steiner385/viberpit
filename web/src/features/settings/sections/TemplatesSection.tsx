@@ -41,7 +41,7 @@ export function TemplatesSection() {
     setForm({ name: t.name, content: t.content, tags: (t.tags ?? []).join(', ') })
   }
 
-  if (isLoading) return <div className="text-sm opacity-60">Loading templates…</div>
+  if (isLoading) return <div className="text-sm text-ink-muted">Loading templates…</div>
 
   return (
     <div className="space-y-4">
@@ -59,7 +59,7 @@ export function TemplatesSection() {
         <div className="border border-edge rounded-md p-3 space-y-2 text-sm">
           <div className="font-medium">{editing ? `Edit "${editing.name}"` : 'New template'}</div>
           <label className="flex flex-col gap-0.5">
-            <span className="text-xs opacity-70">Name *</span>
+            <span className="text-xs text-ink-muted">Name *</span>
             <input
               className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
               placeholder="e.g. PR review checklist"
@@ -68,7 +68,7 @@ export function TemplatesSection() {
             />
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-xs opacity-70">{'Content (use {{variable}} for placeholders)'}</span>
+            <span className="text-xs text-ink-muted">{'Content (use {{variable}} for placeholders)'}</span>
             <textarea
               className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent resize-none font-mono"
               rows={6}
@@ -78,7 +78,7 @@ export function TemplatesSection() {
             />
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-xs opacity-70">Tags (comma-separated)</span>
+            <span className="text-xs text-ink-muted">Tags (comma-separated)</span>
             <input
               className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
               placeholder="review, pr, checklist"
@@ -103,14 +103,14 @@ export function TemplatesSection() {
       )}
 
       {templates.length === 0 && !creating ? (
-        <p className="text-sm opacity-60">{'No templates yet. Create reusable prompts with {{variable}} placeholders.'}</p>
+        <p className="text-sm text-ink-muted">{'No templates yet. Create reusable prompts with {{variable}} placeholders.'}</p>
       ) : (
         <div className="space-y-1">
           {templates.map(t => (
             <div key={t.id} className="flex items-start justify-between gap-2 px-3 py-2 rounded border border-edge text-sm">
               <div className="min-w-0">
                 <div className="font-medium truncate">{t.name}</div>
-                <div className="text-xs opacity-60 line-clamp-2">{t.content.slice(0, 80)}{t.content.length > 80 ? '…' : ''}</div>
+                <div className="text-xs text-ink-muted line-clamp-2">{t.content.slice(0, 80)}{t.content.length > 80 ? '…' : ''}</div>
                 {t.tags.length > 0 && (
                   <div className="flex flex-wrap gap-1 mt-1">
                     {t.tags.map(tag => (

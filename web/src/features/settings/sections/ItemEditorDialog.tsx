@@ -181,7 +181,7 @@ export function ItemEditorDialog({ kind, id, plugin, readonly = false, initialCo
         <p className="text-sm text-ink-muted">
           {kind === 'skills' ? id : `/${(id ?? '').replace(/\//g, ':')}`}
           {plugin && (
-            <span className="ml-2 text-xs px-1.5 py-0.5 rounded-full border border-edge opacity-70">
+            <span className="ml-2 text-xs px-1.5 py-0.5 rounded-full border border-edge text-ink-muted">
               {plugin}
             </span>
           )}

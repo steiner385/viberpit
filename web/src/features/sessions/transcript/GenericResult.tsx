@@ -89,7 +89,7 @@ export function GenericResult({ payload, ok = true }: Props) {
           )}
         >
           {compact.length === 0 ? (
-            <span className="italic opacity-70">no details</span>
+            <span className="italic text-ink-muted">no details</span>
           ) : (
             compact.map(([k, v]) => (
               <span key={k} className="inline-flex items-center gap-1">

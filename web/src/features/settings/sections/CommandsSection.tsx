@@ -7,7 +7,7 @@ export function CommandsSection() {
   const { data, isLoading } = useLibraryCommands()
   const [dialog, setDialog] = useState<{ id: string | null; plugin?: string; readonly?: boolean } | null>(null)
 
-  if (isLoading) return <div className="text-sm opacity-70 p-4">Loading…</div>
+  if (isLoading) return <div className="text-sm text-ink-muted p-4">Loading…</div>
 
   const commands = data?.commands ?? []
   const userCommands = commands.filter((c) => c.source === 'user')
@@ -38,7 +38,7 @@ export function CommandsSection() {
           <CommandRow key={c.path} command={c} onClick={() => openCommand(c)} />
         ))}
         {userCommands.length === 0 && (
-          <li className="text-sm opacity-60 p-3">No user commands yet.</li>
+          <li className="text-sm text-ink-muted p-3">No user commands yet.</li>
         )}
       </ul>
 
@@ -99,7 +99,7 @@ function CommandRow({
         <div className="flex items-baseline gap-2 min-w-0">
           <span className="font-medium font-mono text-sm">{displayPath}</span>
           {pluginBadge && (
-            <span className="text-xs px-1.5 py-0.5 rounded-full border border-edge opacity-70 shrink-0">
+            <span className="text-xs px-1.5 py-0.5 rounded-full border border-edge text-ink-muted shrink-0">
               {pluginBadge}
             </span>
           )}
@@ -110,7 +110,7 @@ function CommandRow({
           )}
         </div>
         {command.description && (
-          <p className="text-sm opacity-70 truncate">{command.description}</p>
+          <p className="text-sm text-ink-muted truncate">{command.description}</p>
         )}
       </button>
     </li>

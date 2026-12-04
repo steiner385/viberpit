@@ -61,7 +61,7 @@ export function PermissionProfilesSection() {
     })
   }
 
-  if (isLoading) return <div className="text-sm opacity-60">Loading profiles…</div>
+  if (isLoading) return <div className="text-sm text-ink-muted">Loading profiles…</div>
 
   return (
     <div className="space-y-4">
@@ -79,7 +79,7 @@ export function PermissionProfilesSection() {
         <div className="border border-edge rounded-md p-3 space-y-2 text-sm">
           <div className="font-medium">{editing ? `Edit "${editing.name}"` : 'New profile'}</div>
           <label className="flex flex-col gap-0.5">
-            <span className="text-xs opacity-70">Name *</span>
+            <span className="text-xs text-ink-muted">Name *</span>
             <input
               className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
               placeholder="e.g. read-only research"
@@ -88,7 +88,7 @@ export function PermissionProfilesSection() {
             />
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-xs opacity-70">Description</span>
+            <span className="text-xs text-ink-muted">Description</span>
             <input
               className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
               placeholder="Optional description"
@@ -97,7 +97,7 @@ export function PermissionProfilesSection() {
             />
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-xs opacity-70">Permission mode</span>
+            <span className="text-xs text-ink-muted">Permission mode</span>
             <select
               className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
               value={form.mode}
@@ -108,7 +108,7 @@ export function PermissionProfilesSection() {
             </select>
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-xs opacity-70">{'Tool patterns (one per line, e.g. Bash(npm test:*)). Sessions launched with this profile run matching tools without asking.'}</span>
+            <span className="text-xs text-ink-muted">{'Tool patterns (one per line, e.g. Bash(npm test:*)). Sessions launched with this profile run matching tools without asking.'}</span>
             <textarea
               className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent font-mono resize-none"
               rows={4}
@@ -138,14 +138,14 @@ export function PermissionProfilesSection() {
       )}
 
       {profiles.length === 0 && !creating ? (
-        <p className="text-sm opacity-60">No profiles yet. Create named allowlists to apply at session spawn.</p>
+        <p className="text-sm text-ink-muted">No profiles yet. Create named allowlists to apply at session spawn.</p>
       ) : (
         <div className="space-y-1">
           {profiles.map(p => (
             <div key={p.id} className="flex items-start justify-between gap-2 px-3 py-2 rounded border border-edge text-sm">
               <div className="min-w-0">
                 <div className="font-medium truncate">{p.name}</div>
-                <div className="text-xs opacity-60">
+                <div className="text-xs text-ink-muted">
                   {p.mode && <span className="mr-2">{p.mode}</span>}
                   {p.patterns.length > 0 && <span>{p.patterns.length} pattern{p.patterns.length !== 1 ? 's' : ''}</span>}
                 </div>

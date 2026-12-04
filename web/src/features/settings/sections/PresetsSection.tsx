@@ -50,7 +50,7 @@ export function PresetsSection() {
     })
   }
 
-  if (isLoading) return <div className="text-sm opacity-60">Loading presets…</div>
+  if (isLoading) return <div className="text-sm text-ink-muted">Loading presets…</div>
 
   return (
     <div className="space-y-4">
@@ -75,7 +75,7 @@ export function PresetsSection() {
             { key: 'permissionMode', label: 'Permission mode', placeholder: 'interactive / auto / full-auto' },
           ].map(({ key, label, placeholder }) => (
             <label key={key} className="flex flex-col gap-0.5">
-              <span className="text-xs opacity-70">{label}</span>
+              <span className="text-xs text-ink-muted">{label}</span>
               <input
                 className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
                 placeholder={placeholder}
@@ -85,7 +85,7 @@ export function PresetsSection() {
             </label>
           ))}
           <label className="flex flex-col gap-0.5">
-            <span className="text-xs opacity-70">Initial prompt</span>
+            <span className="text-xs text-ink-muted">Initial prompt</span>
             <textarea
               className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent resize-none"
               rows={3}
@@ -113,14 +113,14 @@ export function PresetsSection() {
       )}
 
       {presets.length === 0 && !creating ? (
-        <p className="text-sm opacity-60">No presets yet. Create one to speed up session launch.</p>
+        <p className="text-sm text-ink-muted">No presets yet. Create one to speed up session launch.</p>
       ) : (
         <div className="space-y-1">
           {presets.map(p => (
             <div key={p.id} className="flex items-center justify-between gap-2 px-3 py-2 rounded border border-edge text-sm">
               <div className="min-w-0">
                 <div className="font-medium truncate">{p.name}</div>
-                <div className="text-xs opacity-60 truncate">
+                <div className="text-xs text-ink-muted truncate">
                   {[p.repo, p.account, p.model, p.permissionMode].filter(Boolean).join(' · ') || 'No fields set'}
                 </div>
               </div>

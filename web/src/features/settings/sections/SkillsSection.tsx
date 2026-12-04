@@ -28,7 +28,7 @@ export function SkillsSection() {
     }
   }
 
-  if (isLoading) return <div className="text-sm opacity-70 p-4">Loading…</div>
+  if (isLoading) return <div className="text-sm text-ink-muted p-4">Loading…</div>
 
   const skills = data?.skills ?? []
   const userSkills = skills.filter((s) => s.source === 'user')
@@ -69,7 +69,7 @@ export function SkillsSection() {
         <div className="border border-edge rounded-md p-3 space-y-2 text-sm mb-4">
           <div className="font-medium">Generate skill with AI</div>
           <label className="flex flex-col gap-0.5">
-            <span className="text-xs opacity-70">Describe what the skill should do</span>
+            <span className="text-xs text-ink-muted">Describe what the skill should do</span>
             <textarea
               className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent resize-none"
               rows={3}
@@ -104,7 +104,7 @@ export function SkillsSection() {
           <SkillRow key={s.name} skill={s} onClick={() => openSkill(s)} />
         ))}
         {userSkills.length === 0 && (
-          <li className="text-sm opacity-60 p-3">No user skills yet.</li>
+          <li className="text-sm text-ink-muted p-3">No user skills yet.</li>
         )}
       </ul>
 
@@ -159,7 +159,7 @@ function SkillRow({
         <div className="flex items-baseline gap-2 min-w-0">
           <span className="font-medium">{skill.name}</span>
           {pluginBadge && (
-            <span className="text-xs px-1.5 py-0.5 rounded-full border border-edge opacity-70 shrink-0">
+            <span className="text-xs px-1.5 py-0.5 rounded-full border border-edge text-ink-muted shrink-0">
               {pluginBadge}
             </span>
           )}
@@ -170,7 +170,7 @@ function SkillRow({
           )}
         </div>
         {skill.description && (
-          <p className="text-sm opacity-70 truncate">{skill.description}</p>
+          <p className="text-sm text-ink-muted truncate">{skill.description}</p>
         )}
       </button>
     </li>
