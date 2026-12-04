@@ -9,12 +9,14 @@ One table per leaf, updated by the PR that moves it. Evidence is sanitized: the 
 specs run on a synthetic, frozen-clock backend (`web/e2e/fixtures/seed.ts`), so no screenshot,
 trace or axe report carries a real account, prompt or transcript.
 
-Last updated: 2026-12-04 (G12, #1410: automated acceptance evidence).
+Last updated: 2026-12-04 (G18, #1416: emulated AT/device evidence; G12, #1410: automated acceptance evidence).
 
 ## G18 — WCAG 2.2 AA with assistive technology and physical devices (#1416)
 
-**Open.** The automated half is done; the half the issue is named for — a person, a screen reader,
-a phone — is not, and cannot be done by an agent. The criterion-level record is
+**Open.** The automated half is done, and since 2026-12-04 every journey and device check in the
+record's §3 also has an emulated stand-in (a virtual screen reader, emulated rotation, keyboards, safe
+areas, forced colours). The half the issue is named for — a real screen reader on a real phone — is
+not done, and cannot be done by an agent. The criterion-level record is
 [`wcag-2.2-aa-conformance.md`](wcag-2.2-aa-conformance.md); it makes no conformance claim.
 
 | Criterion | Status | Evidence |
@@ -22,9 +24,9 @@ a phone — is not, and cannot be done by an agent. The criterion-level record i
 | WCAG 2.2 AA as the benchmark | Done | Already the constitution's bar (v1.2.0); no amendment needed. |
 | Criterion-level conformance matrix | Done | All 55 Level A/AA criteria, each with a status and how it is known. `web/src/__tests__/wcagConformanceMatrix.test.ts` fails if a criterion goes missing, a gap loses its issue, or a cited evidence file stops existing. |
 | 200% text, 400% zoom/reflow, reduced motion, forced colours, focus | Done (emulated) | `web/e2e/cross-browser/wcag-adaptations.spec.ts`, all five top-level routes, three engines in CI. |
-| Rotation, software keyboards, safe areas | **Not done** | Emulated geometry only (`shell-modes.spec.ts`, `short-viewport.spec.ts`). Needs devices: record §3, checks D1–D3. |
-| VoiceOver/Safari, NVDA/Firefox or Chrome, TalkBack/Chrome | **Not done** | Protocol and empty results table in record §3 (journeys J1–J8). |
-| Announcements, focus and recovery | **Not done** | Live regions exist (record, SC 4.1.3); whether they are spoken is unknown until J3–J8 are run. |
+| Rotation, software keyboards, safe areas | Done (emulated); devices **not done** | `web/e2e/cross-browser/wcag-device-emulation.spec.ts` (D1–D3, D7, D8): rotation keeps text and focus, a resizing keyboard never covers the focused field, no control under the CDP-emulated notch or home indicator. A real iPhone and Android phone: record §3. |
+| VoiceOver/Safari, NVDA/Firefox or Chrome, TalkBack/Chrome | **Not done** | Virtual screen reader stand-ins for J1, J3–J8 (`web/src/__tests__/screen-reader/`); the real readers' results table in record §3 is empty. |
+| Announcements, focus and recovery | Done (virtual screen reader); real readers **not done** | Output spoken once per block, hand-backs, Undo toast, field errors, daemon outage *and* recovery; dialog and menu focus in/trap/return. Fixed: per-token output and silent outages. |
 | Sibling audit, existing source of truth | Done | See below. |
 
 ### Before / after

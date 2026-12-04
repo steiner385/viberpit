@@ -18,7 +18,7 @@
  * parallel-implementation anti-pattern, so the copy that used to live here is gone.
  * Callers that pass no `onRename` get a delete-only menu, exactly as before.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Archive, ArrowRightLeft, MoreVertical, Pencil, RefreshCw, Shuffle, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useCloseSession, usePermanentDeleteSession } from '@/api/hooks'
@@ -56,6 +56,12 @@ interface Props {
   onMoveHost?: () => void
 }
 
+/** The menu's items a keyboard can land on: enabled, and not folded away (`hidden narrow:flex`). */
+function menuItemsIn(menu: HTMLElement | null): HTMLElement[] {
+  return [...(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+    .filter((el) => !(el as HTMLButtonElement).disabled && getComputedStyle(el).display !== 'none')
+}
+
 export function SessionActions({
   sessionId, sessionName, onDone, variant = 'dark', onRename, onReload, onRotate, onMoveHost,
 }: Props) {
@@ -86,17 +92,30 @@ export function SessionActions({
     return () => popOverlay()
   }, [menuOpen])
 
-  // Focus the trigger when the menu opens (same fix, same reason, as
-  // `SessionCard`'s ⋯ menu): clicking a `<button>` does not focus it on macOS
-  // Safari or Firefox, and the browser delivers keydown to
-  // `document.activeElement` — so the container's Escape handler below would
-  // never see the key, while the overlay push above keeps every global shortcut
-  // suppressed. The trigger is the node the markup names as the menu's control
-  // (`aria-haspopup` / `aria-expanded`) and it outlives the menu, so closing
-  // needs no focus restoration.
+  // Focus moves INTO the menu when it opens, onto its first item — what
+  // `role="menu"` promises (APG, and `ui/Menu`), and what keeps the container's
+  // Escape handler reachable: clicking a `<button>` does not focus it on macOS
+  // Safari or Firefox, and keydown goes to `document.activeElement`. It used to
+  // focus the trigger instead, so a keyboard user opened a "menu" and stayed
+  // outside it (#1416, J7). Escape hands focus back to the trigger.
+  const menuListRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (menuOpen) menuTriggerRef.current?.focus()
+    if (menuOpen) menuItemsIn(menuListRef.current)[0]?.focus()
   }, [menuOpen])
+  /** ↑/↓ wrap through the items, Home/End jump to the ends. */
+  function onMenuKeyDown(e: KeyboardEvent) {
+    const items = menuItemsIn(menuListRef.current)
+    if (items.length === 0) return
+    const at = items.indexOf(document.activeElement as HTMLElement)
+    const to = e.key === 'ArrowDown' ? (at + 1) % items.length
+      : e.key === 'ArrowUp' ? (at - 1 + items.length) % items.length
+      : e.key === 'Home' ? 0
+      : e.key === 'End' ? items.length - 1
+      : null
+    if (to === null) return
+    e.preventDefault()
+    items[to].focus()
+  }
 
   const isDark = variant === 'dark'
   const iconBtn = cn(
@@ -136,6 +155,7 @@ export function SessionActions({
         if (menuOpen && e.key === 'Escape') {
           e.stopPropagation()
           setMenuOpen(false)
+          menuTriggerRef.current?.focus()
         }
       }}
     >
@@ -170,8 +190,10 @@ export function SessionActions({
 
         {menuOpen && (
           <div
+            ref={menuListRef}
             role="menu"
             aria-label="Session actions"
+            onKeyDown={onMenuKeyDown}
             className={cn(
               'absolute right-0 top-full z-sticky mt-1 w-44',
               'rounded-md border border-edge',

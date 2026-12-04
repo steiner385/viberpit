@@ -81,7 +81,7 @@ export function PermissionProfilesSection() {
           <label className="flex flex-col gap-0.5">
             <span className="text-xs opacity-70">Name *</span>
             <input
-              className="border border-edge rounded px-2 py-1 text-sm bg-transparent"
+              className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
               placeholder="e.g. read-only research"
               value={form.name}
               onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
@@ -90,7 +90,7 @@ export function PermissionProfilesSection() {
           <label className="flex flex-col gap-0.5">
             <span className="text-xs opacity-70">Description</span>
             <input
-              className="border border-edge rounded px-2 py-1 text-sm bg-transparent"
+              className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
               placeholder="Optional description"
               value={form.description}
               onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
@@ -99,7 +99,7 @@ export function PermissionProfilesSection() {
           <label className="flex flex-col gap-0.5">
             <span className="text-xs opacity-70">Permission mode</span>
             <select
-              className="border border-edge rounded px-2 py-1 text-sm bg-transparent"
+              className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
               value={form.mode}
               onChange={e => setForm(f => ({ ...f, mode: e.target.value }))}
             >
@@ -110,7 +110,7 @@ export function PermissionProfilesSection() {
           <label className="flex flex-col gap-0.5">
             <span className="text-xs opacity-70">{'Tool patterns (one per line, e.g. Bash(npm test:*)). Sessions launched with this profile run matching tools without asking.'}</span>
             <textarea
-              className="border border-edge rounded px-2 py-1 text-sm bg-transparent font-mono resize-none"
+              className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent font-mono resize-none"
               rows={4}
               placeholder={'Read(docs/**)\nBash(npm test:*)\nWebFetch(domain:docs.python.org)'}
               value={form.patterns}

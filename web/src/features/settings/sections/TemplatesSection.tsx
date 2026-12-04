@@ -61,7 +61,7 @@ export function TemplatesSection() {
           <label className="flex flex-col gap-0.5">
             <span className="text-xs opacity-70">Name *</span>
             <input
-              className="border border-edge rounded px-2 py-1 text-sm bg-transparent"
+              className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
               placeholder="e.g. PR review checklist"
               value={form.name}
               onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
@@ -70,7 +70,7 @@ export function TemplatesSection() {
           <label className="flex flex-col gap-0.5">
             <span className="text-xs opacity-70">{'Content (use {{variable}} for placeholders)'}</span>
             <textarea
-              className="border border-edge rounded px-2 py-1 text-sm bg-transparent resize-none font-mono"
+              className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent resize-none font-mono"
               rows={6}
               placeholder={'Review {{repo}} PR #{{pr_number}} using our checklist…'}
               value={form.content}
@@ -80,7 +80,7 @@ export function TemplatesSection() {
           <label className="flex flex-col gap-0.5">
             <span className="text-xs opacity-70">Tags (comma-separated)</span>
             <input
-              className="border border-edge rounded px-2 py-1 text-sm bg-transparent"
+              className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
               placeholder="review, pr, checklist"
               value={form.tags}
               onChange={e => setForm(f => ({ ...f, tags: e.target.value }))}

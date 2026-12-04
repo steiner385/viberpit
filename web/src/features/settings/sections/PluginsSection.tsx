@@ -186,7 +186,7 @@ function PluginRow({ plugin, installEnabled, busy, onUpdate, onUninstall }: {
           <span role="status" className={`text-xs ${saving ? 'text-warning' : 'text-ink-muted'}`}>
             {saving ? 'Saving… (can take up to a minute)' : shown ? 'On' : 'Off'}
           </span>
-          <Switch aria-label={`Enable ${plugin.name}`} checked={shown} disabled={saving} onChange={setEnabled} />
+          <Switch aria-label={`Enable ${plugin.name}`} checked={shown} busy={saving} onChange={setEnabled} />
         </div>
       </div>
       <div className="mt-2 flex gap-2 flex-wrap">

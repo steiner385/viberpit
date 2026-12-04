@@ -87,7 +87,13 @@ export function NavBar() {
       />
 
       <Sheet open={moreOpen} onClose={closeMore} title="More" side="bottom" returnFocusRef={moreRef}>
-        <div className="flex flex-col gap-1">
+        {/* Following a link closes the sheet. It stayed open over the page it
+            opened, holding focus inside itself, so a keyboard user's next Tab
+            never reached that page (#1416, J1). Enter on a link is a click. */}
+        <div
+          className="flex flex-col gap-1"
+          onClick={(e) => { if ((e.target as Element).closest('a[href]')) closeMore() }}
+        >
           {overflowSections.map((def) => (
             <NavItem
               key={def.id}

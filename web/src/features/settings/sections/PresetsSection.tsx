@@ -77,7 +77,7 @@ export function PresetsSection() {
             <label key={key} className="flex flex-col gap-0.5">
               <span className="text-xs opacity-70">{label}</span>
               <input
-                className="border border-edge rounded px-2 py-1 text-sm bg-transparent"
+                className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent"
                 placeholder={placeholder}
                 value={(form as Record<string, string>)[key]}
                 onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))}
@@ -87,7 +87,7 @@ export function PresetsSection() {
           <label className="flex flex-col gap-0.5">
             <span className="text-xs opacity-70">Initial prompt</span>
             <textarea
-              className="border border-edge rounded px-2 py-1 text-sm bg-transparent resize-none"
+              className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent resize-none"
               rows={3}
               placeholder="Optional starting prompt…"
               value={form.initialPrompt}

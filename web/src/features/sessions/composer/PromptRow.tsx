@@ -69,7 +69,13 @@ export function PromptRow({ rt, session, caps, models = NO_MODELS, menuRef, onTo
   }), [showEffort])
 
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pb-1 text-xs" data-testid="prompt-row">
+    <div
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 text-xs"
+      data-testid="prompt-row"
+      // The session dock's bottom edge (below `Composer`, which then pads none):
+      // clear the home indicator on an edge-to-edge phone. env() is 0 elsewhere.
+      style={{ paddingBottom: 'calc(0.25rem + env(safe-area-inset-bottom))' }}
+    >
       <ModePicker
         mode={rt.mode}
         pendingMode={rt.pendingMode}

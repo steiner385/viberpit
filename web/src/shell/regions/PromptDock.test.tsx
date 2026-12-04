@@ -823,8 +823,10 @@ describe('PromptDock — the mobile safe area', () => {
   // The dock still depends on that padding existing, so it is asserted here —
   // on the element that actually paints the bottom edge in each branch. Strip it
   // from either child and this fails, in the region that would look broken.
-  /** The single element the dock renders — whichever branch it chose. */
-  const surface = () => (dockNode() as HTMLElement).firstElementChild as HTMLElement
+  /** The element that paints the dock's bottom edge — whichever branch it chose. In
+   *  a session that is the prompt row BELOW the composer: an inset on the composer
+   *  left the Mode/Model pickers in the home-indicator band (#1416, D3). */
+  const surface = () => (dockNode() as HTMLElement).lastElementChild as HTMLElement
 
   it('clears the gesture bar under the DispatchBar', async () => {
     renderAt('/sessions')
@@ -836,6 +838,10 @@ describe('PromptDock — the mobile safe area', () => {
     renderAt('/sessions/a')
     await screen.findByLabelText('Message')
     expect(surface().style.paddingBottom).toContain('env(safe-area-inset-bottom)')
+    // …once: the composer above it adds none of its own.
+    const insets = [...(dockNode() as HTMLElement).querySelectorAll<HTMLElement>('[style]')]
+      .filter((el) => el.style.paddingBottom.includes('safe-area-inset-bottom'))
+    expect(insets).toEqual([surface()])
   })
 
   it('adds no second inset of its own — the region must not double it', () => {

@@ -440,7 +440,7 @@ export function SessionBody({ rt, onClosed }: { rt: SessionRuntime; onClosed?: (
                 )}
 
                 {/* sr-only aria-live mirror (owns its own ref + effect) */}
-                <SessionAriaLive turns={rt.state.turns} replaying={rt.state.replaying} handOff={handOff} />
+                <SessionAriaLive turns={rt.state.turns} replaying={rt.state.replaying} openBlockId={rt.state.openBlockId} handOff={handOff} />
               </>
             )
 

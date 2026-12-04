@@ -180,6 +180,18 @@ at `index.css:266` that stops the working-shimmer animation. This matches `web/R
   be a real outline. Helpers are in `web/e2e/support/adaptations.ts`; the routes and "settled" are
   shared with the matrix through `web/e2e/support/routes.ts`. A gap the gate found and nobody has
   fixed lives in the spec's `KNOWN_GAPS` with its issue, asserted to still be a gap.
+- **Device-emulation gate (#1416)**: `web/e2e/cross-browser/wcag-device-emulation.spec.ts` is the
+  emulated stand-in for the record's device checks — rotation mid-task, a resizing software keyboard,
+  the notch and home indicator (Chromium's CDP safe-area override), forced colours in light and dark,
+  keyboard-only journeys on a phone, no keyboard trap, no change of context on focus or input, and a
+  pinned landmark order. **Non-text contrast gate**: `wcag-non-text-contrast.spec.ts` measures every
+  focus indicator and form-control boundary against its real background at 3:1, beside the token
+  pairs in `contrast.test.ts`.
+- **Virtual screen reader (#1416)**: `web/src/__tests__/screen-reader/` drives
+  `@guidepup/virtual-screen-reader` under Vitest and asserts what is *spoken* for the record's
+  journeys — landmarks and headings, streamed output once per block, hand-backs, the Undo toast, field
+  errors, dialog and menu focus, and a daemon outage and its recovery. It speaks the accessibility tree
+  by the spec; it is not NVDA, VoiceOver or TalkBack, and does not replace them.
 - **Conformance record**: [`docs/audits/wcag-2.2-aa-conformance.md`](audits/wcag-2.2-aa-conformance.md)
   lists every Level A/AA criterion with a status and how it is known, and holds the
   assistive-technology and device protocol — **which has not been run**. Nothing in this document or

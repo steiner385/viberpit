@@ -72,6 +72,10 @@ interface Props {
   /** False: text only — no Attach entry, and pasted/dropped files are ignored (a
    *  remote session's prompt endpoint takes text, never attachment ids). */
   allowAttachments?: boolean
+  /** False when something renders BELOW the composer (the session prompt row): the
+   *  safe-area inset belongs to whatever paints the bottom edge, and the row would
+   *  otherwise sit in the home-indicator band under a padded composer (#1416, D3). */
+  insetBottom?: boolean
 }
 
 /** What the composer lets the transcript do to its draft (D-7). */
@@ -87,7 +91,7 @@ export interface ComposerAttach {
   addShared: (text: string, attachments: DraftAttachment[]) => number
 }
 
-export function Composer({ status, onPrompt, onInterrupt, onInterruptAndPrompt, queued, onCancelQueued, chatArmed, commands = [], onCommand, autoFocusKey, suggestions, onRequestSuggestions, history = [], sessionId, onActivity, externalDraft, mentionSource, fileMentionSessionId, sessionComposer = false, attachRef, extraPlusEntries = [], returnedDraft = null, allowAttachments = true }: Props) {
+export function Composer({ status, onPrompt, onInterrupt, onInterruptAndPrompt, queued, onCancelQueued, chatArmed, commands = [], onCommand, autoFocusKey, suggestions, onRequestSuggestions, history = [], sessionId, onActivity, externalDraft, mentionSource, fileMentionSessionId, sessionComposer = false, attachRef, extraPlusEntries = [], returnedDraft = null, allowAttachments = true, insetBottom = true }: Props) {
   const { replies, statusText: repliesStatus } = useQuickReplies()
   const draft = useSessionDraft(sessionId)
   const [text, setText] = useState(draft.initial.text)
@@ -469,7 +473,7 @@ export function Composer({ status, onPrompt, onInterrupt, onInterruptAndPrompt, 
       // Clear the mobile gesture/home bar: `h-dvh` extends behind it on
       // edge-to-edge browsers, so without this the composer's last row is
       // painted under the system bar and looks cut off. env() is 0 on desktop.
-      style={{ paddingBottom: 'calc(0.5rem + env(safe-area-inset-bottom))' }}
+      style={insetBottom ? { paddingBottom: 'calc(0.5rem + env(safe-area-inset-bottom))' } : undefined}
       onDrop={handleDrop}
       onDragOver={(e) => e.preventDefault()}
     >

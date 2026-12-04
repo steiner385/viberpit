@@ -154,6 +154,28 @@ describe('SessionActions — Rename delegates, it does not implement', () => {
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   })
 
+  it('keyboard: focus moves into the menu, arrows rove and wrap, Escape returns to ⋯ (#1416, J7)', async () => {
+    const user = userEvent.setup()
+    vi.mocked(hooks.useCloseSession).mockReturnValue(successMutation() as unknown as ReturnType<typeof hooks.useCloseSession>)
+    vi.mocked(hooks.usePermanentDeleteSession).mockReturnValue(successMutation() as unknown as ReturnType<typeof hooks.usePermanentDeleteSession>)
+
+    render(<SessionActions sessionId="s1" sessionName="My Session" onDone={vi.fn()} onRename={vi.fn()} />)
+    const trigger = screen.getByRole('button', { name: /more session actions/i })
+    trigger.focus()
+    await user.keyboard('{Enter}')
+    const rename = screen.getByRole('menuitem', { name: /rename/i })
+    expect(rename).toHaveFocus()
+    await user.keyboard('{End}')
+    expect(screen.getByRole('menuitem', { name: /delete permanently/i })).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    expect(rename).toHaveFocus()
+    await user.keyboard('{ArrowUp}')
+    expect(screen.getByRole('menuitem', { name: /delete permanently/i })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+  })
+
   it('shows no Rename item when no onRename is given', async () => {
     const user = userEvent.setup()
     vi.mocked(hooks.useCloseSession).mockReturnValue(successMutation() as unknown as ReturnType<typeof hooks.useCloseSession>)

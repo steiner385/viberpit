@@ -142,6 +142,11 @@ import { UNREACHABLE_COPY } from './DaemonRestartBanner'
 const DANGER_BANNER = UNREACHABLE_COPY      // DaemonRestartBanner (health path), tone: danger
 const INFO_BANNER = 'Reconnecting…'         // UpdatePendingBanner,  tone: info
 
+/** The banners region — the danger copy is ALSO in DaemonRestartBanner's sr-only
+ *  status region (portaled to the overlay root), so a document-wide text query
+ *  would match twice. These cases are about the visible stack. */
+const banners = () => within(document.querySelector<HTMLElement>('[data-region="app.banners"]')!)
+
 // ── the probe page ───────────────────────────────────────────────────────────
 
 /**
@@ -358,7 +363,7 @@ describe('kiosk end to end', () => {
     // The lower bound FIRST: the banners region is mounted and the danger
     // banner is genuinely rendering, so "no info banner" is not "no banners".
     expect(regionCounts().get('app.banners')).toBe(1)
-    expect(screen.getByText(DANGER_BANNER)).toBeVisible()
+    expect(banners().getByText(DANGER_BANNER)).toBeVisible()
     expect(screen.queryByText(INFO_BANNER)).toBeNull()
     app.unmount()
 
@@ -366,7 +371,7 @@ describe('kiosk end to end', () => {
     // does render here and was filtered out above rather than never mounted.
     renderApp(false)
     await screen.findByTestId('probe-page')
-    expect(screen.getByText(DANGER_BANNER)).toBeVisible()
+    expect(banners().getByText(DANGER_BANNER)).toBeVisible()
     expect(screen.getByText(INFO_BANNER)).toBeVisible()
   })
 

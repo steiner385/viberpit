@@ -201,6 +201,15 @@ describe('NavBar', () => {
     expect(within(bar()).getByRole('link', { name: 'Pipeline' })).not.toHaveAttribute('aria-current')
   })
 
+  it('following a link in the More sheet closes it and hands focus back to More (#1416)', async () => {
+    renderPhoneNav('/sessions')
+    const sheet = await openMore()
+    await userEvent.click(within(sheet).getByRole('link', { name: /^Settings/ }))
+    expect(screen.getByTestId('url')).toHaveTextContent('/settings')
+    expect(screen.queryByRole('dialog', { name: 'More' })).toBeNull()
+    expect(within(bar()).getByRole('button', { name: /^More/ })).toHaveFocus()
+  })
+
   it('marks a section active inside the More sheet when the route is behind More', async () => {
     renderPhoneNav('/settings/general')
     for (const el of within(bar()).getAllByRole('link')) {

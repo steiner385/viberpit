@@ -69,6 +69,11 @@ describe('Composer', () => {
     expect(root.style.paddingBottom).toContain('env(safe-area-inset-bottom)')
   })
 
+  it('leaves the inset to what renders below it (insetBottom={false})', () => {
+    const { container } = render(<Composer {...defaults} insetBottom={false} />)
+    expect((container.firstChild as HTMLElement).style.paddingBottom).toBe('')
+  })
+
   it('shows Send button in idle state', () => {
     render(<Composer {...defaults} />)
     expect(screen.getByRole('button', { name: /send message/i })).toBeInTheDocument()
