@@ -139,13 +139,18 @@ describe('McpServerList', () => {
       expect(screen.getByRole('switch', { name: 'drop_db enabled' })).toHaveAttribute('aria-checked', 'true')
     })
 
-    it('a pending toggle disables the switches; a refusal shows the server text', async () => {
-      setTool.mockReturnValue({ mutate: vi.fn(), isPending: true, isError: false, error: null, variables: { tool: 'a' } })
+    it('a pending toggle makes the switches busy (still focusable, toggles ignored); a refusal shows the server text', async () => {
+      const mutate = vi.fn()
+      setTool.mockReturnValue({ mutate, isPending: true, isError: false, error: null, variables: { tool: 'a' } })
       snapshot([st('s', 'connected', { tools: [tool('a'), tool('b')] })])
       const { unmount } = render(tools([st('s', 'connected')]))
       await userEvent.click(screen.getByRole('button', { name: 'Tools for s' }))
-      expect(screen.getByRole('switch', { name: 'a enabled' })).toBeDisabled()
-      expect(screen.getByRole('switch', { name: 'b enabled' })).toBeDisabled()
+      // `aria-disabled`, not `disabled`: disabling the switch just toggled drops focus to <body> (#3669).
+      expect(screen.getByRole('switch', { name: 'a enabled' })).toHaveAttribute('aria-disabled', 'true')
+      expect(screen.getByRole('switch', { name: 'b enabled' })).toHaveAttribute('aria-disabled', 'true')
+      expect(screen.getByRole('switch', { name: 'b enabled' })).toBeEnabled()
+      await userEvent.click(screen.getByRole('switch', { name: 'b enabled' }))
+      expect(mutate).not.toHaveBeenCalled()
       expect(screen.getByText('Saving…')).toBeInTheDocument()
       unmount()
 

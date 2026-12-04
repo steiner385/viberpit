@@ -261,7 +261,9 @@ export function QuestionCard({ block, onAnswer, onChat, armedForChat = false, re
       <div role="group" aria-labelledby={headerId} className={containerClass}>
         {heading}
         <div className="flex items-center justify-between gap-2 rounded bg-accent-wash px-3 py-2 text-sm text-accent">
-          <span>💬 Replying in chat — type your message in the composer below.</span>
+          {/* The emoji are decoration: unhidden, a reader prefixes the text with
+              "speech balloon" / "writing hand" (#1416, J4). */}
+          <span><span aria-hidden="true">💬 </span>Replying in chat — type your message in the composer below.</span>
           <button type="button" onClick={() => onChat?.(block.questionId)} className={cn(hatchBtn, 'flex-shrink-0')}>
             Cancel
           </button>
@@ -306,11 +308,11 @@ export function QuestionCard({ block, onAnswer, onChat, armedForChat = false, re
       ) : (
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => setWriting(true)} className={hatchBtn}>
-            ✍️ Write a response
+            <span aria-hidden="true">✍️ </span>Write a response
           </button>
           {!grouped && (
             <button type="button" onClick={() => onChat?.(block.questionId)} className={hatchBtn}>
-              💬 Chat about this
+              <span aria-hidden="true">💬 </span>Chat about this
             </button>
           )}
         </div>

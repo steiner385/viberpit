@@ -96,6 +96,9 @@ export function SidebarResizer({
         'group relative shrink-0 w-1.5 cursor-col-resize self-stretch select-none touch-none',
         'bg-surface-raised hover:bg-accent',
         'focus-visible:outline-none focus-visible:bg-accent',
+        // Forced colours repaint every background to Canvas, and the bar and its
+        // grip are nothing but backgrounds: the control vanished (#1416, D7).
+        'forced-colors:border-x forced-colors:border-[CanvasText]',
         'transition-colors',
       )}
     >

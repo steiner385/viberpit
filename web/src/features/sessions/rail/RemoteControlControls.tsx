@@ -72,7 +72,8 @@ export function RemoteControlControls({
         <Switch
           checked={enabled}
           onChange={apply}
-          disabled={toggle.isPending || unavailable}
+          disabled={unavailable}
+          busy={toggle.isPending}
           aria-labelledby={labelId}
           aria-describedby={describeId}
         />

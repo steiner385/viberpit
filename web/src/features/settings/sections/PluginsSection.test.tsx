@@ -152,9 +152,15 @@ describe('PluginsSection — installed plugins', () => {
     const sw = await screen.findByRole('switch', { name: 'Enable alpha' })
     await userEvent.click(sw)
     expect(sw).not.toBeChecked()
-    expect(sw).toBeDisabled()
+    // Busy, not `disabled`: a disabled control loses focus to <body> (WCAG 3.2.2, #1416).
+    expect(sw).toHaveAttribute('aria-disabled', 'true')
+    expect(sw).toHaveFocus()
     expect(screen.getByRole('status')).toHaveTextContent(/Saving/)
     expect(screen.queryByText('On')).toBeNull()
+    // A second toggle while saving is ignored rather than queued.
+    await userEvent.click(sw)
+    expect(sw).not.toBeChecked()
+    expect(api.patch).toHaveBeenCalledTimes(1)
   })
 
   it('rolls back and says why when the save fails (#3067)', async () => {
@@ -165,6 +171,7 @@ describe('PluginsSection — installed plugins', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Couldn.t save.*disk full/)
     await waitFor(() => expect(sw).toBeChecked())
     expect(sw).toBeEnabled()
+    expect(sw).not.toHaveAttribute('aria-disabled')
   })
 
   it('expanding a row fetches plugin detail and shows a command', async () => {

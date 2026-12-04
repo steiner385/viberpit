@@ -8,7 +8,7 @@ colors:
   surface: "#ffffff"
   surface-raised: "#eef1f5"
   edge: "#d9dde3"
-  edge-strong: "#b9c1cc"
+  edge-strong: "#818a97"
   ink: "#1a1f29"
   ink-muted: "#646a77"
   ink-faint: "#8b929e"
@@ -189,7 +189,7 @@ A restrained cool-grey paper-and-ink system with one signal blue and a small, te
 - **Sheet White** (`surface`, #ffffff; dark #1d2128): cards, inputs, dialogs, sheets, menus, the settings fieldset, the save bar. The default working surface.
 - **Pressed Paper** (`surface-raised`, #eef1f5; dark #262b34): hover fill for secondary and ghost buttons and menu items, the skeleton bar, inline `code`, the off-state switch track. It is the one tonal step the system uses to say "raised" or "hovered".
 - **Hairline Grey** (`edge`, #d9dde3; dark #323843): every 1px border, divider, tab baseline, the metro track's unfilled segments and bars. The system's primary depth device.
-- **Rule Grey** (`edge-strong`, #b9c1cc; dark #46505e): the stronger border for an interactive card on hover, the checkbox and switch outline.
+- **Rule Grey** (`edge-strong`, #818a97; dark #6c7684): the boundary of a control whose border is how you find it (text fields, selects, the checkbox and switch outline), and the stronger border for an interactive card on hover. Held at 3:1 or better on Cool Paper, Sheet White and Pressed Paper in both themes (WCAG 1.4.11, `contrast.test.ts`).
 - **Slate Ink** (`ink`, #1a1f29; dark #e8eaee): body text, titles, labels, button text on light fills. 15.6:1 on Sheet White.
 - **Graphite** (`ink-muted`, #646a77; dark #98a0ac): secondary copy, descriptions, section headings, inactive tabs and nav items, placeholder text, timestamps. Still 5.4:1, so it is a *reading* colour, not a disabled one.
 - **Pencil Grey** (`ink-faint`, #8b929e; dark #6f7886): icons in empty states and the menu's keyboard digit hints only. At 3.1:1 it is below the text floor and is treated as decoration.
@@ -303,7 +303,7 @@ The component philosophy is "refined and restrained": controls are quiet rectang
 - **Settings group:** a real `<fieldset>` with a 10px border and an uppercase 12px/600 `legend` in Graphite, rows divided by hairlines; the Danger zone is the same fieldset with a Stop Red border and legend, always last. Rows are label (14px/500) + description (12px Graphite, always visible, never a tooltip) + one control, right-aligned from `sm`.
 
 ### Inputs and Fields
-- **Style:** Sheet White fill, 1px Hairline Grey border, 6px corners, Slate text, 14px; `md` is 40px tall with a 44px minimum, `sm` is 36px. Placeholder is Graphite at full opacity. Selects add 32px right padding; the shared `controlClass` is also exported for one-off native inputs so they cannot drift.
+- **Style:** Sheet White fill, 1px Rule Grey border (the boundary is the field's only identification, so it takes the 3:1 grey, not the hairline), 6px corners, Slate text, 14px; `md` is 40px tall with a 44px minimum, `sm` is 36px. Placeholder is Graphite at full opacity. Selects add 32px right padding; the shared `controlClass` is also exported for one-off native inputs so they cannot drift.
 - **Focus:** border turns Signal Blue and a 2px Signal Blue ring appears (no offset).
 - **Error / Disabled:** `aria-invalid` turns the border Stop Red and the focus ring with it; a `Field` prints the error at 12px Stop Red with `role="alert"` under the control, and the required asterisk is Stop Red. Disabled is 50% opacity with a not-allowed cursor.
 - **Checkbox vs Switch:** a 16px checkbox (4px corners, Rule Grey border, `accent-color` Signal Blue) means "save later"; a 44×24px pill switch (Pressed Paper track / Rule Grey border off, Signal Blue on, 16px thumb) means "done now".

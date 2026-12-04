@@ -33,6 +33,23 @@ describe('Switch', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
+  it('busy keeps focus and ignores toggles, where disabled would drop focus (#3669)', async () => {
+    const onChange = vi.fn()
+    const { rerender } = render(<Switch checked={false} onChange={onChange} aria-label="X" />)
+    const sw = screen.getByRole('switch', { name: 'X' })
+    sw.focus()
+    rerender(<Switch checked={false} onChange={onChange} aria-label="X" busy />)
+    expect(sw).toHaveFocus()
+    expect(sw).toBeEnabled()
+    expect(sw).toHaveAttribute('aria-disabled', 'true')
+    expect(sw).toHaveAttribute('aria-busy', 'true')
+    await userEvent.keyboard(' ')
+    await userEvent.click(sw)
+    expect(onChange).not.toHaveBeenCalled()
+    rerender(<Switch checked={false} onChange={onChange} aria-label="X" />)
+    expect(sw).not.toHaveAttribute('aria-disabled')
+  })
+
   it('has no axe violations', async () => {
     const { container } = render(<Switch checked onChange={() => {}} aria-label="Enabled" />)
     expect(await axe(container)).toHaveNoViolations()

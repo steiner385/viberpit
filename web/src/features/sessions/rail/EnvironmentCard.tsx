@@ -113,7 +113,7 @@ export function EnvironmentCard({
           <Switch
             checked={prAutofix.enabled}
             onChange={prAutofix.onChange}
-            disabled={prAutofix.pending}
+            busy={prAutofix.pending}
             aria-labelledby={autofixLabelId}
             aria-describedby={autofixCopyId}
           />

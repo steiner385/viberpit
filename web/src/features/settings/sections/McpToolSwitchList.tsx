@@ -39,7 +39,7 @@ export function McpToolSwitchList({ server, tools, onToggle, busy, pendingTool =
           </div>
           <Switch
             checked={t.enabled}
-            disabled={busy}
+            busy={busy}
             aria-label={`${t.name} enabled`}
             onChange={(next) => onToggle(t.name, next)}
           />

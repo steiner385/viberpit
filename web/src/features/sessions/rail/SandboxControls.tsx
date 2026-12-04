@@ -102,7 +102,8 @@ export function SandboxControls({ sessionId, busy, state = null, held = false }:
         <Switch
           checked={view.enabled}
           onChange={(next) => { setMessage(null); setConfirm({ open: true, enabled: next }) }}
-          disabled={disabled !== null || toggle.isPending}
+          disabled={disabled !== null}
+          busy={toggle.isPending}
           aria-labelledby={labelId}
           aria-describedby={describeId}
         />

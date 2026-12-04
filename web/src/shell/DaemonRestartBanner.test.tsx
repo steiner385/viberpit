@@ -49,8 +49,10 @@ describe('DaemonRestartBanner', () => {
     // that band with the toaster. In flow (inside BannerStack) it pushes content
     // down instead of covering it, so there is nothing beneath it to intercept.
     mockDaemon(false, false)
-    render(<DaemonRestartBanner />)
-    const el = screen.getByRole('status')
+    // The visual banner — the announcement lives in a separate sr-only region (#1416).
+    const { container } = render(<DaemonRestartBanner />)
+    const el = container.firstElementChild as HTMLElement
+    expect(el).toHaveTextContent(/can.t reach the session daemon/i)
     expect(el.className).not.toMatch(/\bfixed\b/)
     expect(el.className).not.toMatch(/\bz-\S+/)
   })

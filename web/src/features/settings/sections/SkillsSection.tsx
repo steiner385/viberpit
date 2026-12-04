@@ -71,7 +71,7 @@ export function SkillsSection() {
           <label className="flex flex-col gap-0.5">
             <span className="text-xs opacity-70">Describe what the skill should do</span>
             <textarea
-              className="border border-edge rounded px-2 py-1 text-sm bg-transparent resize-none"
+              className="border border-edge-strong rounded px-2 py-1 text-sm bg-transparent resize-none"
               rows={3}
               placeholder="e.g. A skill that reviews PRs for security vulnerabilities and suggests fixes"
               value={aiDesc}

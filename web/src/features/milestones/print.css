@@ -65,7 +65,7 @@
      and text, so nothing here leans on colour. */
   [data-milestones-print] {
     --t-canvas: #f6f7f9;  --t-surface: #ffffff;  --t-surface-raised: #eef1f5;
-    --t-edge: #d9dde3;    --t-edge-strong: #b9c1cc;
+    --t-edge: #d9dde3;    --t-edge-strong: #818a97;
     --t-ink: #1a1f29;     --t-ink-muted: #646a77;  --t-ink-faint: #8b929e;
     --t-accent: #2461e7;  --t-accent-ink: #ffffff; --t-accent-wash: #e8effc;
     --t-success: #147c3b; --t-success-wash: #e6f4ea;

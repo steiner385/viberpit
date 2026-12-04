@@ -22,7 +22,7 @@ export const ICON_TOUCH_FLOOR = 'min-h-11 min-w-11 [@media(hover:hover)]:min-h-0
  *  dense `py-1` chrome is unchanged there — the same touch/hover split
  *  `CardMenu`'s `actionBtn` already uses for the per-row `⋯` trigger. */
 export const listControlClass = cn(
-  'text-xs rounded-md border border-edge',
+  'text-xs rounded-md border border-edge-strong',
   'bg-surface text-ink',
   TOUCH_FLOOR,
   'px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',

@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest'
 // their literal `--t-*: #rrggbb` values. tokenBridge.test.ts imports the same
 // file with `?inline` for the *compiled* utilities; this is the other half.
 import css from '@/index.css?raw'
+import listControlStyles from '@/ui/list/listControlStyles.ts?raw'
 
 /*
  * Colour-contrast conformance for the design tokens (WCAG 2.x, AA).
@@ -17,8 +18,10 @@ import css from '@/index.css?raw'
  * below 4.5:1. This test reads the tokens straight out of index.css and does
  * the maths, so a regression in a hex value is caught at the source.
  *
- * All pairs here render normal-size text (12px `font-medium` pills/banners), so
- * the AA threshold is 4.5:1 — not the 3:1 large-text allowance.
+ * The text pairs render normal-size text (12px `font-medium` pills/banners), so
+ * their AA threshold is 4.5:1 — not the 3:1 large-text allowance. The non-text
+ * pairs (focus rings, control boundaries, state fills) are held at SC 1.4.11's
+ * 3:1.
  */
 
 const AA_NORMAL_TEXT = 4.5
@@ -125,6 +128,85 @@ const PAIRS: Pair[] = [
   { fg: 'ink-muted', bg: 'surface' },
 ]
 
+/* ── Non-text pairs (SC 1.4.11, 3:1) ──────────────────────────────────────── */
+
+const NON_TEXT = 3
+
+/** Every surface a control or its ring can sit on. */
+const SURFACES = ['canvas', 'surface', 'surface-raised']
+
+const SOURCES = import.meta.glob<string>(['/src/**/*.tsx', '!/src/**/*.test.tsx'], {
+  query: '?raw', import: 'default', eager: true,
+})
+const source = (path: string): string => {
+  const text = SOURCES[path]
+  if (text === undefined) throw new Error(`contrast.test: ${path} not found`)
+  return text
+}
+/** The one token in `classes` matching `pattern`'s capture group. */
+const tokenIn = (classes: string, pattern: RegExp): string => {
+  const m = classes.match(pattern)
+  if (!m) throw new Error(`contrast.test: ${pattern} not found in ${classes.slice(0, 120)}`)
+  return m[1]
+}
+
+/** Focus-ring colours actually written on a focus utility anywhere in the app. */
+const FOCUS_RING_TOKENS = [...new Set(
+  Object.values(SOURCES).flatMap((text) =>
+    [...text.matchAll(/focus(?:-visible|-within)?:ring-([a-z]+(?:-[a-z]+)*)/g)].map((m) => m[1])),
+)].filter((t) => t !== 'inset' && !t.startsWith('offset')).sort()
+
+const BORDER_TOKEN = /(?:^|['\s])border-((?!\d)[a-z]+(?:-[a-z]+)*)/
+/** `controlClass` (ui/Input — shared by Textarea and Select): its resting border. */
+const CONTROL_BORDER = tokenIn(tokenIn(source('/src/ui/Input.tsx'), /export const controlClass =([\s\S]*?)\n\n/), BORDER_TOKEN)
+/** `listControlClass` — every list column's search box and group/sort selects. */
+const LIST_CONTROL_BORDER = tokenIn(tokenIn(listControlStyles, /export const listControlClass = cn\(([\s\S]*?)\n\)/), BORDER_TOKEN)
+/** ui/Switch: the two track states and the thumb in each. */
+const SWITCH = (() => {
+  const text = source('/src/ui/Switch.tsx')
+  const [on, off] = tokenIn(text, /checked \? ('[^']*' : '[^']*')/).split(' : ')
+  const [thumbOn, thumbOff] = tokenIn(text, /checked \? ('translate[^']*' : '[^']*')/).split(' : ')
+  return {
+    onFill: tokenIn(on, /bg-([a-z-]+)/),
+    offFill: tokenIn(off, /bg-([a-z-]+)/),
+    offBorder: tokenIn(off, /border-([a-z-]+)/),
+    thumbOn: tokenIn(thumbOn, /bg-([a-z-]+)/),
+    thumbOff: tokenIn(thumbOff, /bg-([a-z-]+)/),
+  }
+})()
+/** ui/Checkbox: a native box, so its checked fill is the `accent-color`. */
+const CHECK_FILL = tokenIn(source('/src/ui/Checkbox.tsx'), /\baccent-([a-z-]+)/)
+
+const NON_TEXT_PAIRS: Pair[] = [
+  // A text field's border is its only identification (its fill is the surface).
+  ...SURFACES.map((bg) => ({ fg: CONTROL_BORDER, bg })),
+  ...SURFACES.map((bg) => ({ fg: LIST_CONTROL_BORDER, bg })),
+  // aria-invalid swaps that border to danger.
+  ...SURFACES.map((bg) => ({ fg: 'danger', bg })),
+  // Switch off: the track outline is what shows where the thumb can travel.
+  ...SURFACES.map((bg) => ({ fg: SWITCH.offBorder, bg })),
+  { fg: SWITCH.thumbOff, bg: SWITCH.offFill },
+  // Switch on, and a checked checkbox/radio: the fill IS the state.
+  ...SURFACES.map((bg) => ({ fg: SWITCH.onFill, bg })),
+  { fg: SWITCH.thumbOn, bg: SWITCH.onFill },
+  ...SURFACES.map((bg) => ({ fg: CHECK_FILL, bg })),
+]
+
+function failingPairs(tokens: Tokens, pairs: Pair[], min: number): string[] {
+  const failures: string[] = []
+  for (const { fg, bg } of pairs) {
+    const fgHex = tokens[fg]
+    const bgHex = tokens[bg]
+    if (!fgHex || !bgHex) {
+      failures.push(`index.css defines no --t-${fgHex ? bg : fg}`)
+      continue
+    }
+    const ratio = contrastRatio(fgHex, bgHex)
+    if (ratio < min) failures.push(`--t-${fg} ${fgHex} against --t-${bg} ${bgHex} = ${ratio.toFixed(2)}, need >= ${min}`)
+  }
+  return failures
+}
+
 describe('design-token colour contrast (WCAG 2.x AA, normal text)', () => {
   it('parses all three theme blocks out of index.css', () => {
     expect(Object.keys(light).length).toBeGreaterThan(10)
@@ -163,6 +245,42 @@ describe('design-token colour contrast (WCAG 2.x AA, normal text)', () => {
       }
     }
     expect(drift, drift.join('\n')).toEqual([])
+  })
+
+  /* ── SC 1.4.11 Non-text Contrast (3:1) ───────────────────────────────────
+   * The parts of a control a person needs to SEE to find it and read its state:
+   * the focus ring, the boundary of a control whose boundary is its only
+   * identification (text fields, an unchecked switch track), and the state
+   * indicators (a switch's on-track and thumb, a checkbox/radio's checked fill).
+   * The tokens are read out of the primitives' own class strings below, so
+   * moving `controlClass` back to a decorative edge — or a new ring colour
+   * appearing on a focus utility — changes what is measured here.
+   * `e2e/cross-browser/wcag-non-text-contrast.spec.ts` measures the same thing
+   * on the rendered page. */
+  for (const { name, tokens } of BLOCKS) {
+    it(`${name}: every focus-ring colour clears ${NON_TEXT}:1 on every surface it can sit on`, () => {
+      expect(FOCUS_RING_TOKENS.length, 'no focus:ring-* utilities found in web/src').toBeGreaterThan(0)
+      expect(failingPairs(tokens, FOCUS_RING_TOKENS.flatMap((fg) => SURFACES.map((bg) => ({ fg, bg }))), NON_TEXT)).toEqual([])
+    })
+    it(`${name}: control boundaries and state indicators clear ${NON_TEXT}:1`, () => {
+      expect(failingPairs(tokens, NON_TEXT_PAIRS, NON_TEXT)).toEqual([])
+    })
+  }
+
+  it('reads the boundary tokens from the primitives that paint them', () => {
+    // Guards the derivation above: if a class string is reworded so the regex
+    // no longer finds a token, fail here rather than measure nothing.
+    expect(CONTROL_BORDER).toBe('edge-strong')
+    expect(LIST_CONTROL_BORDER).toBe('edge-strong')
+    expect(SWITCH.offBorder).toBe('edge-strong')
+    expect(SWITCH.onFill).toBe('accent')
+    expect(CHECK_FILL).toBe('accent')
+  })
+
+  it('the checker can fail: the decorative --t-edge is below 3:1 as a control boundary', () => {
+    // `--t-edge` is a hairline divider (fine: decoration is exempt). It was the
+    // text-field border until #1416 — 1.36:1 on white — which is what this catches.
+    expect(failingPairs(light, [{ fg: 'edge', bg: 'surface' }], NON_TEXT)).toHaveLength(1)
   })
 
   // #1402: completed dependencies used `opacity-60` on top of muted ink,

@@ -94,6 +94,8 @@ export function SessionComposer({ rt, contextProvider, hideSessionControls = fal
         attachRef={attachRef}
         extraPlusEntries={extraPlusEntries}
         returnedDraft={rt.state.returnedPrompt}
+        // The prompt row below is the dock's bottom edge, and carries the inset.
+        insetBottom={hideSessionControls}
       />
       {!hideSessionControls && <SessionPromptRow rt={rt} menuRef={promptRowMenus} />}
     </>

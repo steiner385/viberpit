@@ -57,9 +57,17 @@ export function NavRail() {
       role="navigation"
       aria-label="Sections"
       className={cn(
-        'z-nav flex h-full shrink-0 flex-col gap-1 border-r border-edge bg-surface p-2',
+        // `short:overflow-y-auto`: nine 44px rows do not fit 390px of height (a
+        // phone on its side, a desktop at 200% zoom), and the shell clips, so
+        // Settings at the foot was cut off with no way to reach it (#1416, D3).
+        // Scrolling clips the DeployChip's side tooltip there; the chip keeps
+        // its name and Settings › Deploy has the detail.
+        'z-nav flex h-full shrink-0 flex-col gap-1 border-r border-edge bg-surface p-2 short:overflow-y-auto',
         expanded ? 'w-56' : 'w-16',
       )}
+      // Clears the home indicator when the rail reaches the bottom edge (a phone
+      // in landscape); env() is 0 elsewhere. Same idiom as `NavBar`.
+      style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 0.5rem)' }}
     >
       <div className={cn('mb-1 flex min-h-target items-center gap-2 px-2', !expanded && 'justify-center px-0')}>
         <BrandMark size={28} />

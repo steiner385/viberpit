@@ -66,9 +66,14 @@
 :root {
   --scale: 1;                    /* kiosk sets 1.25 (sub-spec B) */
 
-  /* surfaces & ink */
+  /* surfaces & ink.
+     `edge` is a decorative hairline (dividers, card outlines: 1.4.11 exempts
+     them). `edge-strong` is the boundary a person finds a control by — text
+     fields, selects, the switch track — so it is held at >= 3:1 against canvas,
+     surface and surface-raised in every theme block (WCAG 1.4.11, #1416;
+     src/__tests__/contrast.test.ts). It was #b9c1cc / #46505e (1.6–2.2:1). */
   --t-canvas: #f6f7f9;  --t-surface: #ffffff;  --t-surface-raised: #eef1f5;
-  --t-edge: #d9dde3;    --t-edge-strong: #b9c1cc;
+  --t-edge: #d9dde3;    --t-edge-strong: #818a97;
   --t-ink: #1a1f29;     --t-ink-muted: #646a77;  --t-ink-faint: #8b929e;
   --t-accent: #2461e7;  --t-accent-ink: #ffffff; --t-accent-wash: #e8effc;
 
@@ -137,7 +142,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --t-canvas: #14171c;  --t-surface: #1d2128;  --t-surface-raised: #262b34;
-    --t-edge: #323843;    --t-edge-strong: #46505e;
+    --t-edge: #323843;    --t-edge-strong: #6c7684;
     --t-ink: #e8eaee;     --t-ink-muted: #98a0ac;  --t-ink-faint: #6f7886;
     --t-accent: #5c9bff;  --t-accent-ink: #0b1416; --t-accent-wash: #1c2a44;
     /* -strong intentionally absent here — inherits from :root (see the
@@ -152,7 +157,7 @@
 }
 :root[data-theme="dark"] {
   --t-canvas: #14171c;  --t-surface: #1d2128;  --t-surface-raised: #262b34;
-  --t-edge: #323843;    --t-edge-strong: #46505e;
+  --t-edge: #323843;    --t-edge-strong: #6c7684;
   --t-ink: #e8eaee;     --t-ink-muted: #98a0ac;  --t-ink-faint: #6f7886;
   --t-accent: #5c9bff;  --t-accent-ink: #0b1416; --t-accent-wash: #1c2a44;
   /* -strong intentionally absent here — inherits from :root (see the
@@ -354,6 +359,10 @@ body {
   /* The current page / selected tab, which is otherwise only a background fill. */
   [aria-current="page"] { outline: 1px solid CanvasText; outline-offset: -1px; }
   [role="tab"][aria-selected="true"] { border-color: Highlight; }
+  /* An unselected tab's `border-transparent` underline is forced to CanvasText
+     here, so every tab wore the underline and the selected one differed only by
+     the hue of Highlight (#1416, D7). Canvas hides it again. */
+  [role="tab"]:not([aria-selected="true"]) { border-color: Canvas; }
   /* After the rules above: a focused current item shows focus, not "current". */
   :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
   /* A control that asked for an inset ring is flush with a clipping edge (a scroll
