@@ -9,7 +9,7 @@ One table per leaf, updated by the PR that moves it. Evidence is sanitized: the 
 specs run on a synthetic, frozen-clock backend (`web/e2e/fixtures/seed.ts`), so no screenshot,
 trace or axe report carries a real account, prompt or transcript.
 
-Last updated: 2026-11-27 (G18, #1416; G12, #1410).
+Last updated: 2026-12-04 (G12, #1410: automated acceptance evidence).
 
 ## G18 — WCAG 2.2 AA with assistive technology and physical devices (#1416)
 
@@ -125,15 +125,61 @@ Q6 ASVS L2 for `lan`/`public` and L1 for `tailnet`.
 | Persistent secret in lan/public (AC-G12.9) | Done | `test_lan_and_public_require_persistent_secret`; tailnet keeps the one-shot warning. |
 | Shell reachable for passkey sign-in (FR-G12.12) | Done | With passkeys on, a GET/HEAD the SPA mount answers loads without identity (exact route match: `/docs`, `/openapi.json`, every `/api` route stay 401). Without this a LAN device could not reach `/login`. |
 | Web: `/login`, 401 → `/login`, Settings › Security (AC-G12.11) | Done | See the PR's web test list; e2e `web/e2e/passkey-login.spec.ts` uses a CDP virtual authenticator. |
+| Passkeys in a real browser against the real edge (acceptance item 1) | Done (automated) | `web/e2e/real-server/passkey-lifecycle.spec.ts`, CI job `e2e-passkey-real-server`: Chromium's CDP virtual authenticator (CTAP2, resident key, UV) runs `navigator.credentials.create/get` through the app's own UI against the FastAPI edge (no API mocks, fresh SQLite per edge). Register in Settings › Security over the tailnet → copy the passkey to a device with no tailnet identity → bounced to `/login` → sign in (`authMode: passkey`) → revoke from the tailnet device: the other device's session dies at once and the passkey is refused → recovery: enrol a replacement over the tailnet, sign in with it; the old passkey stays refused. Negatives: another user's named login with this passkey, a captured assertion replayed (same ceremony 400, fresh ceremony 401, no cookie), an unidentified device trying to enrol (401). Proven able to fail: with revocation's session kill removed, the lifecycle test fails at the post-revoke `/me`. |
+| Further negative identity cases (acceptance item 1) | Done | `test_webauthn.py`, real py_webauthn: wrong user (named login answered with another identity's passkey) 401 + `credential_identity_mismatch`; wrong RP ID 401; captured assertion replayed under a fresh ceremony 401; assertion without user verification 401; right credential id, wrong key 401; unknown credential 401; malformed assertion 401; forged registration (foreign origin, wrong RP ID, no UV) 400 with nothing stored; enrolment begun by one identity and completed by another 400; replayed registration ceremony 400; identity removed from the allowlist loses both its live session and its next login; full lost-device recovery cycle. Proven able to fail: dropping the identity-mismatch check, or the UV requirement, turns them red. |
+| Proxy / untrusted-peer cases (acceptance item 1) | Done | `test_webauthn.py` runs the whole app with a LAN peer (`192.168.1.50`): a `Tailscale-User-Login` or `X-Tailscale-User-Login` header — alone or with `X-Forwarded-For: 127.0.0.1` / `X-Real-IP: 127.0.0.1` — is unidentified on `/api/auth/me`, `/api/sessions` and `register/begin` (401); that same LAN device signs in with a passkey, and a spoofed header for another identity changes neither `/me` nor whose credentials it lists; a revoked passkey's cookie is not revived by an ambient header. Unit-level peer trust stays in `test_auth_identity_peer_trust.py`. Proven able to fail: trusting every peer turns them red. |
+| Ingress evidence (acceptance item 1) | Done (shipped config) | `server/tests/test_ingress_evidence.py` reads the deploy files as code: the edge unit binds loopback with `--no-proxy-headers` and satisfies the `tailnet` bind rule; the only shipped HTTP ingress (`viberpit-tailnet.nginx`) is TLS-only on a `*.ts.net` name, blanks both identity headers, overwrites `X-Forwarded-For`/`X-Real-IP` with `$remote_addr`, and proxies only to `127.0.0.1`; no shipped file sets `VIBERPIT_EXPOSURE=lan|public`. |
+| App-wide security headers (FR-G12.13, ASVS V14.4) | Done — **fixed here** | Before: only `/kiosk` sent any; the API, its 401s and the SPA shell sent none, though the spec said `frame-ancestors 'none'` "ships now". `server/security_headers.py` adds `nosniff`, `frame-ancestors 'none'` + `X-Frame-Options: DENY` and `Referrer-Policy: same-origin` to every HTTP response; a route's own header wins (`/kiosk` keeps its stricter CSP and `no-referrer`). `server/tests/test_security_headers.py`. |
+| One source of truth per auth concern (acceptance item 3) | Done | Guards in `test_webauthn.py`: only `server/auth/identity.py` reads the Tailscale identity headers; only `server/auth/webauthn.py` imports py_webauthn; only `web/src/api/webauthn.ts` calls `navigator.credentials`. The tests reuse `_soft_authenticator.py` (extended with `rp_id`/`user_verified` forging) rather than a second authenticator; nothing was replaced, so nothing is left to delete. |
+
+### ASVS 4.0.3 applicability (FR-G12.13, Q6)
+
+Target: Level 2 for `lan`/`public`, Level 1 for `tailnet`. Passkeys are the authenticator in
+`lan`/`public`; in `tailnet` the authenticator is Tailscale (out of the app's scope — the app's
+job is to trust only the peer allowed to assert it, V1.4 / V13.1).
+
+| Control | Requirement (short) | L1 tailnet | L2 lan/public | Evidence |
+|---|---|---|---|---|
+| V2.2.1 | Anti-automation on authentication | Met | Met | `test_login_rate_limit_429_retry_after_uses_shared_limiter`; real-server e2e isolates edges because the limiter genuinely bites. |
+| V2.2.2 / V2.2.3 | Weak authenticators; notify on credential change | n/a | Partial | No SMS/email factors. Enrol/revoke write audit rows; no out-of-band notification exists. |
+| V2.5.6 / V2.5.7 | Secure recovery; re-proofing on factor loss | n/a | Met | Recovery is tailnet-only (P5): `test_lost_passkey_recovery_cycle`, e2e lifecycle. |
+| V2.9.x (crypto verifier) / V2.8.x | Replay-resistant, approved algorithms, single-use challenge | n/a | Met | 32-byte single-use server challenges, ES256/py_webauthn; replay tests (same and fresh ceremony), sign-count regression, wrong RP ID, wrong key. |
+| V3.2.1 | New session token on authentication | Met | Met | Each login mints a new `AppSession`; `test_register_then_login_round_trip…`. |
+| V3.3.1 | Logout/revocation invalidates the session | Met | Met | Revocation kills its sessions (server test + e2e). |
+| V3.3.2 | Periodic re-authentication | Met (L1: 30 days) | **Gap** | L2 asks for re-auth within 12 h or after 30 min idle. Passkey sessions: 24 h absolute (`SESSION_TTL`), idle `VIBERPIT_SESSION_IDLE_S` default 8 h. Owner decision — see below. |
+| V3.4.1–V3.4.3 | Cookie `Secure`, `HttpOnly`, `SameSite` | Met | Met | `Secure; HttpOnly; SameSite=Strict` asserted; `lan`/`public` refuse `VIBERPIT_DEV_INSECURE_COOKIE`. |
+| V3.5.x | Token-based sessions | Met | Met | Display/bearer tokens are scoped and server-side (G10); passkey cookie is a signed server-side session id. |
+| V3.7.1 | Re-auth before sensitive operations | Met | Met | Enrolling from a passkey session needs a sign-in within 5 min: `test_passkey_session_enrols_only_right_after_sign_in`. |
+| V13.2.x | RESTful API: CSRF / origin | Met | Met | `test_origin_guard.py` (cross-origin writes and WS upgrades refused). |
+| V14.4.3 / V14.4.4 / V14.4.5 / V14.4.7 | CSP framing, `nosniff`, `Referrer-Policy`, anti-framing | Met | Met | `test_security_headers.py` (fixed in this change). A full app CSP is the follow-on the spec chose (Q5). |
+| V14.4 HSTS | `Strict-Transport-Security` | n/a (tailnet TLS) | Attested | Sent by the ingress, not the loopback edge; `public` refuses to start without `VIBERPIT_INGRESS_HSTS=true`. Not probed: no public ingress exists. |
+
+### Before / after (acceptance item 4)
+
+Sanitized: every identity is synthetic (`owner@example.com`, `alice@example.test`), every key is
+generated per test run, and the real-server e2e uses a throwaway SQLite file.
+
+| | Before | After |
+|---|---|---|
+| Passkey server tests (`test_webauthn.py`) | 23 | 41 functions (46 cases) |
+| Browser passkey tests | 2, API mocked | + 2 against the real edge, in CI (`e2e-passkey-real-server`) |
+| Untrusted-peer tests through the whole app | 0 (unit-level only) | 6 |
+| Shipped ingress config asserted | No | 6 tests |
+| Security headers on API/SPA responses | None | Baseline on every response |
 
 ### Not done here (and why)
 
-- **Real-device passkey verification and the live smoke (AC-X.7).** Registration, login, recovery
-  and revocation with a real platform authenticator on the deployed edge need a person and a
-  deployed build. The issue stays open for that.
-- **`public` is not turned on anywhere.** HSTS is attested by the operator
-  (`VIBERPIT_INGRESS_HSTS=true`), not probed. No ingress evidence exists, because no public ingress
-  exists.
+- **A real platform authenticator on the deployed edge (AC-X.7 live smoke).** The virtual
+  authenticator speaks real CTAP2 to a real Chromium and the server verifies it for real, but it is
+  not Touch ID / Windows Hello / an Android passkey / a hardware key, not cross-device (QR/hybrid)
+  sign-in, not a synced-passkey provider, and the run uses the documented
+  `VIBERPIT_RULES_TRUST_LOCAL_HOST` opt-in in place of the root-owned `tailscale serve` hop
+  (`attested_front_end_hop` itself is covered server-side). One enrol → sign-in → revoke on a phone
+  against the deployed edge closes this.
+- **`public` is not turned on anywhere.** HSTS is attested by the operator, not probed; there is no
+  public ingress to gather evidence from. The shipped (tailnet) ingress is now asserted as code.
+- **ASVS V3.3.2 at L2.** Needs an owner decision on passkey session lifetime for `lan`/`public`
+  (12 h absolute / 30 min idle), not a test.
 
 ## G13 — Field performance and bundle budget (#1411)
 
