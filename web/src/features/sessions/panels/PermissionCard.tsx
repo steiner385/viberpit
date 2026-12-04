@@ -190,13 +190,13 @@ export function PermissionCard({ block, onDecision, hasRepo, onPreviewRule, onGr
         {block.plan ? (
           <>
             <button type="button" {...kb.itemProps(0)} onClick={() => onDecision(block.permId, 'allow')}
-              aria-label={`Approve & run ${label}`} className={primaryBtn}>
+              aria-label={`Approve & run — ${label}`} className={primaryBtn}>
               Approve & run
             </button>
             <button type="button" tabIndex={keepItem.tabIndex}
               ref={(el) => { keepItem.ref(el); keepPlanningRef.current = el }}
               onClick={() => activate('keepPlanning')}
-              aria-label={`Keep planning ${label}`} aria-expanded={commenting}
+              aria-label={`Keep planning — ${label}`} aria-expanded={commenting}
               aria-controls={commenting ? commentId : undefined} className={secondaryBtn}>
               Keep planning
             </button>
@@ -204,25 +204,25 @@ export function PermissionCard({ block, onDecision, hasRepo, onPreviewRule, onGr
         ) : (
           <>
             <button type="button" {...kb.itemProps(0)} onClick={() => onDecision(block.permId, 'allow')}
-              aria-label={`Allow ${label}`} className={allowBtn}>
+              aria-label={`Allow once — ${label}`} className={allowBtn}>
               Allow once
             </button>
             {canSessionGrant && (
               <button type="button" {...kb.itemProps(1)} onClick={() => activate('session')}
-                aria-label={`Allow for this ${sessionNoun}: ${label}`} className={secondaryBtn}
+                aria-label={`Allow for this ${sessionNoun} — ${label}`} className={secondaryBtn}
                 title={`Allow this for the rest of the ${sessionNoun}`}>
                 Allow for this {sessionNoun}
               </button>
             )}
             {rules && (
               <button type="button" {...kb.itemProps(actions.indexOf('chooser'))} onClick={() => activate('chooser')}
-                aria-label={`Always allow ${label}`} className={tertiaryBtn}
+                aria-label={`Always allow… — ${label}`} className={tertiaryBtn}
                 title="Choose a standing rule">
                 Always allow…
               </button>
             )}
             <button type="button" {...kb.itemProps(actions.length - 1)} onClick={() => activate('deny')}
-              aria-label={`Deny ${label}`} className={cn(secondaryBtn, 'sm:ml-auto')}>
+              aria-label={`Deny — ${label}`} className={cn(secondaryBtn, 'sm:ml-auto')}>
               Deny
             </button>
           </>

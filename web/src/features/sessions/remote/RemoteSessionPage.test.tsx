@@ -209,7 +209,7 @@ describe('RemoteSessionPage — actions', () => {
     const panel = await screen.findByTestId('pending-permission-panel')
     // No standing grants on a remote session: Allow once and Deny only.
     expect(within(panel).queryByRole('button', { name: /always allow|for this session/i })).toBeNull()
-    await user.click(within(panel).getByRole('button', { name: /^allow bash/i }))
+    await user.click(within(panel).getByRole('button', { name: /^allow once — bash/i }))
     expect(h.post).toHaveBeenCalledWith('/remote-sessions/session_r1/answer', { askId: 'req-9', decision: 'allow' })
     await user.click(within(panel).getByRole('button', { name: /^deny/i }))
     expect(h.post).toHaveBeenCalledWith('/remote-sessions/session_r1/answer', { askId: 'req-9', decision: 'deny' })
@@ -342,7 +342,7 @@ describe('RemoteSessionPage — errors', () => {
     h.post.mockRejectedValueOnce(refusal(409, 'REMOTE_SESSION_NOT_WATCHED'))
     renderPage()
     const panel = await screen.findByTestId('pending-permission-panel')
-    await user.click(within(panel).getByRole('button', { name: /^allow bash/i }))
+    await user.click(within(panel).getByRole('button', { name: /^allow once — bash/i }))
     await waitFor(() => expect(h.reattach).toHaveBeenCalledTimes(1))
     expect(h.post).toHaveBeenCalledTimes(1)
     // The retry waits for the re-attach's replay to finish.

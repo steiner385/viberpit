@@ -7,7 +7,7 @@
  * live block — the same transition a session makes when it stops to ask.
  */
 import { describe, it, expect, afterEach } from 'vitest'
-import { render } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { PendingPermissionPanel } from '@/features/sessions/panels/PendingPermissionPanel'
 import { PendingQuestionPanel } from '@/features/sessions/panels/PendingQuestionPanel'
 import type { Turn } from '@/session/reducer'
@@ -48,7 +48,7 @@ describe('J3 — a permission request interrupts and its answers are named', () 
     await startReader()
     rerender(<PendingPermissionPanel turns={[permissionTurn]} onDecision={noop} />)
     await settle()
-    expect(await heard()).toContain('button, Allow Write: /tmp/x.md')
+    expect(await heard()).toContain('button, Allow once — Write: /tmp/x.md')
   })
 
   it('reads as a named group whose every answer button has a name naming the tool', async () => {
@@ -58,8 +58,14 @@ describe('J3 — a permission request interrupts and its answers are named', () 
     const read = await readRegion('Pending permission')
     expect(read).toContain('group, Permission request: Write: /tmp/x.md')
     const buttons = read.filter((p) => p.startsWith('button, '))
-    expect(buttons.map((b) => b.split(':')[0])).toEqual(['button, Allow Write', 'button, Allow for this session', 'button, Deny Write'])
+    expect(buttons.map((b) => b.split(':')[0])).toEqual(['button, Allow once — Write', 'button, Allow for this session — Write', 'button, Deny — Write'])
     for (const b of buttons) expect(b).toContain('Write: /tmp/x.md')
+    // WCAG 2.2 SC 2.5.3 Label in Name: each name starts with the visible label, so "click Allow once" lands.
+    const visible = screen.getAllByRole('button').map((el) => el.textContent?.trim() ?? '')
+    for (const label of ['Allow once', 'Allow for this session', 'Deny']) {
+      expect(visible).toContain(label)
+      expect(buttons.some((b) => b.startsWith(`button, ${label} — `))).toBe(true)
+    }
   })
 })
 
