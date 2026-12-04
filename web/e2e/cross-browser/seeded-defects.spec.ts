@@ -14,8 +14,9 @@
  *
  * Two of the audit's analyzer findings are validated here rather than assumed:
  * that axe really evaluates modern colour functions (`oklch`, `color-mix`), and
- * what it does with a native `<input type="checkbox" role="switch">`. Both are
- * the construct Tailwind v4 and `PluginsSection` actually ship.
+ * what it does with a native `<input type="checkbox" role="switch">`. The first is
+ * what Tailwind v4 ships; the second is what `PluginsSection` shipped until #1412
+ * moved it onto `ui/Switch` — kept because the audit named it.
  */
 import { test, expect, type Page } from '@playwright/test'
 import { installSeededApi } from '../fixtures/seed'
@@ -116,7 +117,7 @@ test.describe('accessibility gate bites', () => {
     })
   }
 
-  // The audit's "native-checkbox-switch" finding. `PluginsSection` ships exactly this
+  // The audit's "native-checkbox-switch" finding. `PluginsSection` shipped exactly this
   // markup; axe 4.x accepts the pairing, and still bites when the name is missing.
   test('a named native checkbox switch passes; an unnamed one is caught', async ({ page }) => {
     await mountDefect(page, '<label>Enable <input type="checkbox" role="switch" aria-label="Enable lint"></label>', true)

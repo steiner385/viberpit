@@ -10,6 +10,7 @@ import { useLibraryPluginDetail, useLibraryPlugins, useReloadPlugins, useToggleP
 import type { LibraryMarketplace, LibraryPlugin } from '@/api/types'
 import { Button } from '@/ui/Button'
 import { QueryFailureBanner } from '@/ui/QueryFailureBanner'
+import { Switch } from '@/ui/Switch'
 import { useConfirm } from '@/ui/useConfirm'
 import { BrowsePanel } from './plugins/BrowsePanel'
 import { ConsentDialog, type ConsentTarget } from './plugins/ConsentDialog'
@@ -181,19 +182,12 @@ function PluginRow({ plugin, installEnabled, busy, onUpdate, onUninstall }: {
             <span className="text-xs text-ink-muted">≈{plugin.tokenCost.alwaysOn} tok always-on</span>
           )}
         </button>
-        <label className={`flex items-center gap-2 shrink-0 min-h-target ${saving ? 'cursor-wait' : 'cursor-pointer'}`}>
+        <div className={`flex items-center gap-2 shrink-0 min-h-target ${saving ? 'cursor-wait' : ''}`}>
           <span role="status" className={`text-xs ${saving ? 'text-warning' : 'text-ink-muted'}`}>
             {saving ? 'Saving… (can take up to a minute)' : shown ? 'On' : 'Off'}
           </span>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label={`Enable ${plugin.name}`}
-            checked={shown}
-            disabled={saving}
-            onChange={(e) => setEnabled(e.target.checked)}
-          />
-        </label>
+          <Switch aria-label={`Enable ${plugin.name}`} checked={shown} disabled={saving} onChange={setEnabled} />
+        </div>
       </div>
       <div className="mt-2 flex gap-2 flex-wrap">
         {installEnabled && (

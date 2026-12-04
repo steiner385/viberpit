@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest'
 
 import {
-  FLAKE_BUDGET, MIN_RUNS_FOR_VERDICT, flakeRate, formatReport, parseReport, tally, verdict,
+  FLAKE_BUDGET, MIN_RUNS_FOR_VERDICT, flakeRate, formatReport, onlyUnder, parseReport, tally, verdict,
 } from './e2eFlake.mjs'
 
 const test = (projectName, status) => ({ projectName, status })
@@ -90,5 +90,28 @@ describe('formatReport', () => {
     expect(lines[0]).toMatch(/^chromium\b.*rate\s+0\.00%.*insufficient/)
     expect(lines[1]).toMatch(/^webkit\b.*flaky\s+1.*rate\s+100\.00%/)
     expect(lines[2]).toMatch(/^ALL\b/)
+  })
+})
+
+describe('onlyUnder', () => {
+  // The nightly runs the WHOLE suite on every engine; a promotion decision is about the
+  // gate's own specs, which a Chromium-only spec failing on WebKit must not hide.
+  const entries = [
+    { project: 'webkit', title: 'cross-browser/shell-modes.spec.ts › Sessions', status: 'expected' },
+    { project: 'webkit', title: 'milestones-print.spec.ts › prints', status: 'unexpected' },
+    { project: 'webkit', title: 'not-cross-browser/x.spec.ts › y', status: 'flaky' },
+  ]
+
+  it('keeps only the runs whose spec file is under the given directory', () => {
+    expect(onlyUnder(entries, 'cross-browser/').map((e) => e.title)).toEqual(['cross-browser/shell-modes.spec.ts › Sessions'])
+  })
+
+  it('matches the directory from the start of the path, not anywhere in it', () => {
+    expect(onlyUnder(entries, 'cross-browser/')).toHaveLength(1)
+  })
+
+  it('treats a missing trailing slash as the directory, not a name prefix', () => {
+    expect(onlyUnder(entries, 'cross-browser')).toHaveLength(1)
+    expect(onlyUnder([{ project: 'w', title: 'cross-browserish/a.spec.ts › t', status: 'expected' }], 'cross-browser')).toEqual([])
   })
 })

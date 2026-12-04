@@ -5,6 +5,7 @@
  *   npx playwright test --reporter=json > run1.json   # or CI's test-results/e2e.json
  *   node scripts/check-e2e-flake.mjs run1.json run2.json …
  *   node scripts/check-e2e-flake.mjs --strict reports/*.json   # exit 1 unless within budget
+ *   node scripts/check-e2e-flake.mjs --only=cross-browser/ …   # just the gate's specs
  *
  * Reports from many runs are pooled: that is how a <1% budget gets enough samples
  * to mean anything (see MIN_RUNS_FOR_VERDICT). Default exit is 0 so the nightly can
@@ -15,11 +16,12 @@
  */
 import { readFileSync } from 'node:fs'
 
-import { formatReport, parseReport, tally, verdict } from './e2eFlake.mjs'
+import { formatReport, onlyUnder, parseReport, tally, verdict } from './e2eFlake.mjs'
 
 function main() {
   const args = process.argv.slice(2)
   const strict = args.includes('--strict')
+  const only = args.find((a) => a.startsWith('--only='))?.slice('--only='.length)
   const files = args.filter((a) => !a.startsWith('--'))
   if (files.length === 0) {
     console.error('check-e2e-flake: pass at least one Playwright JSON report.')
@@ -36,7 +38,7 @@ function main() {
     }
   }
 
-  const result = tally(entries)
+  const result = tally(only ? onlyUnder(entries, only) : entries)
   console.log(formatReport(result))
   // Every engine must clear the budget on its own: a clean Chromium pooled with a flaky
   // WebKit would average the problem away, and promotion is per-engine in effect.

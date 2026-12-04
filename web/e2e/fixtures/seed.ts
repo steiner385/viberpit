@@ -104,9 +104,7 @@ function seededResponse(path: string, overrides: SeedOverrides): Json {
     case '/api/deploy/status':
       return { pending: null, deploy: { running: false, phases: {}, error: null, warnings: [], targetSha: '' } }
     case '/api/github/repos': return [{ nameWithOwner: 'demo-org/demo-repo', defaultBranch: 'main' }]
-    // One installed plugin: Settings › Plugins renders its enable control, a native
-    // `<input type="checkbox" role="switch">` (an analyzer-limitation category, see
-    // docs/product/ui-a11y-analyzer-limitations.md).
+    // One installed plugin: Settings › Plugins renders its enable control (`ui/Switch`).
     case '/api/library/plugins':
       return {
         plugins: [{

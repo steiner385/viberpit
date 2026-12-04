@@ -45,12 +45,13 @@ on every engine. If a future axe stopped parsing a colour function, contrast wou
 move from "failing" to "needs review", and that test is what would notice. (The stylesheet
 itself authors its tokens as hex; Tailwind v4's own palette is `oklch`.)
 
-**Native checkbox switch.** `PluginsSection` ships `<input type="checkbox" role="switch">`.
+**Native checkbox switch.** `PluginsSection` shipped `<input type="checkbox" role="switch">`.
 axe accepts the pairing (`aria-allowed-role` does not fire), and still fails the construct when
 its name is missing — both asserted in `seeded-defects.spec.ts`. So the finding is not
 reproducible with this analyzer. (`ui/Switch`, a `<button role="switch">`, is the shared
-switch primitive; `PluginsSection` and `McpServerList` each hand-roll their own instead of
-using it — a consolidation candidate, listed in the scorecard, not an accessibility defect.)
+switch primitive; `PluginsSection` and `McpServerList` each hand-rolled their own instead of
+using it. Both now use it (#1412); the session MCP one was 16×28 px, under the SC 2.5.8 24 px
+target.)
 
 **Not reproduced.** The audit's own analyzer output was a local file
 (`~/Documents/ViberPit-UI-Review-2026-09-07/report.html`) that automation cannot read, and the
