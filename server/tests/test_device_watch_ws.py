@@ -431,6 +431,19 @@ class _FailingListOrch(_FakeOrch):
         raise self.exc
 
 
+def _device_watch_warnings(caplog: pytest.LogCaptureFixture) -> list:
+    """WARNING+ records from the device-watch path (``server.bridge.*``: the ``/ws`` endpoint and
+    ``device_watch``) — the code under test.
+
+    Not every logger: a stray SQLite connection from an earlier test's app can be garbage-collected
+    on this thread mid-capture, and SQLAlchemy's SingletonThreadPool logs that cross-thread close at
+    ERROR (#3658); app startup also warns about host state (e.g. no Chromium on PATH). Neither is
+    the daemon-blip path this guards.
+    """
+    return [r for r in caplog.records
+            if r.levelno >= 30 and r.name.startswith("server.bridge.")]
+
+
 @pytest.mark.parametrize("exc, code", [
     (DaemonError("RuntimeError", "boom"), 1011),
     (DaemonUnavailable("down"), 1013),
@@ -447,8 +460,8 @@ def test_snapshot_daemon_failure_closes_quietly(exc, code, caplog):
                     assert ei.value.code == code
                 assert _wait_until(lambda: "unsubscribe_events" in fake.calls)
     # WARNING files an auto-error issue: a daemon blip on a phone socket must not.
-    assert not [r for r in caplog.records if r.levelno >= 30], [
-        (r.name, r.levelname, r.getMessage()) for r in caplog.records if r.levelno >= 30]
+    noisy = _device_watch_warnings(caplog)
+    assert not noisy, [(r.name, r.levelname, r.getMessage()) for r in noisy]
 
 
 class _SendFailsSocket:
@@ -480,4 +493,4 @@ def test_snapshot_send_to_departed_peer_returns_quietly(exc, caplog):
     assert sock.closed == []
     assert fake.calls == ["subscribe_events", "list_sessions", "unsubscribe_events"]
     assert "tid-gone" not in device_watch._open_watches
-    assert not [r for r in caplog.records if r.levelno >= 30]
+    assert not _device_watch_warnings(caplog)
