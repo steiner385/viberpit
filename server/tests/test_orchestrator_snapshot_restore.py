@@ -357,9 +357,8 @@ async def test_a_run_that_raised_is_not_cached(tmp_path):
 
 @pytest.mark.asyncio
 async def test_restore_never_auto_replays_an_assistant_turn(tmp_path, caplog):
-    """D-12: a fresh daemon has no side-chat scope for an assistant, so replaying its
-    last prompt would run an unscoped turn while the drawer still reads "About: X". As
-    `_rearm_session` and `auto_resume_interrupted` already do, the assistant is
+    """The drawer re-asking the user's last question on its own after a deploy is
+    unexpected. As `_rearm_session` and `auto_resume_interrupted` already do, the assistant is
     restored (its driver and record stay) but its turn is not re-sent."""
     p = str(tmp_path / "live.json")
     ds.write_snapshot([

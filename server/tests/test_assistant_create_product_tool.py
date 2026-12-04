@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from server.assistant.policy import route_allowed
-from server.assistant.tools import (MCP_PREFIX, NO_SESSION_TARGET, OPERATOR_TOOLS,
+from server.assistant.tools import (MCP_PREFIX, OPERATOR_TOOLS,
                                     TOOL_SPECS, ToolClass, batch_items, build_tools)
 from server.tests.test_assistant_tools import _api, _tool
 from server.tests.pm_ownership_fixtures import identity_repositories
@@ -70,9 +70,9 @@ async def test_refuses_locally(args, msg):
     assert msg in out["content"][0]["text"]
 
 
-def test_is_an_operator_tier_mutation_outside_the_session_guard():
+def test_is_an_operator_tier_mutation():
     assert TOOL_SPECS["create_product"].tool_class is ToolClass.MUTATION
-    assert "create_product" in OPERATOR_TOOLS and "create_product" in NO_SESSION_TARGET
+    assert "create_product" in OPERATOR_TOOLS
     assert "create_product" not in {t.name for t in build_tools(_api(lambda r: httpx.Response(200)))}
 
 

@@ -31,7 +31,7 @@ def _record(seen: list):
 def test_both_are_session_mutations_on_the_snooze_route():
     for name in ("snooze_session", "unsnooze_session"):
         assert TOOL_SPECS[name].tool_class is ToolClass.MUTATION
-        assert SESSION_TARGET_KEYS[name] == ("id",)   # the side-chat guard sees the target
+        assert SESSION_TARGET_KEYS[name] == ("id",)   # its id is validated and canonicalised
     assert route_allowed("POST", f"/api/sessions/{SID}/snooze")
     assert route_allowed("DELETE", f"/api/sessions/{SID}/snooze")
     assert not route_allowed("POST", "/api/sessions/batch/snooze")

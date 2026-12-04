@@ -32,8 +32,8 @@ export function AssistantScope({ current, scope, inFlight }: Props) {
   const find = (id: string | null) => (id ? sessions?.find((s) => s.id === id) ?? { id } : null)
   // No context-bearing turn yet: while idle, the first send sets the scope, so the open
   // session is what it will be. While a turn runs or prompts are queued, that turn
-  // carried no session, so the server holds none — claim nothing rather than a guard
-  // that is not in force.
+  // carried no session, so the server holds none — claim nothing rather than a session
+  // the model was not told about.
   const held = scope === undefined ? (inFlight ? null : current) : scope
   const about = find(held)
   const showNext = inFlight && held !== current

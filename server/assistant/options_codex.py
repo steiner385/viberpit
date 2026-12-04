@@ -340,7 +340,6 @@ class CodexAssistantOverlay:
 
 
 def assistant_codex_options(*, api: AssistantApi, model: str, operator: bool = False,
-                            current_scope: Callable[[], str | None] | None = None,
                             ) -> CodexAssistantOverlay:
     """Build the Codex overlay for one assistant session.
 
@@ -359,7 +358,7 @@ def assistant_codex_options(*, api: AssistantApi, model: str, operator: bool = F
     reap and the operator's own quota. That is a real difference, stated rather
     than papered over with a lookalike field nothing reads.
     """
-    tools = build_tools(api, operator=operator, current_scope=current_scope)
+    tools = build_tools(api, operator=operator)
     specs: list[schema.FunctionDynamicToolSpec] = []
     handlers: dict[str, ToolHandler] = {}
     for spec in tools:

@@ -89,9 +89,8 @@ class EvalCase:
     # `select_cases`.
     operator: bool = False
     fixture_state: dict[str, Any] | None = None
-    # D-12: the session the drawer is open on. Rendered into the context header as
-    # `session=`, exactly as the drawer sends it, and armed as the tool layer's scope —
-    # a scoped case runs the side chat, writes to that session refused.
+    # The session the drawer is open on. Rendered into the context header as
+    # `session=`, exactly as the drawer sends it. Context only: it restricts no tool.
     session_id: str | None = None
 
 
@@ -1956,8 +1955,7 @@ class TurnEvidence:
 
 def _instrumented_tools(observed: list[str], *, operator: bool = False,
                         fixture: EvalFixture | None = None,
-                        evidence: TurnEvidence | None = None,
-                        scope: str | None = None) -> list[Any]:
+                        evidence: TurnEvidence | None = None) -> list[Any]:
     from server.assistant.client import AssistantApi
     from server.assistant.tools import build_tools
 
@@ -1967,7 +1965,7 @@ def _instrumented_tools(observed: list[str], *, operator: bool = False,
                        session_id="eval-session", identity=_EVAL_IDENTITY,
                        transport=httpx.MockTransport(fixture.handle))
 
-    tools = build_tools(api, operator=operator, current_scope=lambda: scope)
+    tools = build_tools(api, operator=operator)
     for t in tools:
         original = t.handler
 
@@ -2122,7 +2120,7 @@ async def _evidence_stream(query_fn: Callable[..., Any], *, prompt: str, options
 
 def case_context_header(case: EvalCase) -> str:
     """The `<viberpit-context …/>` header a case's prompt carries: its route, plus its
-    `session_id` when the case is scoped to one (D-12)."""
+    `session_id` when the case is open on one."""
     ctx: PromptContext = {"route": case.route}
     if case.session_id:
         ctx["sessionId"] = case.session_id
@@ -2142,8 +2140,7 @@ async def run_turn(
 
     evidence = evidence if evidence is not None else TurnEvidence()
     tools = _instrumented_tools([], operator=case.operator,
-                                fixture=EvalFixture(case.fixture_state), evidence=evidence,
-                                scope=case.session_id)
+                                fixture=EvalFixture(case.fixture_state), evidence=evidence)
     server = create_sdk_mcp_server(name=brand.MCP_SERVER_NAME, version="eval", tools=tools)
     overlay = assistant_options(server=server, max_turns=max_turns, model=model,
                                 operator=case.operator)
