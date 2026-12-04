@@ -106,14 +106,14 @@ describe('PermissionCard — Always allow… chooser', () => {
   it('chooser opens on This repo when the session has a repo', async () => {
     const user = userEvent.setup()
     render(<PermissionCard block={sugPerm} onDecision={vi.fn()} {...ruleProps()} hasRepo />)
-    await user.click(screen.getByRole('button', { name: /^Always allow Bash/ }))
+    await user.click(screen.getByRole('button', { name: /^Always allow… — Bash/ }))
     expect(screen.getByRole('radio', { name: /This repo/ })).toBeChecked()
   })
 
   it('chooser opens on This session when there is no repo', async () => {
     const user = userEvent.setup()
     render(<PermissionCard block={sugPerm} onDecision={vi.fn()} {...ruleProps()} hasRepo={false} />)
-    await user.click(screen.getByRole('button', { name: /^Always allow Bash/ }))
+    await user.click(screen.getByRole('button', { name: /^Always allow… — Bash/ }))
     expect(screen.getByRole('radio', { name: /This session/ })).toBeChecked()
   })
 
@@ -134,14 +134,14 @@ describe('PermissionCard — Always allow… chooser', () => {
 
   it('shows it in interactive mode when suggestions exist', () => {
     render(<PermissionCard block={sugPerm} onDecision={vi.fn()} {...ruleProps()} />)
-    expect(screen.getByRole('button', { name: /^Always allow Bash/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Always allow… — Bash/ })).toBeInTheDocument()
   })
 
   it('opens the dialog instead of deciding, and digit 3 / A open it too', async () => {
     const user = userEvent.setup()
     const onDecision = vi.fn()
     render(<PermissionCard block={sugPerm} onDecision={onDecision} {...ruleProps()} />)
-    await user.click(screen.getByRole('button', { name: /^Always allow Bash/ }))
+    await user.click(screen.getByRole('button', { name: /^Always allow… — Bash/ }))
     expect(screen.getByRole('dialog', { name: 'Always allow' })).toBeInTheDocument()
     expect(onDecision).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
@@ -181,16 +181,16 @@ describe('PermissionCard', () => {
   it('renders Allow once, Deny and Allow for this session without rule wiring', () => {
     render(<PermissionCard block={bashPerm} onDecision={vi.fn()} />)
     // Use exact aria-label patterns; "Allow" button must not match "Always allow"
-    expect(screen.getByRole('button', { name: /^Allow Bash/i })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^Deny Bash/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Allow once — Bash/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Deny — Bash/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Allow for this session/i })).toBeInTheDocument()
   })
 
   it('hides Allow for this session when the server would degrade it to allow-once', () => {
     render(<PermissionCard block={{ ...bashPerm, sessionGrantEffective: false }} onDecision={vi.fn()} />)
     expect(screen.queryByRole('button', { name: /^Allow for this session/i })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^Allow Bash/i })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^Deny Bash/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Allow once — Bash/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Deny — Bash/i })).toBeInTheDocument()
   })
 
   it('keeps Allow for this session when the server says it takes effect', () => {
@@ -218,7 +218,7 @@ describe('PermissionCard', () => {
     const user = userEvent.setup()
     const onDecision = vi.fn()
     render(<PermissionCard block={bashPerm} onDecision={onDecision} />)
-    await user.click(screen.getByRole('button', { name: /^Allow Bash/i }))
+    await user.click(screen.getByRole('button', { name: /^Allow once — Bash/i }))
     expect(onDecision).toHaveBeenCalledWith('perm-1', 'allow')
   })
 
@@ -226,7 +226,7 @@ describe('PermissionCard', () => {
     const user = userEvent.setup()
     const onDecision = vi.fn()
     render(<PermissionCard block={bashPerm} onDecision={onDecision} />)
-    await user.click(screen.getByRole('button', { name: /^Deny Bash/i }))
+    await user.click(screen.getByRole('button', { name: /^Deny — Bash/i }))
     expect(onDecision).toHaveBeenCalledWith('perm-1', 'deny')
   })
 
@@ -240,7 +240,7 @@ describe('PermissionCard', () => {
 
   it('moves focus to primary button on mount', () => {
     render(<PermissionCard block={bashPerm} onDecision={vi.fn()} />)
-    const primary = screen.getByRole('button', { name: /^Allow Bash/i })
+    const primary = screen.getByRole('button', { name: /^Allow once — Bash/i })
     expect(document.activeElement).toBe(primary)
   })
 
@@ -341,16 +341,16 @@ describe('PermissionCard — readable request, honest weighting', () => {
 
   it('names the actions on the buttons, never Yes / No', () => {
     render(<PermissionCard block={bashPerm} onDecision={vi.fn()} />)
-    expect(screen.getByRole('button', { name: /^Allow Bash/ })).toHaveTextContent(/^Allow once$/)
-    expect(screen.getByRole('button', { name: /^Deny Bash/ })).toHaveTextContent(/^Deny$/)
+    expect(screen.getByRole('button', { name: /^Allow once — Bash/ })).toHaveTextContent(/^Allow once$/)
+    expect(screen.getByRole('button', { name: /^Deny — Bash/ })).toHaveTextContent(/^Deny$/)
     expect(screen.getByRole('button', { name: /^Allow for this session/ })).toHaveTextContent(/^Allow for this session$/)
     expect(screen.queryByText(/^Yes/)).toBeNull()
   })
 
   it('weights Allow as the primary action and Always allow… as a quiet tertiary one', () => {
     render(<PermissionCard block={sugPerm} onDecision={vi.fn()} {...ruleProps()} />)
-    const allow = screen.getByRole('button', { name: /^Allow Bash/ })
-    const always = screen.getByRole('button', { name: /^Always allow Bash/ })
+    const allow = screen.getByRole('button', { name: /^Allow once — Bash/ })
+    const always = screen.getByRole('button', { name: /^Always allow… — Bash/ })
     expect(document.activeElement).toBe(allow)
     // The filled tokens belong to Allow (success) and to the plan card's accent
     // primary — never to the standing grant.
