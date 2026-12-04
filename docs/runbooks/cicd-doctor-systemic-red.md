@@ -53,3 +53,39 @@ To relay the CloudWatch alarms from cairnea/infra#78 as `ci_spend_alarm` pushes,
 `aws_alarm_prefix` to `cairnea-ci-`. Also set `aws_profile` if the daemon host's default AWS
 profile is not account 854209349783. The Doctor polls
 `aws cloudwatch describe-alarms --state-value ALARM` (read-only) every 5 minutes.
+
+## Red default branch (repos without a merge queue)
+
+The systemic rule only sees a red `main` through merge-queue candidates, so a repo that merges
+by auto-merge with no queue (e.g. steiner385/viberpit) never trips it. The same 120 s loop also
+judges each managed repo's **default-branch tip** directly (#3667, `server/automations/cicd/main_red.py`):
+
+1. **Detect.** The tip is the head SHA of the newest push run on the repo's default branch (read
+   from the repo, not assumed to be `main`). The latest run of each workflow on that SHA is
+   read; a completed failed job is red when it is a required status check. If branch protection
+   is unreadable, every non-rollup job counts. A tip still in flight waits.
+2. **Rule out a flake.** In `correct` mode the Doctor re-runs the failed jobs once
+   (`rerun-failed-jobs`) and waits for the new attempt. In `propose` mode it never re-runs (it
+   never mutates CI) and relies on the grace period. Either way the red must also persist for
+   `main_red_grace_min`. A tip that goes green first (the flake passed, or a fix landed) is
+   dropped without a finding.
+3. **Confirm.** One episode per **first red SHA**: commits that land while the tip is still red
+   join it. The Doctor records one `main_red` finding (the CI/CD Doctor findings list, with the
+   failing jobs, first red SHA as the suspected culprit, and any open `flaky_test` findings),
+   files one issue labeled `ci-doctor` + `ci-main-red` (when `file_issues` is on), and sends one
+   `ci_systemic_red` push.
+4. **Fix (`correct` only).** With `main_red_dispatch_fix` on, one fix-forward session per episode:
+   read the failed logs, fix forward (revert only if a fix-forward is not feasible), open a PR and
+   arm auto-merge. It counts toward `systemic_max_fix_sessions_per_day`, which systemic incidents
+   and main-red episodes share per repo.
+5. **Resolve.** When the tip goes green the finding resolves, the issue gets a "Recovered" comment
+   and closes, and a clear push is sent. A failed close is retried by the Doctor's issue sweep.
+
+No double-up: when a live merge-queue systemic incident (or one cleared within
+`systemic_window_min`) covers every failing job, the main-red episode stands aside.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `main_red_detect` | `true` | Watch the default-branch tip. Off: no new episodes; an open finding still resolves when the tip goes green. |
+| `main_red_dispatch_fix` | `true` | `correct` mode: dispatch one fix-forward session per red episode. |
+| `main_red_grace_min` | `15` | Minimum minutes the tip must stay red (and past its re-run) before it becomes a finding. |

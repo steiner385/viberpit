@@ -7,7 +7,10 @@ v1 (``propose``, this module's loop) never mutates: every verdict is a finding r
 adds systemic-red incidents: ``propose`` alerts and files one incident issue;
 ``correct`` also dispatches a fix session and sets the issue-borne brake (the
 ``ci:systemic-red`` label + body marker the repo's merge gate reads), each behind
-its own bool. Neither mode ever touches the merge queue itself."""
+its own bool. Neither mode ever touches the merge queue itself. The same loop also
+watches each default-branch tip (#3667, ``cicd/main_red.py``): ``correct`` re-runs a
+red tip's failed jobs once and dispatches one fix-forward session per red episode;
+``propose`` only records the ``main_red`` finding and alerts."""
 from __future__ import annotations
 
 from .context import observation_failed, publish_observation
@@ -78,7 +81,8 @@ class CicdDoctor:
     name = "CI/CD Doctor"
     work_class = "maintenance"
     description = ("Watches CI health across repos: flaky tests, advisory-check "
-                   "stability and graduation, and workflow waste.")
+                   "stability and graduation, workflow waste, systemic merge-queue reds "
+                   "and a red default branch.")
     modes: tuple[str, ...] = ("off", "propose", "correct")
     # Audited engine ceiling (Phase 7, Task 7.1). This origin has no Codex
     # acceptance evidence, so it launches Claude only. Widening it is a
@@ -146,7 +150,22 @@ class CicdDoctor:
                     help="Correct mode: set the issue-borne merge-queue brake."),
         ConfigField(key="systemic_max_fix_sessions_per_day",
                     label="Max fix sessions per day", type="int", default=3, min=0,
-                    help="Per-repo daily cap on systemic fix sessions."),
+                    help="Per-repo daily cap on fix sessions (systemic and red default "
+                         "branch together)."),
+        # Red default branch (#3667). Defaults mirror cicd.systemic_loop.DEFAULTS.
+        ConfigField(key="main_red_detect", label="Detect a red default branch", type="bool",
+                    default=True,
+                    help="Watch each repo's default-branch tip; a required check that stays "
+                         "red after one re-run becomes a main_red finding (no merge queue "
+                         "needed)."),
+        ConfigField(key="main_red_dispatch_fix", label="Fix a red default branch",
+                    type="bool", default=True,
+                    help="Correct mode: dispatch one fix-forward session per red episode "
+                         "(counts toward the daily fix-session cap)."),
+        ConfigField(key="main_red_grace_min", label="Red default branch grace (min)",
+                    type="int", default=15, min=0,
+                    help="Minimum time the tip must stay red (and past its re-run) before "
+                         "it is a finding."),
         ConfigField(key="thrash_min_failed_per_hour", label="Thrash min failed/hour",
                     type="int", default=6, min=1,
                     help="Failed merge-queue runs per hour before queue thrash is reported."),
@@ -163,7 +182,8 @@ class CicdDoctor:
         systemic = getattr(ctx, "cicd_systemic_counts", None) if ctx is not None else None
         incidents = int((systemic or {}).get("incidents", 0))
         braked = int((systemic or {}).get("braked", 0))
-        if not counts and not incidents:
+        main_red = int((systemic or {}).get("main_red", 0))
+        if not counts and not incidents and not main_red:
             return AutomationStatus(text="idle", level="idle")
         counts = dict(counts or {})
         open_n, cand = counts.get("open", 0), counts.get("candidates", 0)
@@ -178,7 +198,10 @@ class CicdDoctor:
             counts.update(systemic_incidents=incidents, systemic_braked=braked)
             bits.append(f"{incidents} systemic incident(s)"
                         + (f", {braked} braked" if braked else ""))
-        if open_n or incidents:
+        if main_red:
+            counts.update(main_red=main_red)
+            bits.append(f"{main_red} red default branch(es)")
+        if open_n or incidents or main_red:
             level = "active"
         elif errors:
             level = "warn"
@@ -751,7 +774,7 @@ class CicdDoctorLoop:
         from server.db.models import CiFinding
         from server.db.models import _utcnow  # single source for tz-aware now
         from server.github import ci_issues
-        from .cicd.findings import issue_body, recurrence_comment
+        from .cicd.findings import LOOP_OWNED_KINDS, issue_body, recurrence_comment
 
         fresh_by_fp = {f.fingerprint: f for f in fresh}
         file_on = bool(config.get("file_issues"))
@@ -766,8 +789,12 @@ class CicdDoctorLoop:
         open_n = candidates = 0
 
         async with db_session() as db:
+            # Loop-owned kinds (main_red) are opened and resolved by their own
+            # episode; absence from ``fresh`` says nothing about them.
             open_rows = (await db.execute(select(CiFinding).where(
-                CiFinding.repo == repo, CiFinding.status == "open"))).scalars().all()
+                CiFinding.repo == repo, CiFinding.status == "open",
+                or_(CiFinding.kind.is_(None),
+                    CiFinding.kind.notin_(sorted(LOOP_OWNED_KINDS)))))).scalars().all()
             open_by_fp = {r.fingerprint: r for r in open_rows}
             # Latest resolved row per fingerprint that still links a filed issue —
             # the reopen target when a finding flaps back (#448).

@@ -3,7 +3,10 @@
 Per tick and per repo it reads merge_group candidates and the latest push:main runs,
 clears or renews live incidents, opens new ones (issue + one push), and in ``correct``
 mode sets the issue-borne brake and dispatches one fix session per incident. It also
-raises the queue-thrash finding and bridges AWS spend alarms. Every I/O seam is
+raises the queue-thrash finding and bridges AWS spend alarms. It also judges the
+default branch's tip directly (#3667, ``cicd.main_red``): a repo with no merge queue never
+trips the systemic rule, so a red tip that survives one re-run becomes one ``main_red``
+finding and, in ``correct`` mode, one fix-forward session per red episode. Every I/O seam is
 injected. State lives in the ctx's target-state rows and is written after each
 successful side effect, so a restart never replays one. Fail-open: an unreadable repo
 changes nothing, and a tick never raises.
@@ -21,6 +24,7 @@ from server.github.host_failures import is_transient_github_edge_failure, log_gh
 
 from ..base import ActionableItem, ActionSpec
 from ..context import observation_failed
+from . import main_red as mr
 from . import systemic as sy
 from .systemic import RunObs
 
@@ -37,7 +41,10 @@ DEFAULTS: dict[str, Any] = {
     "systemic_brake_ttl_min": 240, "systemic_brake_max_min": 600,
     "systemic_dispatch_fix": True, "systemic_brake": True,
     "systemic_max_fix_sessions_per_day": 3, "thrash_min_failed_per_hour": 6,
+    "main_red_detect": True, "main_red_dispatch_fix": True, "main_red_grace_min": 15,
+    "file_issues": True,
 }
+_META_TTL_S = 1800.0  # default branch + required checks change rarely
 
 
 def _cfg(config: dict, key: str) -> Any:
@@ -64,7 +71,14 @@ class SystemicRedLoop:
                  spawn_fix: Callable[[str, str, str], Awaitable[tuple[str, bool] | None]],
                  failed_hourly_counts: Callable[[str], Awaitable[tuple[int, list[int], float, int]]],
                  alarms_in_alarm: Callable[[dict], Awaitable[list[dict] | None]],
-                 clock: Callable[[], float]) -> None:
+                 clock: Callable[[], float],
+                 fetch_repo_meta: Callable[[str], Awaitable[tuple[str, set[str]]]]
+                 | None = None,
+                 rerun_failed: Callable[[str, int], Awaitable[bool]] | None = None,
+                 upsert_finding: Callable[..., Awaitable[None]] | None = None,
+                 resolve_finding: Callable[[str, str, bool], Awaitable[None]] | None = None,
+                 open_flaky_tests: Callable[[str], Awaitable[list[str]]] | None = None,
+                 ) -> None:
         self._ctx = ctx
         self._read_config = read_config
         self._list_repos = list_repos
@@ -82,6 +96,12 @@ class SystemicRedLoop:
         self._hourly = failed_hourly_counts
         self._alarms = alarms_in_alarm
         self._clock = clock
+        self._repo_meta = fetch_repo_meta
+        self._rerun = rerun_failed
+        self._upsert_finding = upsert_finding
+        self._resolve_finding = resolve_finding
+        self._open_flaky = open_flaky_tests
+        self._meta: dict[str, tuple[float, str, frozenset[str]]] = {}
         self._lock = asyncio.Lock()
         self._last_alarm_check: float | None = None
         self._failed_hour: dict[str, int] = {}  # repo -> failed merge_group runs, last hour
@@ -111,7 +131,7 @@ class SystemicRedLoop:
         if mode == "off":
             await self._lift_all()
             self._ctx.cicd_systemic_counts = {"incidents": 0, "braked": 0, "thrash": False,
-                                              "alarms": 0}
+                                              "alarms": 0, "main_red": 0}
             return
         now = self._clock()
         for repo in await self._list_repos(config):
@@ -129,6 +149,8 @@ class SystemicRedLoop:
             "braked": sum(1 for s in incidents if s.get("brake_state") == "set"),
             "thrash": any(k.startswith("systemic-thrash:") for k in states),
             "alarms": sum(1 for k in states if k.startswith("systemic-alarm:")),
+            "main_red": sum(1 for k, s in states.items()
+                            if k.startswith(mr.STATE_PREFIX) and s.get("confirmed")),
         }
 
     async def _lift_all(self) -> None:
@@ -143,12 +165,29 @@ class SystemicRedLoop:
 
     # --- per repo -----------------------------------------------------------------
 
+    async def _branch_meta(self, repo: str, now: float) -> tuple[str, frozenset[str]]:
+        """(default branch, required checks), cached. A failed read keeps the last
+        good answer, else assumes ``main`` with no readable required set."""
+        hit = self._meta.get(repo)
+        if hit is not None and now - hit[0] < _META_TTL_S:
+            return hit[1], hit[2]
+        if self._repo_meta is None:
+            return "main", frozenset()
+        try:
+            branch, required = await self._repo_meta(repo)
+        except Exception:  # noqa: BLE001 — fail-open on the last good answer
+            log.info("cicd_systemic.repo_meta_failed repo=%s", repo, exc_info=True)
+            return (hit[1], hit[2]) if hit is not None else ("main", frozenset())
+        self._meta[repo] = (now, str(branch or "main"), frozenset(required or ()))
+        return self._meta[repo][1], self._meta[repo][2]
+
     async def _repo_tick(self, repo: str, mode: str, config: dict, now: float) -> None:
         window_s = float(_cfg(config, "systemic_window_min")) * 60
         quiet_s = float(_cfg(config, "systemic_quiet_clear_min")) * 60
+        branch, required = await self._branch_meta(repo, now)
         try:  # both reads first: a failed read changes nothing this tick
             cands = await self._fetch_runs(repo, "merge_group", now - max(window_s, quiet_s), None)
-            pushes = await self._fetch_runs(repo, "push", now - _DAY_S, "main")
+            pushes = await self._fetch_runs(repo, "push", now - _DAY_S, branch)
         except Exception as exc:  # noqa: BLE001
             if isinstance(exc, gitrepos.GhError) and is_transient_github_edge_failure(str(exc)):
                 # GitHub's own edge failing, self-healing next tick: WARNING would
@@ -208,6 +247,10 @@ class SystemicRedLoop:
                                              for r in hit.failing_runs):
                 continue  # only failures the just-cleared incident already covered
             await self._open(repo, prefix, hit, windowed, mains, mode, config, now)
+        # After the systemic pass, so an incident opened this tick is already live
+        # when the main-red episode checks whether the queue path owns its jobs.
+        await self._main_red(repo, pushes, mode, config, now, branch=branch,
+                             required=set(required), rollups=rollups)
 
     async def _reclassify(self, repo: str, key: str, state: dict, hit: sy.Hit,
                           cands: list[RunObs], mains: dict[int, RunObs], config: dict) -> None:
@@ -429,15 +472,19 @@ class SystemicRedLoop:
         return bool(await self._safe(self._edit, repo, number, sy.issue_body(shown, repo=repo),
                                      default=False))
 
-    async def _dispatch(self, repo: str, key: str, state: dict, config: dict, now: float) -> None:
+    async def _dispatch(self, repo: str, key: str, state: dict, config: dict, now: float, *,
+                        origin_ref: str | None = None, prompt: str | None = None,
+                        kind: str = "systemic_dispatch") -> None:
+        """Spawn (or join) one fix session, under the per-repo daily cap that
+        systemic incidents and main-red episodes share."""
         day_key = f"systemic-dispatch:{repo}:{time.strftime('%Y-%m-%d', time.gmtime(now))}"
         counter = await self._ctx.get_target_state(day_key) or {}
         count = int(counter.get("count", 0))
         if count >= int(_cfg(config, "systemic_max_fix_sessions_per_day")):
             return
         spawned = await self._safe(self._spawn, repo,
-                                   f"{repo}#systemic:{state['fingerprint']}",
-                                   sy.fix_prompt(state, repo=repo))
+                                   origin_ref or f"{repo}#systemic:{state['fingerprint']}",
+                                   prompt or sy.fix_prompt(state, repo=repo))
         if not spawned or not spawned[0]:
             return  # not spawned: retry next tick, counter untouched
         sid, created = str(spawned[0]), bool(spawned[1])
@@ -446,8 +493,202 @@ class SystemicRedLoop:
         if not created:  # joined a live session for this incident: not a new spawn
             return
         await self._ctx.set_target_state(day_key, {"count": count + 1})
-        await self._ctx.emit("info", f"{repo}: fix session {sid} dispatched for {state['job']}",
-                             kind="systemic_dispatch", target=key, session_id=sid)
+        what = state.get("job") or ", ".join(state.get("jobs") or ())
+        await self._ctx.emit("info", f"{repo}: fix session {sid} dispatched for {what}",
+                             kind=kind, target=key, session_id=sid)
+
+    # --- red default branch (#3667) ------------------------------------------------
+
+    async def _main_red(self, repo: str, pushes: list[RunObs], mode: str, config: dict,
+                        now: float, *, branch: str, required: set[str],
+                        rollups: frozenset[str]) -> None:
+        """One red episode per repo, keyed ``main-red:<repo>`` and deduped by its first
+        red SHA: a later commit that lands while the tip is still red joins it.
+
+        suspect -> (correct mode) re-run the failed jobs once -> still red after the
+        re-run and ``main_red_grace_min`` -> confirmed: finding, issue, alert and (in
+        correct mode) one fix session. A green tip ends the episode at any stage; an
+        unconfirmed one (a flake the re-run cleared) leaves no trace."""
+        key = f"{mr.STATE_PREFIX}{repo}"
+        state = await self._ctx.get_target_state(key) or {}
+        verdict = mr.tip_verdict(pushes, required=required, rollups=rollups, now=now)
+        if verdict.status == "green":
+            if state:
+                await self._main_red_resolve(repo, key, state, verdict, branch=branch)
+            return
+        if not bool(_cfg(config, "main_red_detect")):
+            if state and not state.get("confirmed"):
+                await self._ctx.delete_target_state(key)  # stand down; a finding still clears
+            return
+        if verdict.status != "red":
+            return  # nothing pushed yet, or the tip (or its re-run) is still in flight
+        if not state:
+            state = {"first_red_sha": verdict.sha, "first_red_ts": now, "confirmed": False,
+                     "rerun": {}, "rerun_requested": False, "issue_number": None,
+                     "session_id": None, "alerted_open": False}
+            await self._ctx.emit("info", f"{repo}: {branch} red at {verdict.sha[:8]} "
+                                 f"({', '.join(verdict.jobs)}); checking for a flake",
+                                 kind="main_red_suspect", target=key)
+        state.update(tip_sha=verdict.sha, jobs=list(verdict.jobs), runs=list(verdict.runs),
+                     job_ids=list(verdict.job_ids))
+        if state.get("confirmed"):
+            await self._save(key, state)
+            await self._main_red_act(repo, key, state, mode, config, now, branch=branch)
+            return
+        owned = self._systemic_jobs(await self._ctx.list_target_states(), repo)
+        if set(verdict.jobs) <= owned:
+            # The merge-queue path already owns this red; never double up on it.
+            if not state.get("systemic_skip"):
+                state["systemic_skip"] = True
+                await self._ctx.emit("info", f"{repo}: {branch} red is already a systemic "
+                                     "incident; not opening a main-red finding",
+                                     kind="main_red_systemic_skip", target=key)
+            await self._save(key, state)
+            return
+        state["systemic_skip"] = False
+        if mode == "correct" and self._rerun is not None:
+            if not state.get("rerun_requested"):
+                await self._main_red_rerun(repo, key, state, verdict)
+                return
+            if not self._rerun_settled(state, verdict):
+                await self._save(key, state)
+                return
+        if now - float(state["first_red_ts"]) < float(_cfg(config, "main_red_grace_min")) * 60:
+            await self._save(key, state)
+            return
+        state["rerun_outcome"] = ("done" if state.get("rerun") else "unavailable") \
+            if mode == "correct" and self._rerun is not None else "skipped"
+        state.update(confirmed=True, confirmed_ts=now)
+        await self._save(key, state)
+        await self._ctx.emit("warn", f"{repo}: {branch} red since "
+                             f"{state['first_red_sha'][:8]} ({', '.join(verdict.jobs)})",
+                             kind="main_red_open", target=key)
+        await self._main_red_act(repo, key, state, mode, config, now, branch=branch)
+
+    @staticmethod
+    def _systemic_jobs(states: dict[str, dict], repo: str) -> set[str]:
+        """Normalized jobs the merge-queue path owns: the repo's live incidents, and
+        any it cleared within the window (a green candidate carrying the fix is on
+        its way to the branch; ``systemic-cleared:`` rows expire with the window)."""
+        live, cooled = f"systemic:{repo}:", f"systemic-cleared:{repo}:"
+        jobs = {sy.normalize_job(str(s.get("job") or "")) for k, s in states.items()
+                if k.startswith(live) and not s.get("dismissed")}
+        jobs |= {sy.normalize_job(k[len(cooled):]) for k in states if k.startswith(cooled)}
+        return jobs
+
+    async def _main_red_rerun(self, repo: str, key: str, state: dict,
+                              verdict: mr.TipVerdict) -> None:
+        """Re-run the failed jobs of every failing tip run, once per episode. Waits
+        while a failing run is still in flight (GitHub refuses to re-run it)."""
+        by_id = {r.run_id: r for r in verdict.tip_runs}
+        failing = [by_id[r] for r in verdict.runs if r in by_id]
+        if any(r.status != "completed" for r in failing):
+            await self._save(key, state)
+            return
+        rerun: dict[str, int] = {}
+        for r in failing:
+            assert self._rerun is not None
+            if await self._safe(self._rerun, repo, r.run_id, default=False):
+                rerun[str(r.run_id)] = r.attempt
+        state.update(rerun=rerun, rerun_requested=True)
+        await self._save(key, state)
+        await self._ctx.emit("info", f"{repo}: re-ran the failed jobs of {len(rerun)} of "
+                             f"{len(failing)} run(s) at {verdict.sha[:8]} to rule out a flake",
+                             kind="main_red_rerun", target=key)
+
+    @staticmethod
+    def _rerun_settled(state: dict, verdict: mr.TipVerdict) -> bool:
+        """Every re-run run has a newer, completed attempt (or left the tip)."""
+        by_id = {r.run_id: r for r in verdict.tip_runs}
+        for rid, attempt in (state.get("rerun") or {}).items():
+            run = by_id.get(int(rid))
+            if run is not None and (run.attempt <= int(attempt) or run.status != "completed"):
+                return False
+        return True
+
+    async def _main_red_act(self, repo: str, key: str, state: dict, mode: str, config: dict,
+                            now: float, *, branch: str) -> None:
+        """Confirmed: record the finding, file the issue, alert once, and (correct mode)
+        dispatch the one fix session. Every step retries next tick until it lands."""
+        fp = mr.finding_fingerprint(repo, state["first_red_sha"])
+        if not state.get("finding_recorded"):
+            if state.get("job_ids"):
+                log_text = await self._safe(self._fetch_log, repo, state["job_ids"][-1],
+                                            default="") or ""
+                state["signature"], state["excerpt"] = sy.signature(log_text)
+            if self._open_flaky is not None:
+                state["flaky_tests"] = list(await self._safe(self._open_flaky, repo,
+                                                             default=[]) or [])
+        title = mr.title(state, branch=branch)
+        detail = {"branch": branch, "first_red_sha": state["first_red_sha"],
+                  "tip_sha": state.get("tip_sha"), "jobs": state.get("jobs"),
+                  "runs": state.get("runs"), "rerun": state.get("rerun_outcome"),
+                  "flaky_tests": state.get("flaky_tests") or []}
+        if not state.get("finding_recorded") and self._upsert_finding is not None:
+            await self._safe(self._upsert_finding, repo, fp, title, detail, None)
+        state["finding_recorded"] = True
+        await self._save(key, state)
+        if state.get("issue_number") is None and bool(_cfg(config, "file_issues")):
+            number = await self._safe(self._file_issue, repo, title,
+                                      mr.issue_body(state, repo=repo, branch=branch),
+                                      list(mr.ISSUE_LABELS))
+            if number is not None:
+                state["issue_number"] = int(number)
+                await self._save(key, state)
+                if self._upsert_finding is not None:
+                    await self._safe(self._upsert_finding, repo, fp, title, detail,
+                                     int(number))
+            elif not state.get("file_failed_emitted"):
+                state["file_failed_emitted"] = True
+                await self._save(key, state)
+                await self._ctx.emit("warn", f"{repo}: main-red issue not filed; will retry",
+                                     kind="main_red_file_failed", target=key)
+        if not state.get("alerted_open"):
+            state["alerted_open"] = True  # persisted first: a crash can't double-push
+            await self._save(key, state)
+            act = ("a fix session is being dispatched"
+                   if mode == "correct" and bool(_cfg(config, "main_red_dispatch_fix"))
+                   else "no fix session (propose mode)")
+            await self._safe(self._notify, "ci_systemic_red",
+                             f"{_short(repo)}: {branch} red ({', '.join(state['jobs'])})",
+                             f"Red since {state['first_red_sha'][:8]} "
+                             f"({mr.RERUN_TEXT.get(str(state.get('rerun_outcome')), 'red')}); "
+                             f"{act}.", repo=repo, url=self._issue_url(repo, state))
+        if (mode == "correct" and bool(_cfg(config, "main_red_dispatch_fix"))
+                and not state.get("session_id")):
+            await self._dispatch(repo, key, state, config, now,
+                                 origin_ref=mr.origin_ref(repo, state["first_red_sha"]),
+                                 prompt=mr.fix_prompt(state, repo=repo, branch=branch),
+                                 kind="main_red_dispatch")
+
+    async def _main_red_resolve(self, repo: str, key: str, state: dict,
+                                verdict: mr.TipVerdict, *, branch: str) -> None:
+        """The tip is green: close the episode. An unconfirmed one was a flake (or a
+        red fixed inside the grace period) and is dropped without a trace."""
+        if not state.get("confirmed"):
+            await self._ctx.delete_target_state(key)
+            await self._ctx.emit("info", f"{repo}: {branch} green again at {verdict.sha[:8]} "
+                                 "before the red was confirmed (flake or quick fix)",
+                                 kind="main_red_flake", target=key)
+            return
+        number = state.get("issue_number")
+        closed = number is None
+        if number is not None:
+            await self._safe(self._comment, repo, int(number),
+                             f"Recovered: `{branch}` is green again at {verdict.sha[:8]}. "
+                             "Closing.", default=False)
+            closed = bool(await self._safe(self._close, repo, int(number), default=False))
+        if self._resolve_finding is not None:
+            # A failed close stays issue_closed NULL; the doctor's sweep retries it.
+            await self._safe(self._resolve_finding, repo,
+                             mr.finding_fingerprint(repo, state["first_red_sha"]), closed)
+        if state.get("alerted_open"):
+            await self._safe(self._notify, "ci_systemic_red", f"{_short(repo)}: {branch} green",
+                             f"{branch} is green again at {verdict.sha[:8]}; the main-red "
+                             "finding is resolved.", repo=repo, url=self._issue_url(repo, state))
+        await self._ctx.delete_target_state(key)
+        await self._ctx.emit("info", f"{repo}: {branch} green again at {verdict.sha[:8]}",
+                             kind="main_red_cleared", target=key)
 
     # --- card actions (spec §5a) ---------------------------------------------------
 
