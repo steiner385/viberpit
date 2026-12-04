@@ -11,6 +11,9 @@ const REPRESENTATIVE = /e2e\/cross-browser\/.*\.spec\.ts$/
 
 export default defineConfig({
   testDir: './e2e',
+  // Real-server specs boot the Python edge; they have their own config
+  // (playwright.real-server.config.ts) and CI job.
+  testIgnore: /e2e\/real-server\//,
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

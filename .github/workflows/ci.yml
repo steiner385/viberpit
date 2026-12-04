@@ -338,6 +338,50 @@ jobs:
           path: web/test-results/*.xml
           retention-days: 30
 
+  e2e-passkey-real-server:
+    # ADVISORY, like e2e: not a required check. The one browser suite that does NOT
+    # mock the backend (#1410): Chromium's CDP virtual authenticator runs real WebAuthn
+    # ceremonies through the app's UI against the FastAPI edge (fresh SQLite per edge),
+    # covering passkey registration, sign-in, revocation, tailnet recovery and the
+    # browser-producible negatives. Runs when either half of the tree changed.
+    needs: changes
+    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.py == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install Python deps
+        working-directory: ${{ github.workspace }}
+        run: pip install -e ".[server]"
+      - name: Install web deps
+        run: npm ci
+      - name: Install Playwright browser
+        run: npx playwright install chromium --with-deps
+      - name: Build
+        run: npm run build
+      - name: Passkeys against the real edge
+        run: npm run test:e2e:real-server
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-passkey-real-server
+          path: |
+            web/test-results/
+          retention-days: 30
+
   e2e-cross-browser:
     # ADVISORY: intentionally NOT in branch-protection required checks (#1412, G14).
     # Chromium + Firefox + WebKit over the representative set in web/e2e/cross-browser/:

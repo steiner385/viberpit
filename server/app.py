@@ -15,6 +15,7 @@ from sqlalchemy import select as _sa_select
 import server.db as _db
 from server.db.transient import is_transient_db_failure
 from server.db.models import Session as _SessionModel
+from server.security_headers import SecurityHeadersMiddleware
 from server.spa import mount_spa
 
 from server.obs.jsonlog import configure_logging
@@ -972,9 +973,12 @@ def create_app(
     # human-only gate can attest the real one (#2980). OriginGuardMiddleware sits just
     # inside it: a pure ASGI layer, so it refuses a cross-origin WebSocket upgrade (any
     # route) or state-changing request before identity or any route runs.
+    # SecurityHeadersMiddleware sits just inside TransportPeerMiddleware so the baseline
+    # headers (server/security_headers.py) reach every response, refusals included.
     app.add_middleware(IdentityMiddleware)
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(OriginGuardMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(TransportPeerMiddleware)
 
     # In remote mode an unreachable daemon surfaces as DaemonUnavailable from any

@@ -27,21 +27,29 @@ class SoftAuthenticator:
         self.credential_id = os.urandom(16)
         self.sign_count = 0
 
-    def _rp_hash(self) -> bytes:
-        return hashlib.sha256(self.rp_id.encode()).digest()
+    def _rp_hash(self, rp_id: str | None = None) -> bytes:
+        return hashlib.sha256((rp_id or self.rp_id).encode()).digest()
 
     def _client_data(self, kind: str, challenge: str, origin: str | None) -> bytes:
         return json.dumps({"type": kind, "challenge": challenge,
                            "origin": origin or self.origin, "crossOrigin": False}).encode()
 
-    def create(self, public_key: dict, *, origin: str | None = None) -> dict:
-        """``navigator.credentials.create`` for *public_key* (creation options JSON)."""
+    @staticmethod
+    def _flags(user_verified: bool) -> int:
+        return _UP | (_UV if user_verified else 0)
+
+    def create(self, public_key: dict, *, origin: str | None = None,
+               rp_id: str | None = None, user_verified: bool = True) -> dict:
+        """``navigator.credentials.create`` for *public_key* (creation options JSON).
+
+        *origin*, *rp_id* and *user_verified* forge what a hostile or broken client
+        would send, for the negative paths."""
         numbers = self.key.public_key().public_numbers()
         cose = {1: 2, 3: -7, -1: 1,
                 -2: numbers.x.to_bytes(32, "big"), -3: numbers.y.to_bytes(32, "big")}
         attested = (bytes(16) + len(self.credential_id).to_bytes(2, "big")
                     + self.credential_id + cbor2.dumps(cose))
-        auth_data = (self._rp_hash() + bytes([_UP | _UV | _AT])
+        auth_data = (self._rp_hash(rp_id) + bytes([self._flags(user_verified) | _AT])
                      + self.sign_count.to_bytes(4, "big") + attested)
         client_data = self._client_data("webauthn.create", public_key["challenge"], origin)
         cid = bytes_to_base64url(self.credential_id)
@@ -57,10 +65,12 @@ class SoftAuthenticator:
         }
 
     def get(self, public_key: dict, *, origin: str | None = None,
-            sign_count: int | None = None) -> dict:
+            sign_count: int | None = None, rp_id: str | None = None,
+            user_verified: bool = True) -> dict:
         """``navigator.credentials.get`` for *public_key* (request options JSON)."""
         self.sign_count = self.sign_count + 1 if sign_count is None else sign_count
-        auth_data = self._rp_hash() + bytes([_UP | _UV]) + self.sign_count.to_bytes(4, "big")
+        auth_data = (self._rp_hash(rp_id) + bytes([self._flags(user_verified)])
+                     + self.sign_count.to_bytes(4, "big"))
         client_data = self._client_data("webauthn.get", public_key["challenge"], origin)
         signature = self.key.sign(auth_data + hashlib.sha256(client_data).digest(),
                                   ec.ECDSA(hashes.SHA256()))
