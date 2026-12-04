@@ -82,7 +82,26 @@ androidComponents {
     }
 }
 
+// Robolectric would otherwise download android-all-instrumented from Maven Central at test time through
+// its own retry-less fetcher (#3656). Resolve it through Gradle (retried, cached) and run Robolectric offline.
+val robolectricAndroidAll by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+
+val syncRobolectricJars = tasks.register<Sync>("syncRobolectricJars") {
+    from(robolectricAndroidAll)
+    into(layout.buildDirectory.dir("robolectric-deps"))
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(syncRobolectricJars)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", syncRobolectricJars.get().destinationDir.absolutePath)
+}
+
 dependencies {
+    robolectricAndroidAll(libs.robolectric.android.all)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
