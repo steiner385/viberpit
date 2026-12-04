@@ -5,10 +5,11 @@
  * is set. Host names and file paths are deliberately long — they are untrusted and
  * must truncate rather than push a 390px viewport sideways.
  *
- * Run: npx playwright test e2e/move-session.spec.ts
+ * Run: npx playwright test e2e/cross-browser/move-session.spec.ts
  */
 import { test, expect, type Page } from '@playwright/test'
-import { replayFrame, wire } from './fixtures/wsFrames'
+import { replayFrame, wire } from '../fixtures/wsFrames'
+import { publishEvidence } from '../support/evidence'
 
 const sid = 'move-session'
 const LONG_HOST = 'rocky-with-an-extraordinarily-long-runner-hostname.tailnet-example.ts.net'
@@ -89,7 +90,7 @@ async function openMoveDialog(page: Page) {
 }
 
 for (const width of [1440, 390]) {
-  test(`${width}px: a dirty private repo needs consent, then moves`, async ({ page }) => {
+  test(`${width}px: a dirty private repo needs consent, then moves`, async ({ page }, testInfo) => {
     const { posts } = await openSession(page, width, {
       preflight: okPreflight({
         dirty: { count: 14, paths: [LONG_PATH, ...Array.from({ length: 13 }, (_, i) => `src/f${i}.ts`)] },
@@ -114,7 +115,7 @@ for (const width of [1440, 390]) {
     await dialog.getByRole('checkbox', { name: 'Stop these tasks and move' }).check()
     await expect(move).toBeEnabled()
     await noOverflow(page)
-    await page.screenshot({ path: `/tmp/d17-${width}.png` })
+    await publishEvidence(testInfo, `move-dialog-${width}.png`, await page.screenshot(), 'image/png')
 
     await move.click()
     await expect(dialog.getByTestId('move-outcome')).toContainText(`Moved to ${LONG_HOST}`)
@@ -137,13 +138,13 @@ for (const width of [1440, 390]) {
     await expect(dialog.getByRole('button', { name: 'Move', exact: true })).toBeDisabled()
   })
 
-  test(`${width}px: while moving, the chip shows and the composer is held`, async ({ page }) => {
+  test(`${width}px: while moving, the chip shows and the composer is held`, async ({ page }, testInfo) => {
     await openSession(page, width, { movingTo: LONG_HOST })
     const header = page.locator('[data-region="session.header"]')
     await expect(header.getByTestId('moving-chip')).toHaveAttribute('title', `Moving to ${LONG_HOST}…`)
     await expect(page.getByRole('button', { name: 'Moving…' })).toBeDisabled()
     await noOverflow(page)
-    await page.screenshot({ path: `/tmp/d17-${width}-moving.png` })
+    await publishEvidence(testInfo, `moving-${width}.png`, await page.screenshot(), 'image/png')
   })
 }
 

@@ -255,6 +255,16 @@ body {
     color: var(--t-ink-muted);
     opacity: 1;
   }
+  /* WebKit lets a native select's SELECTED text (a long runner hostname, say)
+     spill into its ancestors' scrollable overflow even when the box itself fits:
+     the Move-to-host dialog scrolled sideways at every width (#1412, SC 1.4.10).
+     Paint containment confines it. Not `contain: layout`, which fixes it too but
+     drops the select's baseline (measured 3–11 px off in a baseline-aligned row
+     in each engine), and not `overflow: hidden`, which WebKit ignores here. The
+     element's own outline and ring are outside "contents" and are not clipped. */
+  select {
+    contain: paint;
+  }
   :not(pre) > code {
     font-family: var(--font-mono);
     font-size: 0.875em;
@@ -351,12 +361,14 @@ body {
   .focus-visible\:ring-inset:focus-visible { outline-offset: -2px; }
 }
 
-/* Native checkboxes and radios (`appearance: auto`) take their focus indicator
-   as an outline, never a `ring-*` box-shadow: WebKit neither computes nor paints
-   a box-shadow on a native control, so a Safari keyboard user saw no focus on
-   any of them (#1416, WCAG 2.4.7). Unlayered for the same reason as the block
-   above — it outranks the `focus:outline-none` beside it. */
-input:is([type="checkbox"], [type="radio"]):focus-visible {
+/* Native checkboxes, radios and selects (`appearance: auto`) take their focus
+   indicator as an outline, never a `ring-*` box-shadow: WebKit neither computes
+   nor paints a box-shadow on a native control, so a Safari keyboard user saw no
+   focus on any of them (#1416 checkboxes/radios, #1412 selects; WCAG 2.4.7).
+   Unlayered for the same reason as the block above — it outranks the
+   `focus:outline-none` beside it. */
+input:is([type="checkbox"], [type="radio"]):focus-visible,
+select:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }

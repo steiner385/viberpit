@@ -45,6 +45,17 @@ export function parseReport(report) {
   return out
 }
 
+/**
+ * Only the runs of specs under `dir` (relative to `testDir`, e.g. `cross-browser/`).
+ * The nightly runs the whole suite on every engine, but a promotion decision is about
+ * the gate's own specs: a Chromium-only spec failing on WebKit must not mask them.
+ * Relies on Playwright titling each file's root suite with its path under `testDir`.
+ */
+export function onlyUnder(entries, dir) {
+  const prefix = dir.endsWith('/') ? dir : `${dir}/`
+  return entries.filter((e) => e.title.startsWith(prefix))
+}
+
 /** Count entries per project and overall. */
 export function tally(entries) {
   const blank = () => ({ runs: 0, flaky: 0, failed: 0, skipped: 0 })

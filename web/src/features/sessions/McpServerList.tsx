@@ -16,6 +16,7 @@ import { McpStatusPill } from '@/features/settings/sections/McpStatusPill'
 import { McpAuthFlow } from '@/features/settings/sections/McpAuthFlow'
 import { isMcpScopeDisabled, mcpMutationErrorMessage, shortName } from '@/features/settings/sections/mcpStatus'
 import { McpToolSwitchList } from '@/features/settings/sections/McpToolSwitchList'
+import { Switch } from '@/ui/Switch'
 
 interface Props {
   sessionId: string
@@ -60,26 +61,12 @@ export function McpServerList({ sessionId, account, servers, toolSwitches = fals
                 <span className="font-medium text-ink truncate">{short}</span>
                 <McpStatusPill status={s.status} />
                 {!switchesHidden && (s.scope === 'user' || s.scope === 'dynamic') && (
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={s.status !== 'disabled'}
+                  <Switch
                     aria-label={`${short} enabled`}
+                    checked={s.status !== 'disabled'}
                     disabled={toggle.isPending}
-                    onClick={() => toggle.mutate({ server: s.name, enabled: s.status === 'disabled' })}
-                    className={cn(
-                      'relative h-4 w-7 shrink-0 rounded-full transition-colors disabled:opacity-50',
-                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-                      s.status !== 'disabled' ? 'bg-accent' : 'bg-edge-strong',
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-surface transition-transform',
-                        s.status !== 'disabled' && 'translate-x-3',
-                      )}
-                    />
-                  </button>
+                    onChange={(enabled) => toggle.mutate({ server: s.name, enabled })}
+                  />
                 )}
                 {s.toolCount != null && <span className="ml-auto text-ink-muted">{s.toolCount} tools</span>}
               </div>

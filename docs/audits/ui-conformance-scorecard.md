@@ -191,14 +191,14 @@ CI-enforced `web/bundle-budget.json` (`npm run budget`). Not re-measured by this
 | Criterion | Status | Evidence |
 |---|---|---|
 | Populated, deterministic fixtures | Done | `web/e2e/fixtures/seed.ts`: seeded sessions/accounts/settings/plugins, frozen clock (`page.clock.setFixedTime`), reduced motion, silent WebSocket. No backend. |
-| Chromium + Firefox + WebKit, mode/orientation coverage | Done in CI config; WebKit unverified locally (see below) | `web/playwright.config.ts` (3 projects); `shell-modes.spec.ts`: 4 modes (desktop 1440×900, tablet-landscape 1024×768, phone-portrait 390×844, phone-landscape 844×390) × 5 routes, plus the phone hand-off and desktop non-overlap flows. |
+| Chromium + Firefox + WebKit, mode/orientation coverage | Done; all three verified (CI every web PR + nightly; locally in the Playwright Docker image since #1412's close-out) | `web/playwright.config.ts` (3 projects); `shell-modes.spec.ts`: 4 modes (desktop 1440×900, tablet-landscape 1024×768, phone-portrait 390×844, phone-landscape 844×390) × 5 routes, plus the phone hand-off and desktop non-overlap flows. |
 | Geometry and visual assertions | Done (geometry); pixel-diff deliberately not added | `web/e2e/support/geometry.ts`: overflow, min target (24px AA / 44px touch), in-viewport, non-overlap, silent text clipping. Pixel baselines are not committed: they would have to be generated on the CI runner image (fonts and rasterization differ per host and engine), and a baseline made elsewhere fails in CI for reasons that are not regressions. A per-cell screenshot is published instead. |
 | Validated accessibility tooling | Done | `@axe-core/playwright` 4.14.1 in the engine under test. Validated, not assumed: `seeded-defects.spec.ts` shows it catches an unnamed button, an image with no alt, an unlabelled input, and low contrast written as `oklch()`, `color-mix()` and hex. |
 | Analyzer limitations classified, no blanket suppression | Done | `web/e2e/support/a11y.ts` `ANALYZER_LIMITATIONS` (5 narrow entries) and `docs/product/ui-a11y-analyzer-limitations.md`. An unclassified violation **or** an unclassified "needs review" result fails the run. |
-| Seed confirmed gaps as regressions; demonstrate failure under deliberate breakage | Done | See "Before / after" below. |
+| Seed confirmed gaps as regressions; demonstrate failure under deliberate breakage | Done | See "Before / after" below — the original three gaps (local) and the two WebKit select gaps the nightly found (CI, red run linked). |
 | Publish screenshots and traces | Done | `ci.yml` job `e2e-cross-browser` uploads `e2e-cross-browser-evidence`: per-cell PNG + `axe-results.json`, and the screenshot + `trace.zip` of any failure or retry. |
-| Stable required gate + broader nightly | Nightly done; **required promotion not done** | `.github/workflows/e2e-nightly.yml` (all engines, whole suite). `e2e-cross-browser` is advisory. Promotion needs the flake evidence below and is an owner/admin branch-protection action. |
-| Flake budget < 1% | **Not yet measurable** | Tool and rule done (`web/scripts/check-e2e-flake.mjs`, `e2eFlake.mjs`). Local: 0 flaky of 370 runs (Chromium + Firefox, 5 repeats, retries off). A verdict needs ≥ 300 runs **per engine**, pooled across CI/nightly runs on the real runner, and WebKit has no data yet. |
+| Stable required gate + broader nightly | Nightly done; gate **eligible** for promotion; **promotion itself is the owner's** | `.github/workflows/e2e-nightly.yml` (all engines, whole suite). `e2e-cross-browser` is advisory until an owner/admin adds it to branch protection — the flake evidence below now supports doing so. |
+| Flake budget < 1% | **Within budget, measured** | 8 nightly runs on the CI runner (2026-11-27 → 2026-12-04), gate specs only (`check-e2e-flake.mjs --strict --only=cross-browser/`): Chromium 0 / 611, Firefox 0 / 611, WebKit 1 / 569 (0.18%), 0 hard failures — every engine past the 300-run floor and under 1%. The one flake: WebKit `wcag-adaptations` › Settings focus walk, passed on retry, once. |
 
 ### Before / after (deliberate breakage)
 
@@ -217,12 +217,38 @@ passing after** (2 engines × 5 repeats). The gates were also shown to fail on p
 text, plus the axe cases) — with the expectation inverted so the suite stays green while proving
 the check can bite.
 
+### Before / after — the two WebKit select gaps (CI)
+
+The broad nightly (whole suite, all engines) was red on WebKit **8 nights of 8** in
+`move-session.spec.ts`: the Move-to-host dialog scrolled sideways at 1440 and 390 px. Probing it in
+WebKit found the cause and a sibling, both in every native `<select>` and neither reachable by the
+per-PR gate (no top-level route puts a hand-rolled select in the tab order, or a long value in one):
+
+| Seeded gap (real) | Before (#3663 head 1, regressions only) | After (fix, one rule each in `index.css`) |
+|---|---|---|
+| WebKit lets a select's long **selected** text (an untrusted runner hostname) spill into its ancestors' scrollable overflow: the dialog was 483–560 px wide inside 446 / 356 (SC 1.4.10) | red on WebKit at both widths, all 3 attempts | green — `select { contain: paint }` |
+| WebKit computes and paints no `box-shadow` on a native select, so the `focus-visible:ring-*` every hand-rolled select relies on drew nothing — 2 of 2 selects on Settings › Rules (SC 2.4.7; the #1416 checkbox/radio cause) | red on WebKit, all 3 attempts | green — the native-control outline rule now includes `select` |
+
+Red CI run: [47345370348](https://github.com/steiner385/viberpit/actions/runs/47345370348/job/145083631119)
+— 3 failed (exactly these, WebKit only, deterministic across retries), 261 passed; screenshots and
+`trace.zip` in its `e2e-cross-browser-evidence` artifact. The green run is linked from #3663.
+`move-session.spec.ts` now lives in `e2e/cross-browser/` (so it runs on Firefox and WebKit on every
+web PR) and `native-controls.spec.ts` is new.
+
+Rejected alternatives, measured in all three engines: `contain: layout` fixes the overflow but
+drops the select's baseline (3–11 px off in a baseline-aligned row); `overflow: hidden` on the
+select does nothing in WebKit; `overflow: hidden` on the wrapper clips the focus ring.
+
 ### Known limits of this evidence
 
-- **WebKit was not run locally.** This host (Ubuntu 26.04) cannot run Playwright's WebKit build:
-  its GStreamer 1.28 no longer ships a library that build links against. WebKit runs for the first
-  time in CI. It is advisory, so a WebKit-only failure there is information, not a blocked merge —
-  but it means "three engines" is configured, and verified on two.
+- **WebKit locally runs in Docker only.** This host (Ubuntu 26.04) cannot run Playwright's own
+  WebKit build (GStreamer 1.28 dropped a library it links against); the
+  `mcr.microsoft.com/playwright:v1.61.0-noble` image runs it. The first G14 evidence predates that
+  and covered two engines; CI and the nightly have covered all three since.
+- **Remaining broad-nightly reds are engine capability, not product defects:** `milestones-print`
+  (`page.pdf` is Chromium-only), `d21-followups` (Firefox/WebKit reject the clipboard permission
+  names), and three Firefox 44px checks that time out under `isMobile: true`, which Playwright does not
+  support in Firefox. None is in the gate subset, and `--only=cross-browser/` keeps them out of its verdict.
 - **Chromium and Firefox here are not the CI runner.** Fonts and rasterization differ; the
   assertions use 1px tolerances and token-driven checks rather than pixel equality for that reason.
 
@@ -230,20 +256,24 @@ the check can bite.
 
 Found while doing the above; each is a follow-up, none is silently ignored.
 
-- **27 files** still use `opacity-50/60/70` (some on non-text such as disabled controls). The gate
+- **26 files / 65 uses** still use bare `opacity-50/60/70` (some on non-text) — tracked in #3665. The gate
   only reaches the routes it scans; the pattern that failed contrast in Plugins/MCP can recur
   wherever it is on text. Route the text cases through `text-ink-muted`.
 - **L4** (usage badge `aria-label` on a role-less `<span>`) is a real, accepted, tracked
   deviation — see the limitations doc.
 - **34 of 36** top-level e2e specs each define their own `/api/**` interception. New specs use
   `fixtures/seed.ts`; migrating the old ones is a separate, mechanical change.
-- **`ui/Switch` is the shared switch**, yet `PluginsSection` (native checkbox) and `McpServerList`
-  (hand-rolled button) each roll their own.
+- ~~**`ui/Switch` is the shared switch**, yet `PluginsSection` and `McpServerList` each roll their
+  own~~ — both moved onto `ui/Switch` in #1412's close-out; the session MCP switch was 16×28 px, under
+  the SC 2.5.8 24 px target. No hand-rolled `role="switch"` remains.
+- **Native selects**: 12 hand-rolled vs `ui/Select`. Both select gaps above are fixed by element
+  rules in `index.css`, so they cover both kinds; consolidating the markup is a separate change.
 
 ### Not done here (and why)
 
-- **Promoting the gate to a required check** — needs the per-engine flake evidence above, then an
-  owner/admin change to branch protection. An agent does not edit branch protection.
+- **Promoting the gate to a required check** — the per-engine flake evidence above now supports it;
+  what remains is an owner/admin change to branch protection (add `e2e-cross-browser` to the
+  required contexts). An agent does not edit branch protection.
 - **Pixel-diff baselines** — see the table; revisit once a baseline can be generated on the CI
   image (a `workflow_dispatch` that regenerates and commits them).
 

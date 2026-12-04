@@ -12,7 +12,10 @@ name: E2E nightly (broad cross-browser)
 # 90 days so a later session can pool them:
 #
 #   gh run download --name e2e-nightly-reports --dir /tmp/nightly   (per run)
-#   node web/scripts/check-e2e-flake.mjs --strict /tmp/nightly/**/e2e.json
+#   node web/scripts/check-e2e-flake.mjs --strict --only=cross-browser/ /tmp/nightly/**/e2e.json
+#
+# (`--only=cross-browser/` scores just the per-PR gate's specs; without it the
+# Chromium-only specs - page.pdf, clipboard permissions - read as engine failures.)
 #
 # Schedule/dispatch only - no push or pull_request trigger - so it can never hold a
 # commit's required contexts. The concurrency group below only supersedes an older
@@ -64,6 +67,9 @@ jobs:
         run: |
           echo '### E2E nightly flake report (one night)' >> "$GITHUB_STEP_SUMMARY"
           node scripts/check-e2e-flake.mjs test-results/e2e.json | tee -a "$GITHUB_STEP_SUMMARY" || true
+          # The per-PR gate's own specs: what a promotion decision is about.
+          echo '#### Gate subset (e2e/cross-browser/)' >> "$GITHUB_STEP_SUMMARY"
+          node scripts/check-e2e-flake.mjs --only=cross-browser/ test-results/e2e.json | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Upload reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
