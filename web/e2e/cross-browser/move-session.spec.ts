@@ -5,10 +5,10 @@
  * is set. Host names and file paths are deliberately long — they are untrusted and
  * must truncate rather than push a 390px viewport sideways.
  *
- * Run: npx playwright test e2e/move-session.spec.ts
+ * Run: npx playwright test e2e/cross-browser/move-session.spec.ts
  */
 import { test, expect, type Page } from '@playwright/test'
-import { replayFrame, wire } from './fixtures/wsFrames'
+import { replayFrame, wire } from '../fixtures/wsFrames'
 
 const sid = 'move-session'
 const LONG_HOST = 'rocky-with-an-extraordinarily-long-runner-hostname.tailnet-example.ts.net'
