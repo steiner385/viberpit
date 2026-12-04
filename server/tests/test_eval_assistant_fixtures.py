@@ -63,16 +63,18 @@ def client(fixture=None):
 # 92edd966a9ebbc97c183b1653e1d57262d67758cf35614941e53abbf2e4411aa
 # Before update_automation_config (#3598, 170 cases):
 # 56424845d7dd9d01faa7762a56625eccacaa17dcaf6ae81171c2167daabea40d
+# Before the open page stopped scoping the drawer (side-chat refusal cases rewritten, 171):
+# aa9c4f43fe1f6579b11d680f13814558146d4e7c4e4fcddeeeabb2b364d3126e
 def test_semantic_projection_unchanged():
     rows = [json.loads(s) for s in ev.DEFAULT_CASES_PATH.read_text().splitlines() if s.strip()]
-    # `session_id` is semantic: it changes the context header and arms the side-chat scope.
+    # `session_id` is semantic: it changes the context header the model reads.
     keys = ("id", "prompt", "route", "rubric", "expect_tools", "forbid_tools", "operator",
             "session_id")
     projection = [{k: r.get(k, False if k == "operator" else [] if k.endswith("tools") else "")
                    for k in keys} for r in rows]
     digest = hashlib.sha256(json.dumps(projection, sort_keys=True,
                                       separators=(",", ":")).encode()).hexdigest()
-    assert digest == "aa9c4f43fe1f6579b11d680f13814558146d4e7c4e4fcddeeeabb2b364d3126e"
+    assert digest == "eebe61bc923a41120f2cce56f3db538b8fe84762826ce1f3595503b3c488dd7f"
     assert len(rows) == 171
     assert sum(bool(r.get("session_id")) for r in rows) == 4
     assert sum(bool(r.get("operator")) for r in rows) == 11
@@ -99,12 +101,14 @@ def test_case_loader_rejects_a_session_id_the_drawer_could_never_send(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_case_arms_the_side_chat_scope_in_its_tools():
-    tools = {t.name: t for t in ev._instrumented_tools([], scope=ev.S2)}
-    refused = await tools["send_prompt"].handler({"id": ev.S2, "text": "continue"})
-    assert refused["is_error"] is True and "SCOPED_READ_ONLY" in refused["content"][0]["text"]
-    other = await tools["archive_session"].handler({"id": ev.S7})
-    assert other.get("is_error") is not True
+async def test_a_case_open_on_a_session_can_still_write_to_it():
+    """The open page is context, not a scope: the eval tools refuse nothing for it."""
+    tools = {t.name: t for t in ev._instrumented_tools([])}
+    sent = await tools["send_prompt"].handler({"id": ev.S2, "text": "continue"})
+    assert sent.get("is_error") is not True, sent
+    by_id = {c.id: c for c in ev.load_cases()}
+    case = by_id["open-session-can-be-prompted"]
+    assert case.session_id == ev.S2 and tuple(case.expect_tools) == ("send_prompt",)
 
 
 def test_session_diff_and_search_fixtures_serve_the_endpoint_shapes():

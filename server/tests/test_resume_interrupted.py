@@ -160,8 +160,7 @@ async def test_auto_resume_resumes_eligible_when_enabled(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_resume_interrupted_never_sends_to_an_assistant():
-    """D-12: an assistant's driver would come up with no side-chat scope; the nudge is
-    never auto-sent to it (as `auto_resume_interrupted` already skips it)."""
+    """An assistant's turn is the user's to re-send; the nudge is never auto-sent to it (as `auto_resume_interrupted` already skips it)."""
     rec = _rec(status="idle", interrupted_by_restart=True, interrupted_from_status="in_progress",
                kind="assistant")
     orch, calls = _orch_with(rec)

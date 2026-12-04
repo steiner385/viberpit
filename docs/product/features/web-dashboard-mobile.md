@@ -329,7 +329,7 @@ message.
   side is `POST /api/sessions/{id}/rewind` and `POST /api/sessions/{id}/rewind/undo`, run on the host that owns
   the session.
 
-**Side chat (Assistant drawer)** — inside a session, the Assistant drawer is a side chat about that session.
+**Side chat (Assistant drawer)** — inside a session, the Assistant drawer opens knowing which session is on screen.
 - **Opening:** ⌘; (Ctrl+;) opens it, as before. `/btw` in a session's composer opens it, and `/btw <question>`
   opens it and sends the question once. If the drawer's own session is still being created, the question waits
   for it; if a turn is running, it queues. `/btw` is not offered in the drawer's own composer.
@@ -339,11 +339,10 @@ message.
 - **Header:** `About: <session>` with the session's status dot. It shows the scope the server holds, taken from
   the newest started turn that named a session. While a turn runs or prompts are queued and you have moved to
   another session, it adds "Next message will be about <that session>". Outside a session, nothing changes.
-- **Read-only to that session:** the Assistant can read its transcript, diff and search results, but any change
-  to it (a prompt, archive, rotate…) is refused with "This chat is about session X and can't change it — ask in
-  the session itself, or close the side chat", before any confirmation card appears. Other sessions can still be
-  acted on. Automation actions and PR consolidation, which can reach a session indirectly, are refused while any
-  session is scoped. See `docs/product/features/ai-assistant.md` § Side chat.
+- **Context, not a limit:** the open session is what "this session" means, and the Assistant reads its transcript,
+  diff and search results to answer about it. It can still do anything you can from any page — prompt, archive or
+  rotate the open session, start others, run automation actions, close issues — each behind its usual confirmation
+  card. See `docs/product/features/ai-assistant.md` § Open page as context.
 - **Kill switches:** with the Assistant off in Settings, `/btw` toasts "The Assistant is off — turn it on in
   Settings" and sends nothing. With `VIBERPIT_ASSISTANT_ENABLED` off, the app's `/btw` is not listed and the CLI's
   own `/btw` passes through.

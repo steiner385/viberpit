@@ -350,53 +350,51 @@ async def test_a_dynamic_tool_card_carries_the_registrys_rule_suggestions(harnes
 
 
 # ---------------------------------------------------------------------------
-# D-12 side-chat scope on the Codex engine
+# The open page is context, never a scope (owner decision, 2026-12-04)
 # ---------------------------------------------------------------------------
 
-_SCOPED = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+_VIEWED = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
 
 @pytest.mark.asyncio
-async def test_the_codex_driver_tracks_the_last_sent_context_scope(harness, overlay):
-    driver = await harness.boot(assistant_overlay=overlay)
-    assert driver.context_scope is None
-    await driver.send_prompt("what changed?", context={"route": f"/sessions/{_SCOPED}",
-                                                       "sessionId": _SCOPED})
-    await harness.settle()
-    assert driver.context_scope == _SCOPED
-    driver.seed_context_scope(None)  # a seed never overrides a sent context
-    assert driver.context_scope == _SCOPED
+@pytest.mark.parametrize("tool,args", [
+    # A write to the very session the drawer is open on…
+    ("send_prompt", {"id": _VIEWED, "text": "continue"}),
+    # …and one that lands on whatever session its item maps to.
+    ("trigger_automation_action", {"id": "pr-doctor", "kind": "fix", "item_id": "o/r#1"}),
+])
+async def test_a_codex_write_runs_behind_its_card_while_the_context_names_a_session(
+        harness, tmp_path, monkeypatch, tool, args):
+    import httpx
 
+    from server.assistant.client import AssistantApi
 
-@pytest.mark.asyncio
-async def test_a_codex_assistant_refuses_a_scoped_write_without_a_card(harness, tmp_path,
-                                                                       monkeypatch):
     monkeypatch.setenv("VIBERPIT_HOME", str(tmp_path / "cchome"))
-    holder: dict[str, Any] = {}
-    overlay = oc.assistant_codex_options(
-        api=_api(), model="gpt-5.6-sol",
-        current_scope=lambda: holder["driver"].context_scope)
+    seen: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(f"{req.method} {req.url.path}")
+        return httpx.Response(200, json={"ok": True})
+
+    api = AssistantApi(base_url="http://127.0.0.1:1", token="ccas1:x", session_id=SESSION,
+                       transport=httpx.MockTransport(handler))
+    overlay = oc.assistant_codex_options(api=api, model="gpt-5.6-sol")
     driver = await harness.boot(assistant_overlay=overlay)
-    holder["driver"] = driver
-    driver.seed_context_scope(_SCOPED)
-    request_id = harness.server.request(
-        TOOL_CALL, _call("send_prompt", {"id": _SCOPED, "text": "continue"}))
+    await driver.send_prompt("do it", context={"route": f"/sessions/{_VIEWED}",
+                                               "sessionId": _VIEWED})
+    await harness.settle()
+    request_id = harness.server.request(TOOL_CALL, _call(tool, args))
+    for _ in range(200):
+        if harness.registry.pending(SESSION):
+            break
+        await asyncio.sleep(0.005)
+    pending = harness.registry.pending(SESSION)
+    assert pending, "a write ran with no confirmation card"
+    assert pending[0]["tool"] == MCP_PREFIX + tool
+    driver.resolve_permission(pending[0]["permId"], "allow", "user@example.com")
     reply = await _await_reply(harness, request_id)
-    assert reply["result"]["success"] is False
-    assert reply["result"]["contentItems"][0]["text"].startswith("SCOPED_READ_ONLY: ")
-    await harness.settle()
-    assert harness.of(ev.PermissionRequest) == []
-
-
-@pytest.mark.asyncio
-async def test_the_codex_overlay_handlers_carry_the_scope_guard(tmp_path, monkeypatch):
-    """The backstop: the overlay's own handlers refuse even past an approved card."""
-    monkeypatch.setenv("VIBERPIT_HOME", str(tmp_path / "cchome"))
-    overlay = oc.assistant_codex_options(api=_api(), model="gpt-5.6-sol",
-                                         current_scope=lambda: _SCOPED)
-    out = await overlay.handlers["archive_session"]({"id": _SCOPED})
-    assert out["is_error"] is True
-    assert out["content"][0]["text"].startswith("SCOPED_READ_ONLY: ")
+    assert reply["result"]["success"] is True, reply
+    assert len(seen) == 1 and seen[0].startswith("POST ")
 
 
 def _texts(harness, method=schema.METHOD_TURN_START) -> list[str]:
@@ -411,7 +409,7 @@ async def test_the_codex_turn_input_carries_the_context_header_once_per_change(
     is unchanged, re-sent on a change."""
     from server.assistant.context import render_context_header
     monkeypatch.setenv("VIBERPIT_HOST_NAME", "dobby")
-    ctx_x = {"route": f"/sessions/{_SCOPED}", "sessionId": _SCOPED}
+    ctx_x = {"route": f"/sessions/{_VIEWED}", "sessionId": _VIEWED}
     driver = await harness.boot(assistant_overlay=overlay)
     await driver.send_prompt("what changed?", context=ctx_x)
     harness.notify_turn_started("turn-1")
