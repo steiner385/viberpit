@@ -43,6 +43,7 @@ import com.viberpit.android.BuildConfig
 import com.viberpit.android.MainActivity
 import com.viberpit.android.auth.DeviceAuth
 import com.viberpit.android.auth.DeviceTokenStore
+import com.viberpit.android.auth.TokenLookup
 import com.viberpit.android.bridge.BridgeContract
 import com.viberpit.android.bridge.ActivityVoiceBridge
 import com.viberpit.android.bridge.NativeBridge
@@ -78,6 +79,7 @@ class WebHostActivity : ComponentActivity() {
     private lateinit var errorView: TextView
     private val fileChooser = FileChooser(this)
     private val revalidation = RevalidationThrottle()
+    private val remint = RevalidationThrottle() // at most one deviceTokenNeeded nudge per interval
     private val shareInbox by lazy { FileShareInbox.get(applicationContext) }
 
     /** The share the current page was last told about: onNewIntent and the onResume after it nudge once. */
@@ -210,6 +212,7 @@ class WebHostActivity : ComponentActivity() {
         super.onResume()
         val server = origin ?: return // onCreate has not opened a server yet; it revalidates itself
         nudgeIfShareWaiting()
+        nudgeIfTokenNeeded()
         // "Install ntfy, then come back": only that state retries on resume. A declined picker
         // (an Error) waits for the next launch, so cancelling it never re-opens it on every resume.
         if (!halted && pushState == PushState.NoDistributor) registerPush(server)
@@ -455,6 +458,29 @@ class WebHostActivity : ComponentActivity() {
             if (origin != server || pageProxy == null || nudgedShareId == share.id) return@launch
             nudgedShareId = share.id
             nudgeShareReady()
+        }
+    }
+
+    /**
+     * A background 401 (widget, push, voice) cleared this server's token while the page stayed
+     * open: ask the page to re-run its handshake (`deviceTokenNeeded`) instead of waiting for the
+     * next load, so the widget does not read "Sign in" under a live session. The web mints only
+     * when the shell still has no token; throttled by [remint] so a failing mint is not retried
+     * on every resume.
+     */
+    private fun nudgeIfTokenNeeded() {
+        val server = origin ?: return
+        if (halted || pageProxy == null) return
+        lifecycleScope.launch {
+            val gone = try {
+                DeviceTokenStore.get(applicationContext).lookup(server) == TokenLookup.Absent
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!gone || halted || origin != server || !remint.shouldRun(SystemClock.elapsedRealtime())) return@launch
+            pageProxy?.postMessage(NativeBridge.webCall(BridgeContract.WEB_DEVICE_TOKEN_NEEDED))
         }
     }
 

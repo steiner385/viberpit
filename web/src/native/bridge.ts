@@ -75,6 +75,8 @@ export interface NativeBridge {
 export interface WebMethodHandlers {
   /** A share is waiting; pull it with `pendingShare()`. */
   shareReady?: () => void
+  /** The shell has no device token for this server (a background 401 cleared it); re-run the handshake. */
+  deviceTokenNeeded?: () => void
 }
 
 /** The object `addWebMessageListener` injects. */
@@ -116,6 +118,7 @@ function connect(port: NativePort): NativeBridge {
     }
     if (msg.method === 'navigate' && Array.isArray(msg.args)) webNavigate?.(msg.args[0] as string)
     else if (msg.method === 'shareReady') webHandlers?.shareReady?.()
+    else if (msg.method === 'deviceTokenNeeded') webHandlers?.deviceTokenNeeded?.()
   }
   const call = (method: string, ...args: string[]) =>
     new Promise<unknown>((resolve, reject) => {

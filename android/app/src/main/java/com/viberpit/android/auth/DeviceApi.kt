@@ -22,7 +22,8 @@ class DeviceApi(
 ) {
     sealed interface Outcome {
         data class Ok(val json: JSONObject) : Outcome
-        data object Unauthorized : Outcome
+        /** A 401 for [token], the one the request carried: what a caller may clear ([DeviceAuth.onUnauthorized]). */
+        data class Unauthorized(val token: DeviceToken) : Outcome
         data class Failed(val code: Int?, val message: String) : Outcome
     }
 
@@ -53,13 +54,12 @@ class DeviceApi(
      * and a caller could clear a token that is only unreadable right now.
      */
     suspend fun send(origin: String, request: Request): Outcome {
-        val authorized = auth.authorize(origin, request)
-        if (authorized.header("Authorization") == null) return Outcome.Failed(null, KEYSTORE_BUSY)
+        val authorized = auth.authorized(origin, request) ?: return Outcome.Failed(null, KEYSTORE_BUSY)
         return withContext(Dispatchers.IO) {
             try {
-                client.newCall(authorized).execute().use { response ->
+                client.newCall(authorized.request).execute().use { response ->
                     when {
-                        response.code == 401 -> Outcome.Unauthorized
+                        response.code == 401 -> Outcome.Unauthorized(authorized.token)
                         !response.isSuccessful -> Outcome.Failed(response.code, "the server answered HTTP ${response.code}.")
                         else -> try {
                             Outcome.Ok(JSONObject(response.body?.string().orEmpty().ifEmpty { "{}" }))

@@ -139,6 +139,19 @@ class DeviceTokenStore private constructor(
         dataStore.edit { it.remove(stringPreferencesKey(keyFor(origin))) }
     }
 
+    /**
+     * Clears the origin's token only while it is still [token] (same id), in one transaction: a
+     * 401 for an old token that lands after a sign-in stored a fresh one must not clear the fresh
+     * one. An unreadable entry is kept — it cannot be shown to be [token].
+     */
+    suspend fun clearIfCurrent(origin: String, token: DeviceToken) {
+        val key = stringPreferencesKey(keyFor(origin))
+        dataStore.edit { prefs ->
+            val sealed = prefs[key] ?: return@edit
+            if ((open(origin, sealed) as? Opened.Token)?.token?.id == token.id) prefs.remove(key)
+        }
+    }
+
     private sealed interface Opened {
         data class Token(val token: DeviceToken) : Opened
         data object Dead : Opened

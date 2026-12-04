@@ -4,6 +4,7 @@ import android.content.Context
 import com.viberpit.android.auth.DeviceApi
 import com.viberpit.android.auth.DeviceApi.Outcome
 import com.viberpit.android.auth.DeviceAuth
+import com.viberpit.android.auth.DeviceToken
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TokenLookup
 import kotlinx.coroutines.CoroutineScope
@@ -53,7 +54,7 @@ class PushRegistrar(
 
         val config = when (val r = api.config(origin)) {
             is Outcome.Ok -> r.json
-            Outcome.Unauthorized -> return signedOut(origin)
+            is Outcome.Unauthorized -> return signedOut(origin, r.token)
             is Outcome.Failed -> return failed(origin, r)
         }
         val webpush = DeviceApi.nativeApp(config)?.optJSONObject("push")?.optBoolean("webpush", false) ?: false
@@ -61,7 +62,7 @@ class PushRegistrar(
 
         val pushConfig = when (val r = api.get(origin, PUSH_CONFIG_PATH)) {
             is Outcome.Ok -> r.json
-            Outcome.Unauthorized -> return signedOut(origin)
+            is Outcome.Unauthorized -> return signedOut(origin, r.token)
             is Outcome.Failed -> return failed(origin, r)
         }
         val vapid = if (pushConfig.isNull("vapidPublicKey")) "" else pushConfig.optString("vapidPublicKey")
@@ -108,7 +109,7 @@ class PushRegistrar(
                 previous?.takeIf { it != endpoint }?.let { deleteSubscription(origin, it) }
                 PushState.Active
             }
-            Outcome.Unauthorized -> signedOut(origin)
+            is Outcome.Unauthorized -> signedOut(origin, r.token)
             is Outcome.Failed -> if (r.code == 409) {
                 save(origin, PushState.Error("this push endpoint is registered to another account."))
             } else {
@@ -156,14 +157,13 @@ class PushRegistrar(
 
     private suspend fun deleteSubscription(origin: String, endpoint: String) {
         val url = "$origin$SUBSCRIBE_PATH".toHttpUrl().newBuilder().addQueryParameter("endpoint", endpoint).build()
-        if (api.send(origin, Request.Builder().url(url).delete().build()) == Outcome.Unauthorized) {
-            auth.onUnauthorized(origin)
-        }
+        val r = api.send(origin, Request.Builder().url(url).delete().build())
+        if (r is Outcome.Unauthorized) auth.onUnauthorized(origin, r.token)
     }
 
     /** 401: the token is revoked or expired; the server already dropped its subscriptions. */
-    private suspend fun signedOut(origin: String): PushState {
-        auth.onUnauthorized(origin)
+    private suspend fun signedOut(origin: String, token: DeviceToken): PushState {
+        auth.onUnauthorized(origin, token)
         connector.unregister(origin)
         return save(origin, PushState.NeedsSignIn, endpoint = null)
     }

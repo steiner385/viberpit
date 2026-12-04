@@ -4,6 +4,7 @@ import android.content.Context
 import com.viberpit.android.auth.DeviceApi
 import com.viberpit.android.auth.DeviceApi.Outcome
 import com.viberpit.android.auth.DeviceAuth
+import com.viberpit.android.auth.DeviceToken
 import com.viberpit.android.auth.DeviceTokenStore
 import com.viberpit.android.auth.TokenLookup
 import com.viberpit.android.server.ServerStore
@@ -52,21 +53,21 @@ class WidgetRefresher(
         }
         when (val r = api.config(origin)) {
             is Outcome.Ok -> if (!DeviceApi.flag(r.json, ATTENTION_FLAG)) return WidgetState.ServerTooOld(origin)
-            Outcome.Unauthorized -> return signedOut(origin)
+            is Outcome.Unauthorized -> return signedOut(origin, r.token)
             is Outcome.Failed -> return failed(origin)
         }
         return when (val r = api.get(origin, ATTENTION_PATH)) {
             is Outcome.Ok -> WidgetCounts.parse(r.json.toString())
                 ?.let { WidgetState.Counts(origin, WidgetState.host(origin), it, clock(), stale = false) }
                 ?: failed(origin)
-            Outcome.Unauthorized -> signedOut(origin)
+            is Outcome.Unauthorized -> signedOut(origin, r.token)
             is Outcome.Failed -> if (r.code == 403 || r.code == 404) WidgetState.ServerTooOld(origin) else failed(origin)
         }
     }
 
     /** 401 on a request that carried the token: revoked or expired. */
-    private suspend fun signedOut(origin: String): WidgetState {
-        auth.onUnauthorized(origin)
+    private suspend fun signedOut(origin: String, token: DeviceToken): WidgetState {
+        auth.onUnauthorized(origin, token)
         return WidgetState.SignIn(origin)
     }
 
