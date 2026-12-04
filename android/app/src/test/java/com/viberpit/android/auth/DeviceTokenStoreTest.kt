@@ -37,6 +37,28 @@ class DeviceTokenStoreTest {
         assertNull(store.get(a))
     }
 
+    @Test fun clearIfCurrentClearsOnlyThatToken() = runBlocking {
+        val store = TestTokenStores.create(newFile())
+        store.put(a, DeviceToken("id-new", "ccas2:new"))
+        store.clearIfCurrent(a, DeviceToken("id-old", "ccas2:old"))
+        assertEquals(DeviceToken("id-new", "ccas2:new"), store.get(a))
+        store.clearIfCurrent(a, DeviceToken("id-new", "ccas2:new"))
+        assertNull(store.get(a))
+        store.clearIfCurrent(a, DeviceToken("id-new", "ccas2:new")) // nothing stored: no-op
+        assertNull(store.get(a))
+    }
+
+    @Test fun clearIfCurrentKeepsATransientlyUnreadableToken() = runBlocking {
+        val key = TestTokenStores.softwareKey()
+        val cipher = TestTokenStores.FlakyCipher(AesGcmTokenCipher { key })
+        val store = DeviceTokenStore.create(newFile(), cipher)
+        store.put(a, DeviceToken("id-a", "ccas2:aaa"))
+        cipher.failWith = java.security.KeyStoreException("busy")
+        store.clearIfCurrent(a, DeviceToken("id-a", "ccas2:aaa"))
+        cipher.failWith = null
+        assertEquals(DeviceToken("id-a", "ccas2:aaa"), store.get(a))
+    }
+
     @Test fun originsDoNotLeakIntoEachOther() = runBlocking {
         val store = TestTokenStores.create(newFile())
         store.put(a, DeviceToken("id-a", "ccas2:aaa"))

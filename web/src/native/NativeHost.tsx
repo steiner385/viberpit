@@ -4,7 +4,7 @@ import { useConfig } from '@/api/hooks'
 import { registerWebMethods } from './bridge'
 import { hasNativeCapability } from './capabilities'
 import ShareHost, { type ShareHostProps } from './ShareHost'
-import { useDeviceTokenHandshake } from './useDeviceTokenHandshake'
+import { requestDeviceTokenHandshake, useDeviceTokenHandshake } from './useDeviceTokenHandshake'
 
 export type NativeHostProps = Pick<ShareHostProps, 'onShareToNewSession'>
 
@@ -24,6 +24,7 @@ export default function NativeHost({ onShareToNewSession }: NativeHostProps): Re
 
   React.useEffect(() => registerWebMethods((p) => { void navigate(p) }, {
     shareReady: () => setShareNudge((n) => n + 1),
+    deviceTokenNeeded: requestDeviceTokenHandshake,
   }), [navigate])
 
   React.useEffect(() => {

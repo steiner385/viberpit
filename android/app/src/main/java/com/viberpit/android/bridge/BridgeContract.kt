@@ -34,4 +34,10 @@ object BridgeContract {
 
     /** Contract web method: a nudge with no data that a share is waiting; the web pulls it. */
     const val WEB_SHARE_READY = "shareReady"
+
+    /**
+     * Contract web method: a nudge with no data that this shell has no device token for the page's
+     * server (a background 401 cleared it); the web re-runs its handshake without a reload.
+     */
+    const val WEB_DEVICE_TOKEN_NEEDED = "deviceTokenNeeded"
 }

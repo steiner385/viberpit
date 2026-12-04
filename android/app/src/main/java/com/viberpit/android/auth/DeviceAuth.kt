@@ -18,15 +18,24 @@ class DeviceAuth(
      * Returns [request] with `Authorization: Bearer <token>` for [origin]'s token. The token is
      * only ever sent to its own origin: a request to any other origin comes back untouched.
      */
-    suspend fun authorize(origin: String, request: Request): Request {
-        if (!NavigationPolicy.isSameOrigin(origin, request.url.toString())) return request
-        val token = store.get(origin) ?: return request
-        return request.newBuilder().header("Authorization", "Bearer ${token.token}").build()
+    suspend fun authorize(origin: String, request: Request): Request = authorized(origin, request)?.request ?: request
+
+    /** A request carrying [token]'s bearer: a 401 answering it clears only [token] ([onUnauthorized]). */
+    data class Authorized(val request: Request, val token: DeviceToken)
+
+    /** [authorize], keeping the token it attached; null when it attached none (other origin, no token). */
+    suspend fun authorized(origin: String, request: Request): Authorized? {
+        if (!NavigationPolicy.isSameOrigin(origin, request.url.toString())) return null
+        val token = store.get(origin) ?: return null
+        return Authorized(request.newBuilder().header("Authorization", "Bearer ${token.token}").build(), token)
     }
 
-    /** A 401 means revoked or expired: forget it so the next page load re-runs the web handshake. */
-    suspend fun onUnauthorized(origin: String) {
-        store.clear(origin)
+    /**
+     * A 401 for [token] means it is revoked or expired: forget it so the web handshake mints a new
+     * one. Only while it is still the stored token — a late 401 never clears a token minted since.
+     */
+    suspend fun onUnauthorized(origin: String, token: DeviceToken) {
+        store.clearIfCurrent(origin, token)
     }
 
     /**
@@ -40,18 +49,17 @@ class DeviceAuth(
         // Best effort, run from the activity's lifecycleScope: a Keystore or vendor provider
         // failure must cost a revalidation, never crash the app.
         try {
-            if (store.get(origin) == null) return false
-            val request = authorize(origin, Request.Builder().url("$origin$AUTH_ME_PATH").build())
+            val sent = authorized(origin, Request.Builder().url("$origin$AUTH_ME_PATH").build()) ?: return false
             val code = withContext(Dispatchers.IO) {
                 try {
-                    client.newCall(request).execute().use { it.code }
+                    client.newCall(sent.request).execute().use { it.code }
                 } catch (_: IOException) {
                     null
                 }
             }
             if (code != 401) return false
-            onUnauthorized(origin)
-            return true
+            onUnauthorized(origin, sent.token)
+            return store.lookup(origin) == TokenLookup.Absent
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

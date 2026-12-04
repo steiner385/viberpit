@@ -304,6 +304,14 @@ class BridgeContractTest {
         assertEquals(0, msg.getJSONArray("args").length())
     }
 
+    @Test fun deviceTokenNeededIsAContractWebMethodWithNoArguments() {
+        val web = contract.getJSONObject("webMethods")
+        assertEquals(0, web.getJSONArray("deviceTokenNeeded").length())
+        val msg = JSONObject(NativeBridge.webCall(BridgeContract.WEB_DEVICE_TOKEN_NEEDED))
+        assertEquals("deviceTokenNeeded", msg.getString("method"))
+        assertEquals(0, msg.getJSONArray("args").length())
+    }
+
     private class FakeShare(var share: PendingShare? = null, val bytes: ByteArray = ByteArray(0)) : ShareInbox {
         val calls = mutableListOf<String>()
 

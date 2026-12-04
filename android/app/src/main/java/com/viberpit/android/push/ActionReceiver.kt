@@ -208,10 +208,9 @@ class ActionClient(
         } catch (_: IllegalArgumentException) {
             return ActionOutcome.Failed
         }
-        val authorized = auth.authorize(request.origin, http)
-        if (authorized.header("Authorization") == null) return ActionOutcome.Failed
+        val authorized = auth.authorized(request.origin, http) ?: return ActionOutcome.Failed
         val code = try {
-            client.newCall(authorized).await().use { it.code }
+            client.newCall(authorized.request).await().use { it.code }
         } catch (_: IOException) {
             return ActionOutcome.Unreachable
         }
@@ -222,7 +221,7 @@ class ActionClient(
                 ActionRequest.Type.Reply -> ActionOutcome.Sent
             }
             code == 401 -> {
-                auth.onUnauthorized(request.origin)
+                auth.onUnauthorized(request.origin, authorized.token)
                 ActionOutcome.SignIn
             }
             request.type == ActionRequest.Type.Reply && code == 404 -> ActionOutcome.SessionNotFound

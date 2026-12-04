@@ -16,7 +16,8 @@
   },
   "webMethods": {
     "navigate": ["path"],
-    "shareReady": []
+    "shareReady": [],
+    "deviceTokenNeeded": []
   },
   "limits": {
     "shareMaxFiles": 5,

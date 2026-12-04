@@ -130,6 +130,15 @@ describe('registerWebMethods', () => {
     push({ method: 'shareReady', args: [] })
     expect(shareReady).toHaveBeenCalledTimes(1)
   })
+  it('calls the deviceTokenNeeded handler on a pushed deviceTokenNeeded', () => {
+    const { push } = fakePort()
+    const deviceTokenNeeded = vi.fn()
+    const shareReady = vi.fn()
+    registerWebMethods(vi.fn(), { shareReady, deviceTokenNeeded })
+    push({ method: 'deviceTokenNeeded', args: [] })
+    expect(deviceTokenNeeded).toHaveBeenCalledTimes(1)
+    expect(shareReady).not.toHaveBeenCalled()
+  })
   it('ignores a pushed shareReady with no handler', () => {
     const { push } = fakePort()
     const nav = vi.fn()

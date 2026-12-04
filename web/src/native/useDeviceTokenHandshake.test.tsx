@@ -8,7 +8,8 @@ vi.mock('@/api/hooks', () => ({ useConfig: () => config() }))
 const getBridge = vi.fn()
 vi.mock('./bridge', async (orig) => ({ ...(await orig<object>()), getNativeBridge: () => getBridge() }))
 
-import { resetHandshakeForTests, useDeviceTokenHandshake } from './useDeviceTokenHandshake'
+import { act } from 'react'
+import { requestDeviceTokenHandshake, resetHandshakeForTests, useDeviceTokenHandshake } from './useDeviceTokenHandshake'
 
 const bridge = (has: string, version = '1') => ({
   bridgeVersion: () => Promise.resolve(version),
@@ -83,5 +84,34 @@ describe('useDeviceTokenHandshake', () => {
     await waitFor(() => expect(warn).toHaveBeenCalled())
     expect(post).not.toHaveBeenCalled()
     warn.mockRestore()
+  })
+
+  it('mints again on a deviceTokenNeeded nudge, without a remount', async () => {
+    let has = 'false'
+    const b = { ...bridge('false'), hasDeviceToken: () => Promise.resolve(has) }
+    b.storeDeviceToken.mockImplementation(() => { has = 'true'; return Promise.resolve() })
+    getBridge.mockReturnValue(b); config.mockReturnValue(eligible)
+    renderHook(() => useDeviceTokenHandshake())
+    await waitFor(() => expect(b.storeDeviceToken).toHaveBeenCalledTimes(1))
+    // A background 401 cleared the shell's token; the shell nudges.
+    has = 'false'
+    post.mockResolvedValue({ id: 'tid2', token: 'ccas2:def' })
+    act(() => requestDeviceTokenHandshake())
+    await waitFor(() => expect(b.storeDeviceToken).toHaveBeenLastCalledWith('tid2', 'ccas2:def'))
+    expect(post).toHaveBeenCalledTimes(2)
+  })
+
+  it('a nudge while a mint is in flight does not mint twice', async () => {
+    const b = bridge('false')
+    let finish: (v: { id: string; token: string }) => void = () => {}
+    post.mockImplementation(() => new Promise((r) => { finish = r }))
+    getBridge.mockReturnValue(b); config.mockReturnValue(eligible)
+    renderHook(() => useDeviceTokenHandshake())
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    act(() => requestDeviceTokenHandshake())
+    finish({ id: 'tid', token: 't' })
+    await waitFor(() => expect(b.storeDeviceToken).toHaveBeenCalled())
+    await new Promise((r) => setTimeout(r, 10))
+    expect(post).toHaveBeenCalledTimes(1)
   })
 })

@@ -57,7 +57,7 @@ describe('android/bridge-contract.json', () => {
   })
 
   it('registers exactly the contract web methods', () => {
-    expect(Object.keys(contract.webMethods)).toEqual(['navigate', 'shareReady'])
+    expect(Object.keys(contract.webMethods)).toEqual(['navigate', 'shareReady', 'deviceTokenNeeded'])
   })
 
   it('SHARE_LIMITS equals the contract limits', () => expect(SHARE_LIMITS).toEqual(contract.limits))

@@ -58,9 +58,29 @@ class DeviceAuthTest {
         val store = store()
         store.put(a, DeviceToken("id-a", "ccas2:aaa"))
         store.put(b, DeviceToken("id-b", "ccas2:bbb"))
-        DeviceAuth(store).onUnauthorized(a)
+        DeviceAuth(store).onUnauthorized(a, DeviceToken("id-a", "ccas2:aaa"))
         assertNull(store.get(a))
         assertEquals(DeviceToken("id-b", "ccas2:bbb"), store.get(b))
+    }
+
+    @Test fun aLate401ForAnOldTokenKeepsTheFreshOne() = runBlocking {
+        val store = store()
+        store.put(a, DeviceToken("id-old", "ccas2:old"))
+        val auth = DeviceAuth(store)
+        val sent = auth.authorized(a, req("$a/api/x"))!!
+        assertEquals(DeviceToken("id-old", "ccas2:old"), sent.token)
+        assertEquals("Bearer ccas2:old", sent.request.header("Authorization"))
+        // A sign-in mints a fresh token while that request is in flight; then its 401 lands.
+        store.put(a, DeviceToken("id-new", "ccas2:new"))
+        auth.onUnauthorized(a, sent.token)
+        assertEquals(DeviceToken("id-new", "ccas2:new"), store.get(a))
+    }
+
+    @Test fun authorizedIsNullWithoutAToken() = runBlocking {
+        val store = store()
+        assertNull(DeviceAuth(store).authorized(a, req("$a/api/x")))
+        store.put(a, DeviceToken("id-a", "ccas2:aaa"))
+        assertNull(DeviceAuth(store).authorized(a, req("https://evil.example/api/x")))
     }
 
     private val web = MockWebServer()

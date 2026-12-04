@@ -16,7 +16,7 @@ import NativeHost from './NativeHost'
 
 vi.mock('sonner', () => ({ toast: vi.fn() }))
 vi.mock('@/api/hooks', () => ({ useConfig: vi.fn(), useEngineOffers: vi.fn(), useSessions: vi.fn() }))
-vi.mock('./useDeviceTokenHandshake', () => ({ useDeviceTokenHandshake: () => {} }))
+vi.mock('./useDeviceTokenHandshake', () => ({ useDeviceTokenHandshake: () => {}, requestDeviceTokenHandshake: () => {} }))
 vi.mock('@/shell/openSessionId', () => ({ useOpenSessionId: vi.fn() }))
 vi.mock('@/shell/sessionGestures', () => ({ useComposerAttachRegistration: vi.fn() }))
 vi.mock('@/features/sessions/composer/useImageAttachments', async (importOriginal) => ({
