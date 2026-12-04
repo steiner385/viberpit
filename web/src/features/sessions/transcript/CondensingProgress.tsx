@@ -46,7 +46,7 @@ export function CondensingProgress({ expectedMs }: { expectedMs: number }) {
           style={{ width: `${rounded}%` }}
         />
       </div>
-      <span className="tabular-nums opacity-70">{formatElapsed(elapsedMs)}</span>
+      <span className="tabular-nums text-ink-muted">{formatElapsed(elapsedMs)}</span>
     </div>
   )
 }

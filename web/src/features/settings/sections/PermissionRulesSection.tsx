@@ -48,7 +48,7 @@ function RuleRow({ rule }: { rule: RuleWire }) {
       {editing ? (
         <div className="space-y-2">
           <label className="flex flex-col gap-0.5">
-            <span className="text-xs opacity-70">Pattern</span>
+            <span className="text-xs text-ink-muted">Pattern</span>
             <Input
               className="font-mono"
               value={pattern}
@@ -73,9 +73,9 @@ function RuleRow({ rule }: { rule: RuleWire }) {
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <code className="font-mono break-all">{rule.pattern}</code>
-            <div className="text-xs opacity-70">{rule.description}</div>
-            <div className="text-xs opacity-60">by {rule.createdBy} · {when(rule.createdAt)}</div>
-            <div className="text-xs opacity-60">{hitsLabel(rule.hitCount)} · last {when(rule.lastHitAt)}</div>
+            <div className="text-xs text-ink-muted">{rule.description}</div>
+            <div className="text-xs text-ink-muted">by {rule.createdBy} · {when(rule.createdAt)}</div>
+            <div className="text-xs text-ink-muted">{hitsLabel(rule.hitCount)} · last {when(rule.lastHitAt)}</div>
           </div>
           <div className="flex gap-1 shrink-0">
             <Button size="sm" variant="secondary" onClick={() => { setPattern(rule.pattern); setEditing(true) }}>Edit</Button>
@@ -93,7 +93,7 @@ function Group({ title, rules }: { title: React.ReactNode; rules: RuleWire[] }) 
   if (rules.length === 0) return null
   return (
     <section className="space-y-1">
-      <h4 className="text-xs font-semibold uppercase tracking-wide opacity-70">{title}</h4>
+      <h4 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">{title}</h4>
       <ul className="space-y-1">{rules.map((r) => <RuleRow key={r.id} rule={r} />)}</ul>
     </section>
   )
@@ -101,7 +101,7 @@ function Group({ title, rules }: { title: React.ReactNode; rules: RuleWire[] }) 
 
 export function PermissionRulesSection() {
   const { data: rules = [], isLoading, isError } = usePermissionRules()
-  if (isLoading) return <div className="text-sm opacity-60">Loading rules…</div>
+  if (isLoading) return <div className="text-sm text-ink-muted">Loading rules…</div>
   if (isError && rules.length === 0) return <p role="alert" className="text-sm text-danger">Could not load the rules.</p>
 
   const global = rules.filter((r) => r.scope === 'global')
@@ -118,11 +118,11 @@ export function PermissionRulesSection() {
 
   return (
     <div className="space-y-4">
-      <p className="text-xs opacity-70">
+      <p className="text-xs text-ink-muted">
         Repo and All-sessions rules apply on every host and account. Only a person can create one — never the assistant or automations.
       </p>
       {rules.length === 0 ? (
-        <p className="text-sm opacity-60">
+        <p className="text-sm text-ink-muted">
           No standing rules yet. Choose <strong>Always allow…</strong> on a permission card to create one.
         </p>
       ) : (
@@ -130,7 +130,7 @@ export function PermissionRulesSection() {
           <Group title={RULE_SCOPE_LABEL.global} rules={global} />
           {repos.size > 0 && (
             <section className="space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wide opacity-70">Repos</h4>
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Repos</h4>
               {[...repos].map(([key, rs]) => (
                 <div key={key} className="space-y-1 pl-2">
                   <h5 className="text-xs font-mono opacity-80">{key}</h5>
@@ -141,7 +141,7 @@ export function PermissionRulesSection() {
           )}
           {sessions.size > 0 && (
             <section className="space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wide opacity-70">Sessions</h4>
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Sessions</h4>
               {[...sessions].map(([key, rs]) => (
                 <div key={key} className="space-y-1 pl-2">
                   {key && (

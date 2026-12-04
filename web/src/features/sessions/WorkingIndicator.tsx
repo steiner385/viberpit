@@ -93,12 +93,12 @@ export function WorkingIndicator({ count = 0, subAgentCount = 0, phrase, classNa
         <span className={cn(!reducedMotion && 'working-shimmer')}>{phraseText}…</span>
 
         {/* Live elapsed-time readout */}
-        <span data-testid="working-elapsed" className="opacity-60 tabular-nums">
+        <span data-testid="working-elapsed" className="text-ink-muted tabular-nums">
           · {formatElapsed(elapsedMs)}
         </span>
 
         {/* Optional queued count */}
-        {count > 0 && <span className="opacity-60">· {count} queued</span>}
+        {count > 0 && <span className="text-ink-muted">· {count} queued</span>}
       </span>
     </span>
   )

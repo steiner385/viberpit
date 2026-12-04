@@ -127,7 +127,7 @@ export function ToolCallCard({ block, density = 'card', defaultResultOpen = fals
                 : <X size={14} aria-hidden="true" data-testid="tool-result-failed" />}
             </span>
           )}
-          {hint && <span className="ml-auto shrink-0 text-xs opacity-60">{hint}</span>}
+          {hint && <span className="ml-auto shrink-0 text-xs text-ink-muted">{hint}</span>}
           <span className={cn('shrink-0 text-ink-muted', hint ? 'ml-1' : 'ml-auto')}>
             {resultOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </span>
@@ -147,7 +147,7 @@ export function ToolCallCard({ block, density = 'card', defaultResultOpen = fals
             <div className="mb-2 rounded bg-info-wash/30 border-l-2 border-info pl-2">
               <div className="px-1 py-1 text-xs font-medium text-info">
                 Sub-agent activity
-                <span className="ml-1 opacity-60">{subThread.turns.length} turn{subThread.turns.length === 1 ? '' : 's'}</span>
+                <span className="ml-1 text-ink-muted">{subThread.turns.length} turn{subThread.turns.length === 1 ? '' : 's'}</span>
               </div>
               {subThread.turns.map((t) => (
                 <Turn
@@ -218,7 +218,7 @@ export function ToolCallCard({ block, density = 'card', defaultResultOpen = fals
             )}
           >
             <span className="text-xs font-medium">Sub-agent activity</span>
-            <span className="text-xs opacity-60">{subThread.turns.length} turn{subThread.turns.length === 1 ? '' : 's'}</span>
+            <span className="text-xs text-ink-muted">{subThread.turns.length} turn{subThread.turns.length === 1 ? '' : 's'}</span>
             {subThread.model && subThread.model !== sessionModel && (
               <span className="text-xs rounded bg-info-wash px-1.5 py-0.5 text-info">
                 {modelName(subThread.model)}
@@ -285,7 +285,7 @@ export function ToolCallCard({ block, density = 'card', defaultResultOpen = fals
                 )}
                 {/* Size hint */}
                 {hint && (
-                  <span className="ml-auto shrink-0 text-xs opacity-60">{hint}</span>
+                  <span className="ml-auto shrink-0 text-xs text-ink-muted">{hint}</span>
                 )}
                 {/* Chevron */}
                 <span className={cn('shrink-0 text-ink-muted', hint ? 'ml-1' : 'ml-auto')}>

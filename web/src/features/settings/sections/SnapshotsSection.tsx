@@ -174,9 +174,9 @@ export function SnapshotsSection() {
       <div className="space-y-2">
         <h3 className="text-sm font-semibold text-ink">Snapshots</h3>
         {isLoading ? (
-          <div className="text-sm opacity-70 p-2">Loading…</div>
+          <div className="text-sm text-ink-muted p-2">Loading…</div>
         ) : !snapshots || snapshots.length === 0 ? (
-          <div className="text-sm opacity-60 p-2">No snapshots yet.</div>
+          <div className="text-sm text-ink-muted p-2">No snapshots yet.</div>
         ) : (
           <ul className="space-y-2">
             {snapshots.map((snap) => (
@@ -368,7 +368,7 @@ function ImportPanel() {
         />
       </div>
 
-      {preview.isPending && <p className="text-sm opacity-70">Reading bundle…</p>}
+      {preview.isPending && <p className="text-sm text-ink-muted">Reading bundle…</p>}
       {preview.isError && (
         <p role="alert" className="text-sm text-danger">
           {errMessage(preview.error)}
