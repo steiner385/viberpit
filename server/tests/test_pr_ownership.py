@@ -8,6 +8,9 @@ from sqlalchemy import select
 
 from server.automations.context import AutomationContext
 from server.automations.ownership import CanonicalTarget, owned
+from server.automations.ownership_reconciliation import (
+    reconcile_legacy_targets as _REAL_LEGACY_GUARD,  # bound before any fixture stubs it
+)
 from server.db.models import Automation, AutomationOperation
 from server.github.pr_status import PullRequestInfo
 from server.sessions.orchestrator import SessionOrchestrator
@@ -316,3 +319,49 @@ async def test_claim_refuses_runner_work_that_is_live_partial_or_foreign(
     async with ownership_db() as db:
         assert (await db.get(AutomationOperation, token)).phase in ("completed", "active")
     assert (await AutomationContext("backlog-runner").get_target_state("o/r#1"))["ownership_token"] == token
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repo,number", [("cairnea/quantum-freight", 4), ("cairnea/hedgerow", 12)])
+async def test_live_main_red_episode_and_malformed_ref_do_not_block_pr_claim_and_spawn(
+        doctor, ownership_db, monkeypatch, repo, number):
+    """#3677: with a live CI/CD Doctor main-red episode (``main-red:<repo>`` + its
+    ``<repo>#main-red:<fp>`` fix session) and an unparseable legacy ref on record,
+    the REAL legacy guard lets PR Doctor claim and spawn on other repos and PRs.
+    It used to raise ``legacy target reference malformed`` for every claim."""
+    from server.automations import ownership_reconciliation as guard
+    from server.automations.cicd import main_red
+    from server.db.models import AutomationTargetState, Project, ProjectRepo, Session
+
+    # The doctor fixture stubs the guard; this test needs the real one.
+    monkeypatch.setattr(guard, "reconcile_legacy_targets", _REAL_LEGACY_GUARD)
+    monkeypatch.setattr(guard, "_warned_malformed", set())
+    async with ownership_db() as db:
+        conn = await db.connection()
+        await conn.run_sync(lambda c: Project.metadata.create_all(
+            c, tables=[Project.__table__, ProjectRepo.__table__]))
+        db.add_all([Automation(id="cicd-doctor"), Automation(id="backlog-runner")])
+        await db.flush()
+        db.add(AutomationTargetState(
+            automation_id="cicd-doctor", target=f"{main_red.STATE_PREFIX}cairnea/hedgerow",
+            state={"session_id": "fix-505d64ff", "confirmed": True}))
+        db.add(AutomationTargetState(
+            automation_id="backlog-runner", target="old/repo#1",
+            state={"claimed": True, "issues": ["owner/repo#abc"]}))
+        db.add(Session(id="fix-505d64ff", name="main red", account_name="test", cwd="/tmp",
+                       origin="cicd-doctor", status="working",
+                       origin_ref=main_red.origin_ref("cairnea/hedgerow", "0123456789abcdef")))
+        await db.commit()
+
+    async def effect(*args, ownership_token, **kwargs):
+        async with owned(ownership_token) as tx:
+            sid = tx.reserve_session()
+        async with owned(ownership_token) as tx:
+            tx.bind_session(sid)
+        return "spawned", sid, None
+
+    doctor._pr_doctor_session_fix_owned = effect
+    pr = PullRequestInfo(number=number, url=f"https://github.com/{repo}/pull/{number}",
+                         state="open", checks="passing", title="fix", head_sha="b" * 40)
+    outcome = await doctor._pr_doctor_session_fix(repo, "b", pr, "merge_conflict", None)
+    assert outcome[0] == "spawned"

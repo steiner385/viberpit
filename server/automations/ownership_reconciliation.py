@@ -5,10 +5,12 @@ ownership store after this guard; its transaction remains the concurrency fence.
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 
 from sqlalchemy import select
 
+from server.automations.cicd import main_red
 from server.automations.backlog_runner import is_in_flight
 from server.automations.consolidation_engine import parse_consolidation_target
 from server.automations.ownership import CanonicalTarget, OwnershipConflict
@@ -26,13 +28,39 @@ from server.db.models import (
 from server.pm.refs import split_ref
 
 
-def _is_systemic_incident(automation_id: str, target: str) -> bool:
-    """A CI/CD Doctor systemic-red incident row (``systemic:<owner>/<repo>:<fp>``).
+log = logging.getLogger(__name__)
 
-    It tracks a repo-wide incident, not a pull request or issue, so it can never
-    overlap a PR target; its key was being judged as a malformed ``repo#N`` ref
-    and refused every PR Doctor claim (#3601)."""
-    return automation_id == "cicd-doctor" and target.startswith("systemic:")
+# CI/CD Doctor repo-wide episodes: a systemic-red incident
+# (``systemic:<owner>/<repo>:<fp>``, #3601) and a red default branch
+# (``main-red:<owner>/<repo>``, #3667). Their fix sessions carry
+# ``<owner>/<repo>#systemic:<fp>`` / ``<owner>/<repo>#main-red:<fp>``.
+_REPO_EPISODE_PREFIXES = ("systemic:", main_red.STATE_PREFIX)
+_REPO_EPISODE_SESSION_MARKERS = tuple(f"#{prefix}" for prefix in _REPO_EPISODE_PREFIXES)
+
+# (source, ref) pairs already warned about, so a stale row logs once per process
+# rather than on every claim check.
+_warned_malformed: set[tuple[str, str]] = set()
+
+
+def _is_repo_episode(automation_id: str, target: str) -> bool:
+    """A CI/CD Doctor repo-wide episode row, not a pull request or issue claim.
+
+    It can never overlap a PR/issue target; its key was being judged as a
+    malformed ``repo#N`` ref and refused every PR Doctor claim (#3601, #3677)."""
+    return automation_id == "cicd-doctor" and target.startswith(_REPO_EPISODE_PREFIXES)
+
+
+def _is_repo_episode_session(origin_ref: str) -> bool:
+    """A fix session spawned for a CI/CD Doctor repo-wide episode."""
+    return any(marker in origin_ref for marker in _REPO_EPISODE_SESSION_MARKERS)
+
+
+def _warn_malformed(source: str, ref: str) -> None:
+    if (source, ref) in _warned_malformed:
+        return
+    _warned_malformed.add((source, ref))
+    log.warning("ownership guard: skipping unparseable legacy target reference "
+                "%r from %s; it cannot overlap a canonical target (#3677)", ref, source)
 
 
 async def reconcile_legacy_targets(targets: Sequence[CanonicalTarget]) -> None:
@@ -81,8 +109,8 @@ async def reconcile_legacy_targets(targets: Sequence[CanonicalTarget]) -> None:
     candidates: list[tuple[list[str], str, str, bool]] = []
     for row in states:
         state = row.state
-        if _is_systemic_incident(row.automation_id, row.target):
-            continue  # a repo-level CI incident, not a PR/issue claim (#3601)
+        if _is_repo_episode(row.automation_id, row.target):
+            continue  # a repo-level CI episode, not a PR/issue claim (#3601, #3677)
         if state.get("ownership_token"):
             continue  # canonical acquisition checks these, including uncertainty
         if row.automation_id == "backlog-runner":
@@ -109,8 +137,8 @@ async def reconcile_legacy_targets(targets: Sequence[CanonicalTarget]) -> None:
             # exact managed actor. A label/status/display ref cannot do so.
             continue
         ref = session.origin_ref or ""
-        if "#systemic:" in ref:
-            continue  # a CI/CD Doctor systemic-incident fix session (#3601)
+        if _is_repo_episode_session(ref):
+            continue  # a CI/CD Doctor repo-episode fix session (#3601, #3677)
         unrelated = unrelated_scope(None, session.repo, [ref.removeprefix("consolidate:")])
         consolidation = parse_consolidation_target(ref)
         if consolidation is not None:
@@ -126,14 +154,18 @@ async def reconcile_legacy_targets(targets: Sequence[CanonicalTarget]) -> None:
     wanted = {target.key for target in targets}
     for refs, kind, source, unrelated in candidates:
         # resolve_targets rejects a whole batch for one bad ref; judge each ref
-        # first so a malformed legacy row neither wedges unrelated dispatches
-        # nor goes unattributed.
-        malformed = next((ref for ref in refs if target_identity.parse_target_ref(ref) is None), None)
-        if malformed is not None:
-            if unrelated:
+        # first. An unparseable ref names no canonical target, so it cannot
+        # overlap one: log it (attributed to its source) and skip it rather than
+        # refusing every claim fleet-wide (#3677). Parseable siblings still guard.
+        parsed = [ref for ref in refs if target_identity.parse_target_ref(ref) is not None]
+        if len(parsed) != len(refs):
+            if not unrelated:
+                for ref in refs:
+                    if ref not in parsed:
+                        _warn_malformed(source, ref)
+            if not parsed:
                 continue
-            raise OwnershipConflict(
-                f"legacy target reference malformed: {source}: {malformed!r}")
+            refs = parsed
         try:
             resolved = (
                 await target_identity.resolve_targets(refs, kind="pr", include_linked_issues=True)
