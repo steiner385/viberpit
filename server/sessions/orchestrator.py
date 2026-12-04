@@ -2165,6 +2165,7 @@ class SessionOrchestrator:
         self._cicd_task: asyncio.Task | None = None
         # CI/CD Doctor v2, systemic red (spec 2026-10-31): same ctx, config and repos
         # as the doctor; its own 120 s task. Sync gh/aws seams run off-loop.
+        from server.automations.cicd import main_red
         from server.automations.cicd.systemic_loop import SystemicRedLoop
         from server.github import aws_alarms, ci_issues
         from server.sessions import push as push_mod
@@ -2198,6 +2199,15 @@ class SessionOrchestrator:
                 aws_alarms.alarms_in_alarm, str(config.get("aws_alarm_prefix") or ""),
                 str(config.get("aws_profile") or "")),
             clock=time.time,
+            # Red default branch (#3667): the tip's branch + required checks, the
+            # one-shot flake re-run, and the main_red rows in the doctor's CiFinding store.
+            fetch_repo_meta=lambda repo: asyncio.to_thread(
+                actions_api.repo_ci_meta, repo, strict=True),
+            rerun_failed=lambda repo, run_id: asyncio.to_thread(
+                actions_api.rerun_failed_jobs, repo, run_id),
+            upsert_finding=main_red.upsert_finding,
+            resolve_finding=main_red.resolve_finding,
+            open_flaky_tests=main_red.open_flaky_tests,
         )
         self._cicd_systemic_task: asyncio.Task | None = None
         # Error Triage: WARNING+ log signatures → deduplicated backlog issues
@@ -18315,14 +18325,19 @@ class SessionOrchestrator:
         cwd = await asyncio.to_thread(
             gitrepos.ensure_clone, await self._effective_repo_root(), repo,
             f"https://github.com/{repo}.git")
+        main_red = "#main-red:" in origin_ref
         choice = await self._resolve_spawn_model(
-            engine, account, config, f"fix a systemic CI red blocking the {repo} merge queue")
+            engine, account, config,
+            f"fix forward a red default branch in {repo}" if main_red
+            else f"fix a systemic CI red blocking the {repo} merge queue")
         rec, created = await ctx.spawn_or_join_session(
             origin_ref=origin_ref, dedupe_key=origin_ref, repo=repo, cwd=cwd,
-            account=account, engine=engine, name=f"fix systemic red {repo}",
+            account=account, engine=engine,
+            name=f"fix red default branch {repo}" if main_red else f"fix systemic red {repo}",
             initial_prompt=prompt, model=choice.model,
             reasoning_effort=choice.reasoning_effort,
-            detail={"automation": "cicd-doctor", "systemic": True, "engine": engine.value,
+            detail={"automation": "cicd-doctor", "systemic": not main_red,
+                    "main_red": main_red, "engine": engine.value,
                     **choice.detail})
         return (str(rec.id), bool(created)) if rec is not None else None
 
@@ -19167,12 +19182,12 @@ class SessionOrchestrator:
         never files (a graduation candidate has nothing for a human to fix) are
         not offered either — the flag lives on the Finding, not the row."""
         from sqlalchemy import select
-        from server.automations.cicd.findings import NON_ACTIONABLE_KINDS
+        from server.automations.cicd.findings import LOOP_OWNED_KINDS, NON_ACTIONABLE_KINDS
         from server.db.models import CiFinding
         async with db_session() as db:
             rows = (await db.execute(select(CiFinding).where(
                 CiFinding.status == "open", CiFinding.issue_number.is_(None),
-                CiFinding.kind.notin_(sorted(NON_ACTIONABLE_KINDS)))
+                CiFinding.kind.notin_(sorted(NON_ACTIONABLE_KINDS | LOOP_OWNED_KINDS)))
                 .order_by(CiFinding.last_seen_at.desc()))).scalars().all()
             return [{"id": r.id, "repo": r.repo, "title": r.title, "kind": r.kind}
                     for r in rows]

@@ -286,15 +286,19 @@ def metrics_artifact(repo: str, run_id: int, *, run=None, run_bytes=None,
     return _parse_metrics_zip(blob)
 
 
-def repo_ci_meta(repo: str, *, run=None) -> tuple[str, set[str]]:
+def repo_ci_meta(repo: str, *, run=None, strict: bool = False) -> tuple[str, set[str]]:
     """(default branch, required status-check contexts). Branch-protection reads
-    need admin scope — degrade to an empty set (verdicts then skip demotion)."""
+    need admin scope — degrade to an empty set (verdicts then skip demotion).
+    ``strict`` re-raises a failed repo read instead of guessing ``master``, for a
+    caller that keeps its last good answer (the systemic loop's branch cache)."""
     run = run or _run_gh_for(repo)
     branch = "master"
     try:
         meta = _json(run(["api", f"repos/{repo}"]))
         branch = meta.get("default_branch") or "master"
     except Exception as exc:
+        if strict:
+            raise
         log_gh_failure(log, str(exc), "cicd.repo_meta_failed repo='%s'", repo,
                        exc_info=True)
     required: set[str] = set()
@@ -417,7 +421,7 @@ def list_recent_runs(repo: str, *, event: str, since_ts: float, branch: str | No
                 event=r.get("event") or "", head_branch=r.get("head_branch") or "",
                 head_sha=r.get("head_sha") or "",
                 created_ts=_iso_ts(r.get("created_at")) or 0.0, status=status,
-                conclusion=r.get("conclusion") or "", jobs=jobs))
+                conclusion=r.get("conclusion") or "", jobs=jobs, attempt=key[2]))
         if len(runs) < 100:
             break
     return out
@@ -432,3 +436,15 @@ def job_log_text(repo: str, job_id: int, *, run=None) -> str:
     except Exception:
         log.debug("cicd.job_log_failed repo=%s job=%s", repo, job_id, exc_info=True)
         return ""
+
+
+def rerun_failed_jobs(repo: str, run_id: int, *, run=None) -> bool:
+    """Re-run a completed run's failed jobs (one new attempt). False on any failure,
+    e.g. a run still in progress or older than GitHub's 30-day re-run window."""
+    try:
+        run = run or _run_gh_for(repo)
+        proc = run(["api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs"])
+        return getattr(proc, "returncode", 1) == 0
+    except Exception:
+        log.debug("cicd.rerun_failed repo=%s run=%s", repo, run_id, exc_info=True)
+        return False

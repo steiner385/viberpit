@@ -85,3 +85,25 @@ def test_status_reports_systemic_incidents():
                             cicd_systemic_counts={"incidents": 0, "braked": 0,
                                                   "thrash": False, "alarms": 0})
     assert "systemic" not in d.status(quiet).text and d.status(quiet).level == "idle"
+
+
+def test_main_red_config_fields_and_defaults():
+    """#3667: the red-default-branch knobs, schema and loop fallback agreeing."""
+    cfg = validate_config(CicdDoctor.config_schema, {})
+    assert (cfg["main_red_detect"], cfg["main_red_dispatch_fix"],
+            cfg["main_red_grace_min"]) == (True, True, 15)
+    keys = {f.key: f for f in CicdDoctor.config_schema}
+    assert keys["main_red_detect"].type == "bool" and keys["main_red_grace_min"].type == "int"
+    from server.automations.cicd.systemic_loop import DEFAULTS
+    assert {k: DEFAULTS[k] for k in ("main_red_detect", "main_red_dispatch_fix",
+                                     "main_red_grace_min")} == {
+        "main_red_detect": True, "main_red_dispatch_fix": True, "main_red_grace_min": 15}
+
+
+def test_status_reports_a_red_default_branch():
+    d = CicdDoctor()
+    ctx = SimpleNamespace(cicd_systemic_counts={"incidents": 0, "braked": 0, "thrash": False,
+                                                "alarms": 0, "main_red": 1})
+    st = d.status(ctx)
+    assert "1 red default branch(es)" in st.text and st.level == "active"
+    assert st.counts["main_red"] == 1

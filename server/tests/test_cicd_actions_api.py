@@ -370,3 +370,41 @@ def test_list_recent_runs_skips_fork_runs():
     assert [r.run_id for r in out] == [1]
     assert not any("/runs/2/" in c[1] or "/runs/3/" in c[1] for c in calls)
     actions_api._JOB_CACHE.clear()
+
+
+def test_list_recent_runs_carries_the_run_attempt():
+    """#3667: a re-run keeps the run id and bumps run_attempt; the main-red flake
+    guard tells "re-run settled" from "not started yet" by it."""
+    from server.github import actions_api
+    actions_api._JOB_CACHE.clear()
+    run = _recent_runner([], [_wf_run(1, "completed", attempt=2)], {1: [_JOB]})
+    out = actions_api.list_recent_runs("o/r", event="push", since_ts=1_790_000_000.0, run=run)
+    assert out[0].attempt == 2
+    actions_api._JOB_CACHE.clear()
+
+
+def test_repo_ci_meta_strict_raises_instead_of_guessing_master():
+    import pytest
+    from server.github.actions_api import repo_ci_meta
+
+    def boom(args):
+        raise gitrepos.GhError("HTTP 502")
+    with pytest.raises(gitrepos.GhError):
+        repo_ci_meta("o/r", run=boom, strict=True)
+    assert repo_ci_meta("o/r", run=boom) == ("master", set())
+
+
+def test_rerun_failed_jobs_posts_and_reports_failure():
+    from server.github.actions_api import rerun_failed_jobs
+    calls: list = []
+
+    def ok(args):
+        calls.append(args)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    assert rerun_failed_jobs("o/r", 42, run=ok) is True
+    assert calls == [["api", "-X", "POST", "repos/o/r/actions/runs/42/rerun-failed-jobs"]]
+    assert rerun_failed_jobs("o/r", 42, run=lambda a: SimpleNamespace(returncode=1)) is False
+
+    def boom(args):
+        raise gitrepos.GhError("nope")
+    assert rerun_failed_jobs("o/r", 42, run=boom) is False

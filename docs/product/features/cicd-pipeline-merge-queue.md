@@ -67,7 +67,10 @@ PR Doctor.
 run it (constitution I: never fork/patch upstream tooling). Merge-queue enrollment and the
 merge itself are GitHub's; ViberPit observes the queue and arms auto-merge, it does not
 re-implement the merge algorithm. CI/CD Doctor is propose-only in v1 — it files issues for
-flaky-test / advisory-check findings but does not autonomously rewrite workflows.
+flaky-test / advisory-check findings but does not autonomously rewrite workflows. Its
+`correct` mode adds one fix session per systemic merge-queue red and per red default-branch
+episode (#3667: tip red on a required check after one re-run, for repos without a merge
+queue); see `docs/runbooks/cicd-doctor-systemic-red.md`.
 
 **Notes** —
 - Much of this is a faithful port of the "plotroom" pipeline replica (backend contract +

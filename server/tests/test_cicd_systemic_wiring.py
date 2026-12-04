@@ -34,6 +34,13 @@ async def test_orchestrator_wires_systemic_loop_on_cicd_ctx(tmp_path):
         assert orch._cicd_ctx._create_session is not None
         # An empty alarm prefix reads nothing (no aws CLI call).
         assert await loop._alarms({"aws_alarm_prefix": "", "aws_profile": ""}) == []
+        # Red default branch (#3667): every main-red seam is wired, and the finding
+        # store is the doctor's own CiFinding table.
+        from server.automations.cicd import main_red
+        assert loop._repo_meta is not None and loop._rerun is not None
+        assert loop._upsert_finding is main_red.upsert_finding
+        assert loop._resolve_finding is main_red.resolve_finding
+        assert loop._open_flaky is main_red.open_flaky_tests
     finally:
         await dispose_db()
 

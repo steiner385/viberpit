@@ -89,6 +89,7 @@ class RunObs:
     status: str
     conclusion: str
     jobs: tuple[JobObs, ...]
+    attempt: int = 1  # run_attempt: a re-run keeps the run id and bumps this
 
 
 @dataclass(frozen=True)
