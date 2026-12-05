@@ -8,8 +8,7 @@
  * archive), and only on success permanently delete — so we never leave a zombie driver. On a
  * successful archive or delete we call onDone() so the host detaches the socket and navigates
  * back to the list. Used by both session headers: session/SessionView.tsx (mobile, dark bar)
- * and DesktopShell's MainPaneSession (desktop, light bar). The dropdown mirrors ExportMenu's
- * lightweight role="menu" pattern.
+ * and DesktopShell's MainPaneSession (desktop, light bar). Menu focus management is the shared `ui/useMenuFocus`.
  *
  * Rename is opt-in via an `onRename` CALLBACK, not a `canRename` flag: since Task 10 the
  * rename flow (state + the shared `features/sessions/RenameDialog` + `useRenameSession`)
@@ -18,11 +17,12 @@
  * parallel-implementation anti-pattern, so the copy that used to live here is gone.
  * Callers that pass no `onRename` get a delete-only menu, exactly as before.
  */
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Archive, ArrowRightLeft, MoreVertical, Pencil, RefreshCw, Shuffle, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useCloseSession, usePermanentDeleteSession } from '@/api/hooks'
 import { PermanentDeleteDialog } from '@/features/sessions/list/PermanentDeleteDialog'
+import { useMenuFocus } from '@/ui/useMenuFocus'
 import { popOverlay, pushOverlay } from '@/shell/useOverlayState'
 import { LazyFollowSessionItem } from '@/native/LazyVoiceControls'
 
@@ -56,12 +56,6 @@ interface Props {
   onMoveHost?: () => void
 }
 
-/** The menu's items a keyboard can land on: enabled, and not folded away (`hidden narrow:flex`). */
-function menuItemsIn(menu: HTMLElement | null): HTMLElement[] {
-  return [...(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
-    .filter((el) => !(el as HTMLButtonElement).disabled && getComputedStyle(el).display !== 'none')
-}
-
 export function SessionActions({
   sessionId, sessionName, onDone, variant = 'dark', onRename, onReload, onRotate, onMoveHost,
 }: Props) {
@@ -92,30 +86,10 @@ export function SessionActions({
     return () => popOverlay()
   }, [menuOpen])
 
-  // Focus moves INTO the menu when it opens, onto its first item — what
-  // `role="menu"` promises (APG, and `ui/Menu`), and what keeps the container's
-  // Escape handler reachable: clicking a `<button>` does not focus it on macOS
-  // Safari or Firefox, and keydown goes to `document.activeElement`. It used to
-  // focus the trigger instead, so a keyboard user opened a "menu" and stayed
-  // outside it (#1416, J7). Escape hands focus back to the trigger.
-  const menuListRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (menuOpen) menuItemsIn(menuListRef.current)[0]?.focus()
-  }, [menuOpen])
-  /** ↑/↓ wrap through the items, Home/End jump to the ends. */
-  function onMenuKeyDown(e: KeyboardEvent) {
-    const items = menuItemsIn(menuListRef.current)
-    if (items.length === 0) return
-    const at = items.indexOf(document.activeElement as HTMLElement)
-    const to = e.key === 'ArrowDown' ? (at + 1) % items.length
-      : e.key === 'ArrowUp' ? (at - 1 + items.length) % items.length
-      : e.key === 'Home' ? 0
-      : e.key === 'End' ? items.length - 1
-      : null
-    if (to === null) return
-    e.preventDefault()
-    items[to].focus()
-  }
+  // Focus into the menu on open, arrows, Escape back to the trigger (#1416, J7).
+  const { menuRef: menuListRef, onMenuKeyDown, onContainerKeyDown } = useMenuFocus(
+    menuOpen, () => setMenuOpen(false), menuTriggerRef,
+  )
 
   const isDark = variant === 'dark'
   const iconBtn = cn(
@@ -151,13 +125,7 @@ export function SessionActions({
     <div
       className="flex items-center gap-1"
       ref={menuRef}
-      onKeyDown={(e) => {
-        if (menuOpen && e.key === 'Escape') {
-          e.stopPropagation()
-          setMenuOpen(false)
-          menuTriggerRef.current?.focus()
-        }
-      }}
+      onKeyDown={onContainerKeyDown}
     >
       {/* Below `narrow:` Archive folds into the ⋯ menu (item below): on a 393px
           phone Back, ‹, ›, this button and ⋯ each held 44px and left the title

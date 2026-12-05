@@ -161,7 +161,7 @@ describe('SessionCard mobile overflow menu', () => {
    * is then dispatched where the browser would put it — at `document.activeElement`
    * — rather than at a node chosen to make the assertion pass.
    */
-  it('focuses the trigger on open, so Escape from document.activeElement closes it', () => {
+  it('focuses the first item on open, so Escape from document.activeElement closes it', () => {
     resetOverlayState()
     renderCard()
     const trigger = screen.getByRole('button', { name: /more actions for session/i })
@@ -169,7 +169,7 @@ describe('SessionCard mobile overflow menu', () => {
 
     fireEvent.click(trigger)
     expect(screen.getByRole('menu')).toBeInTheDocument()
-    expect(document.activeElement).toBe(trigger)
+    expect(screen.getByRole('menu')).toContainElement(document.activeElement as HTMLElement)
 
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
