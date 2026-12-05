@@ -129,7 +129,11 @@ function SingleSelectOptions({
     <div role="radiogroup" aria-labelledby={headerId} className="space-y-1" {...kb.containerProps}>
       {block.options.map((opt, i) => {
         const label = optionLabel(opt)
-        const checked = selectedLabel !== undefined ? label === selectedLabel : i === kb.activeIndex
+        // Checked only once an option is actually chosen. It used to follow the
+        // roving keyboard focus (`kb.activeIndex`), so a screen reader announced
+        // the focused option as "checked" before the user had picked anything
+        // (SC 4.1.2); focus is conveyed by the ring, not by the checked state.
+        const checked = selectedLabel !== undefined && label === selectedLabel
         return (
           <button
             key={i}
@@ -143,7 +147,7 @@ function SingleSelectOptions({
               'bg-surface border border-edge',
               'text-ink',
               'hover:bg-accent-wash',
-              checked && selectedLabel !== undefined && 'ring-2 ring-accent bg-accent-wash',
+              checked && 'ring-2 ring-accent bg-accent-wash',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
               'min-h-target',
             )}
