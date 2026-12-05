@@ -76,8 +76,26 @@ async function revoke(page: Page, label: string) {
   await expect(page.getByRole('cell', { name: label, exact: true })).toHaveCount(0)
 }
 
+/**
+ * Open /login. A page whose session just died races us there: the app's first
+ * 401 runs `location.replace('/login?next=…')` (api/client.ts), and that
+ * navigation aborts ours with net::ERR_ABORTED. Either way the browser ends up
+ * on the login page, so an aborted goto is retried rather than failed.
+ */
+async function openLogin(page: Page) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await page.goto('/login')
+      return
+    } catch (err) {
+      if (attempt >= 2 || !String(err).includes('net::ERR_ABORTED')) throw err
+      await page.waitForLoadState()
+    }
+  }
+}
+
 async function signIn(page: Page, identity = '') {
-  await page.goto('/login')
+  await openLogin(page)
   if (identity) await page.getByLabel(/Email or username/).fill(identity)
   await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
 }
@@ -90,14 +108,20 @@ async function me(page: Page) {
 test.describe('lifecycle', () => {
   test.use({ baseURL: EDGES.lifecycle })
 
-test('register, sign in, revoke, recover — and the revoked passkey stays dead', async ({ browser }) => {
+test('register, sign in, revoke, recover — and the revoked passkey stays dead', async ({ browser }, testInfo) => {
+  // The edge outlives a failed attempt, so its passkeys do too: a retry that
+  // reused a label would find the old row and pass `enrol` before its own
+  // ceremony finished. Labels are unique per attempt.
+  const sfx = testInfo.retry ? ` (retry ${testInfo.retry})` : ''
+  const LAPTOP = `Laptop${sfx}`
+  const REPLACEMENT = `Replacement${sfx}`
   const tailnetCtx = await browser.newContext()
   const phoneCtx = await browser.newContext()
   const laptop = await tailnetDevice(tailnetCtx, ALICE)
   const phone = await bareDevice(phoneCtx)
 
   // Registration over the tailnet: the browser's create() ceremony, verified by the server.
-  await enrol(laptop.page, 'Laptop')
+  await enrol(laptop.page, LAPTOP)
   const [first] = await credentials(laptop.auth)
   expect(first.isResidentCredential).toBe(true)
   expect(first.rpId).toBe('localhost')
@@ -114,7 +138,7 @@ test('register, sign in, revoke, recover — and the revoked passkey stays dead'
   })
 
   // Revocation from the tailnet device: the phone's session dies at once...
-  await revoke(laptop.page, 'Laptop')
+  await revoke(laptop.page, LAPTOP)
   expect((await me(phone.page)).status).toBe(401)
   // ...and the passkey itself is refused from now on.
   await signIn(phone.page)
@@ -123,7 +147,7 @@ test('register, sign in, revoke, recover — and the revoked passkey stays dead'
 
   // Recovery (FR-G12.11): over the tailnet, enrol a replacement and sign in with it.
   await clearCredentials(laptop.auth)
-  await enrol(laptop.page, 'Replacement')
+  await enrol(laptop.page, REPLACEMENT)
   const [replacement] = await credentials(laptop.auth)
   expect(replacement.credentialId).not.toBe(first.credentialId)
   await clearCredentials(phone.auth)
