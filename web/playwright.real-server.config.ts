@@ -17,7 +17,8 @@ const PYTHON = process.env.VIBERPIT_E2E_PYTHON ?? 'python'
 
 function edge(origin: string) {
   const port = new URL(origin).port
-  const db = join(mkdtempSync(join(tmpdir(), 'viberpit-passkey-e2e-')), 'edge.db')
+  const scratch = mkdtempSync(join(tmpdir(), 'viberpit-passkey-e2e-'))
+  const db = join(scratch, 'edge.db')
   return {
     command: `${PYTHON} -m uvicorn server.app:app --host 127.0.0.1 --port ${port} --no-proxy-headers`,
     cwd: '..',
@@ -26,6 +27,10 @@ function edge(origin: string) {
     timeout: 120_000,
     env: {
       VIBERPIT_DB_URL: `sqlite+aiosqlite:///${db}`,
+      // The edge's worktree janitor sweeps `<repo root>/viberpit-sessions/worktrees`,
+      // and the default root is ~/GitHub: a local run would reclaim the host's real
+      // session worktrees. Point it at this edge's own empty scratch dir.
+      VIBERPIT_REPO_ROOT: scratch,
       VIBERPIT_DEV: '1',
       VIBERPIT_EXPOSURE: 'tailnet',
       VIBERPIT_WEBAUTHN_ENABLED: 'true',
