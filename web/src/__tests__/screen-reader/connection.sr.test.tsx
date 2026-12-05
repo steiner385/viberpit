@@ -67,7 +67,7 @@ describe('J8 — the daemon banner', () => {
 describe('J8 — the session status strip', () => {
   const bar = (connectionState: string) => <StatusBar status={{ state: 'idle', count: 0 }} connectionState={connectionState} />
 
-  it('announces the socket dropping, and re-reads the status without it on recovery', async () => {
+  it('announces the socket dropping, and says "Reconnected" on recovery', async () => {
     const { rerender } = render(bar('connected'))
     await startReader()
     rerender(bar('reconnecting'))
@@ -77,9 +77,8 @@ describe('J8 — the session status strip', () => {
     const said = await announcements()
     expect(said).toHaveLength(2)
     expect(said[0]).toMatch(/^polite: .*Reconnecting…$/)
-    // The recovery is the status read again with the connection note gone. It is
-    // not an explicit "reconnected" — see the report for #1416.
-    expect(said[1]).toMatch(/^polite: /)
+    // The recovery is announced explicitly, matching the daemon banner.
+    expect(said[1]).toMatch(/^polite: .*Reconnected$/)
     expect(said[1]).not.toContain('Reconnecting')
   })
 })

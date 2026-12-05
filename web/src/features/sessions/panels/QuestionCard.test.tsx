@@ -225,6 +225,15 @@ describe('QuestionCard', () => {
   })
 })
 
+describe('QuestionCard single-select checked state', () => {
+  it('reports no option checked until one is chosen, wherever keyboard focus is', () => {
+    render(<QuestionCard block={singleQ} onAnswer={vi.fn()} />)
+    for (const name of ['Option A', 'Option B']) {
+      expect(screen.getByRole('radio', { name })).toHaveAttribute('aria-checked', 'false')
+    }
+  })
+})
+
 describe('QuestionCard grouped (staged) single-select', () => {
   it('staging an option calls onStage instead of onAnswer', async () => {
     const user = userEvent.setup()

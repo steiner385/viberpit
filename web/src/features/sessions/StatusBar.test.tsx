@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { StatusBar } from './StatusBar'
 
 // Stub matchMedia so WorkingIndicator works in jsdom
@@ -77,6 +77,21 @@ describe('StatusBar', () => {
     render(<StatusBar status={{ state: 'idle', count: 0 }} connectionState="connected" />)
     expect(screen.queryByText('Reconnecting…')).not.toBeInTheDocument()
     expect(screen.queryByText('Disconnected')).not.toBeInTheDocument()
+  })
+
+  it('says Reconnected after recovering, then clears it', () => {
+    vi.useFakeTimers()
+    const { rerender } = render(<StatusBar status={{ state: 'idle', count: 0 }} connectionState="reconnecting" />)
+    rerender(<StatusBar status={{ state: 'idle', count: 0 }} connectionState="connected" />)
+    expect(screen.getByText('Reconnected')).toBeInTheDocument()
+    act(() => { vi.advanceTimersByTime(4100) })
+    expect(screen.queryByText('Reconnected')).not.toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
+  it('does not say Reconnected when connected from the start', () => {
+    render(<StatusBar status={{ state: 'idle', count: 0 }} connectionState="connected" />)
+    expect(screen.queryByText('Reconnected')).not.toBeInTheDocument()
   })
 
   it('has role="status" and aria-live="polite"', () => {
