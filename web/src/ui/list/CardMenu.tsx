@@ -2,26 +2,18 @@
 // behaviours that make it behave like a menu rather than a div that appears.
 //
 //  · Outside-click closes it (mirrors SessionActions).
-//  · Escape closes it, handled on the CONTAINER so it works whether focus is on
-//    the trigger or inside the list, and it stopPropagation()s — dismissing a
-//    menu must not also detach from the session.
 //  · An open menu is an OVERLAY: it registers with shell/useOverlayState so the
 //    shell's shortcuts (↑/↓ over the list, ←/Esc out of a session) do not fire
 //    through it, the same owner Dialog, Sheet and ui/Menu register with.
 //
-// The trigger takes focus when the menu opens. On macOS Safari and Firefox a
-// click does not move focus to a <button>, and keydown goes to
-// document.activeElement — so without this the Escape handler never fires for a
-// mouse-opened menu while the overlay push keeps every global shortcut
-// suppressed, and the keyboard goes silently inert. The TRIGGER, not the first
-// item: it is what the markup names as the menu's control (`aria-haspopup` /
-// `aria-expanded`), the items carry no roving tabindex to hand focus back to,
-// and it stays mounted when the menu closes — so nothing has to restore focus,
-// and Tab walks straight into the menu, which is the next thing in the DOM.
+//  · Focus management (first item on open, ↑/↓/Home/End, Escape back to the
+//    trigger) is the shared `ui/useMenuFocus`, the same hook SessionActions and
+//    ExportMenu use (#3670).
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { MoreVertical } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { TOUCH_FLOOR } from './listControlStyles'
+import { useMenuFocus } from '@/ui/useMenuFocus'
 import { popOverlay, pushOverlay } from '@/shell/useOverlayState'
 
 /** Shared sizing for the per-row icon buttons: 44px tap target on touch, a
@@ -77,9 +69,10 @@ export interface CardMenuProps {
 
 export function CardMenu({ label, children, icon, title = 'More actions', triggerClassName }: CardMenuProps) {
   const [open, setOpen] = useState(false)
-  const menuRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const close = () => setOpen(false)
+  const { menuRef, onMenuKeyDown, onContainerKeyDown } = useMenuFocus(open, close, triggerRef)
 
   // Close on outside-click (mirrors SessionActions). Escape is the `onKeyDown`
   // on the container below — a component handling its own key, not a second
@@ -87,7 +80,7 @@ export function CardMenu({ label, children, icon, title = 'More actions', trigge
   useEffect(() => {
     if (!open) return
     function onDocClick(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setOpen(false)
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
     }
     document.addEventListener('mousedown', onDocClick)
     return () => document.removeEventListener('mousedown', onDocClick)
@@ -99,20 +92,11 @@ export function CardMenu({ label, children, icon, title = 'More actions', trigge
     return () => popOverlay()
   }, [open])
 
-  useEffect(() => {
-    if (open) triggerRef.current?.focus()
-  }, [open])
-
   return (
     <div
       className="relative flex-shrink-0"
-      ref={menuRef}
-      onKeyDown={(e) => {
-        if (open && e.key === 'Escape') {
-          e.stopPropagation()
-          setOpen(false)
-        }
-      }}
+      ref={rootRef}
+      onKeyDown={onContainerKeyDown}
     >
       <button
         type="button"
@@ -130,7 +114,9 @@ export function CardMenu({ label, children, icon, title = 'More actions', trigge
       </button>
       {open && (
         <div
+          ref={menuRef}
           role="menu"
+          onKeyDown={onMenuKeyDown}
           className={cn(
             // z-20 keeps the open menu above the sticky group headers
             // (GroupHeader: `sticky top-0 z-10`); at an equal z-index a later

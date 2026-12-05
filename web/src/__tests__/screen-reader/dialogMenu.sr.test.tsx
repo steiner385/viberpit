@@ -7,11 +7,13 @@
  * Dialog: `ConfirmDialog` over the `Dialog` primitive. Menu: `EffortPicker`, a
  * shipped trigger + the `Menu` primitive.
  */
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { ConfirmDialog } from '@/ui/ConfirmDialog'
+import { ExportMenu } from '@/features/sessions/ExportMenu'
 import { EffortPicker } from '@/features/sessions/composer/EffortPicker'
+vi.mock('@/api/transcript', () => ({ downloadTranscript: vi.fn() }))
 import { heard, resetLog, settle, startReader, virtual } from './sr'
 
 afterEach(async () => { await virtual.stop() })
@@ -106,6 +108,23 @@ describe('J7 — menu', () => {
     await press('Escape')
     expect(screen.queryByRole('menu')).toBeNull()
     expect(await heard()).toEqual(['button, Effort: medium, not expanded, has popup menu'])
+  })
+})
+
+describe('J7 — hand-built menu (ExportMenu, #3670)', () => {
+  it('opening lands on the first item, arrows move, Escape returns to the collapsed trigger', async () => {
+    render(<ExportMenu sessionId="s" />)
+    await startReader()
+    await press('Tab')
+    expect(await virtual.lastSpokenPhrase()).toMatch(/not expanded, has popup menu$/)
+    await press('Enter')
+    expect(await virtual.lastSpokenPhrase()).toMatch(/^menuitem, Markdown/)
+    await press('ArrowDown')
+    expect(await virtual.lastSpokenPhrase()).toMatch(/^menuitem, Raw JSONL/)
+    await resetLog()
+    await press('Escape')
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(await heard()).toEqual([expect.stringMatching(/^button, Export transcript, not expanded/)])
   })
 })
 

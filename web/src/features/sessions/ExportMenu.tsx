@@ -6,10 +6,11 @@
  * byte for byte, secrets included (the deliberate exception in the
  * `/export.jsonl` route, #3239), so that pick asks first.
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { downloadTranscript } from '@/api/transcript'
 import { useConfirm } from '@/ui/useConfirm'
+import { useMenuFocus } from '@/ui/useMenuFocus'
 
 interface Props {
   sessionId: string
@@ -18,6 +19,19 @@ interface Props {
 export function ExportMenu({ sessionId }: Props) {
   const [open, setOpen] = useState(false)
   const { confirm, dialog } = useConfirm()
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const { menuRef, onMenuKeyDown, onContainerKeyDown } = useMenuFocus(open, () => setOpen(false), triggerRef)
+
+  // Click outside closes it (the trigger toggles itself, so it is not "outside").
+  const rootRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    function onDown(e: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [open])
 
   async function pick(format: 'md' | 'jsonl') {
     setOpen(false)
@@ -35,9 +49,10 @@ export function ExportMenu({ sessionId }: Props) {
   }
 
   return (
-    <div className="relative">
+    <div className="relative" ref={rootRef} onKeyDown={onContainerKeyDown}>
       <button
         type="button"
+        ref={triggerRef}
         aria-label="Export transcript"
         aria-haspopup="menu"
         aria-expanded={open}
@@ -54,8 +69,10 @@ export function ExportMenu({ sessionId }: Props) {
 
       {open && (
         <div
+          ref={menuRef}
           role="menu"
           aria-label="Export transcript"
+          onKeyDown={onMenuKeyDown}
           className={cn(
             'absolute right-0 top-full z-sticky mt-1 w-36',
             'rounded-md border border-edge bg-surface shadow-lg py-1',
