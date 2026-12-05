@@ -394,11 +394,11 @@ test.describe('Roadmap — phone', () => {
     await page.getByRole('link', { name: 'Back to Map' }).click()
     expect(pathOf(page)).toBe('/roadmap')
     // A list scope: the list has the single content band and the page is
-    // `hidden` (attribute, so it leaves the a11y tree too) — hence no `h1`
-    // here, unlike desktop.
+    // `hidden` (attribute, so it leaves the a11y tree too), so the list carries
+    // the screen's only `h1` (#3671).
     const tree = page.getByRole('tree', { name: 'Map' })
     await expect(tree).toBeVisible()
-    await expect(page.getByRole('heading', { level: 1 })).toHaveCount(0)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Roadmap')
     await shot(page, 'phone-map')
 
     await page.getByRole('button', { name: /^Open product / }).first().click()

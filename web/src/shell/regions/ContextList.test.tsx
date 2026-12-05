@@ -103,7 +103,7 @@ function GoTo({ to }: { to: string }) {
  * from the route, so a `:id` change churns the region's props on every
  * navigation. That prop churn is precisely what the identity test must survive.
  */
-function Harness({ sessions = SESSIONS }: { sessions?: Session[] }) {
+function Harness({ sessions = SESSIONS, pageHidden }: { sessions?: Session[]; pageHidden?: boolean }) {
   const state = useSessionListState(sessions)
   const { pathname } = useLocation()
   // The region sits OUTSIDE the route tree, so the open session is read from the
@@ -111,6 +111,7 @@ function Harness({ sessions = SESSIONS }: { sessions?: Session[] }) {
   const id = matchPath('/sessions/:id', pathname)?.params.id ?? null
   return (
     <ContextList
+      pageHidden={pageHidden}
       column={
         <SessionListColumn
           // Scope comes from the route, exactly as `AppShell` derives it.
@@ -136,7 +137,8 @@ function renderList({
   path = '/sessions',
   tier = 'desktop' as keyof typeof TIERS,
   sessions,
-}: { path?: string; tier?: keyof typeof TIERS; sessions?: Session[] } = {}) {
+  pageHidden,
+}: { path?: string; tier?: keyof typeof TIERS; sessions?: Session[]; pageHidden?: boolean } = {}) {
   stubMatchMedia(TIERS[tier])
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
@@ -144,7 +146,7 @@ function renderList({
       <MemoryRouter initialEntries={[path]}>
         <ViewportProvider kiosk={null}>
           <GoTo to="/sessions/b" />
-          <Harness sessions={sessions} />
+          <Harness sessions={sessions} pageHidden={pageHidden} />
         </ViewportProvider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -209,7 +211,17 @@ describe('ContextList — accessible name', () => {
     const sessionsDef = NAV_DEFS.find((d) => d.id === 'sessions')
     expect(sessionsDef?.hasList).toBe(true)
     renderList({ path: '/sessions' })
-    expect(screen.getByRole('heading', { name: sessionsDef!.label })).toBeTruthy()
+    expect(screen.getByRole('complementary', { name: sessionsDef!.label })).toBeTruthy()
+  })
+
+  it('beside a visible page it adds no heading, so the page h1 is read first', () => {
+    renderList({ path: '/sessions' })
+    expect(screen.queryByRole('heading')).toBeNull()
+  })
+
+  it('when the page is hidden the list carries the screen h1', () => {
+    renderList({ path: '/sessions', pageHidden: true })
+    expect(screen.getByRole('heading', { level: 1, name: 'Sessions' })).toBeTruthy()
   })
 
   it('has no axe violations', async () => {

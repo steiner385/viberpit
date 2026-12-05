@@ -542,6 +542,7 @@ function AppShellInner() {
           >
             {listVisible && (
               <ContextList
+                pageHidden={pageHidden}
                 column={listColumnFor(def?.id, {
                   sessions: workspace.list, roadmap: roadmap.list, delivery: delivery.list,
                 })}

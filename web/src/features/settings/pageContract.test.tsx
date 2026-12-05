@@ -222,10 +222,17 @@ describe('page contract', () => {
         //   is behind the list. Which region owns the band is the region
         //   matrix's claim, not this table's.
         // The wait itself carries the title assertion — `name` matches the
-        // accessible name — so all that is left to assert is that there is
-        // exactly ONE h1.
-        await screen.findByRole('heading', { level: 1, name: page.title, hidden: true })
-        expect(screen.getAllByRole('heading', { level: 1, hidden: true })).toHaveLength(1)
+        // accessible name. What is left is that a reader meets exactly ONE h1:
+        // behind a list the page's `h1` sits under a `[hidden]` ancestor (out of
+        // the accessibility tree) and the list carries the screen's `h1` instead
+        // (#3671) — two in the DOM, one announced. Filtered by `closest` rather
+        // than a non-`hidden` role query, whose per-node visibility walk times
+        // out in jsdom on these full-app renders.
+        // `findAll`: on a list screen the list's `h1` and the hidden page's share
+        // the section name, and a single-match query would throw on both.
+        await screen.findAllByRole('heading', { level: 1, name: page.title, hidden: true })
+        const announced = [...document.querySelectorAll('h1')].filter((h) => !h.closest('[hidden]'))
+        expect(announced).toHaveLength(1)
         await waitFor(() => expect(document.title).toMatch(new RegExp(`${page.title} — ViberPit$`)))
         expect(document.querySelector(`[data-page-variant="${page.variant}"]`)).not.toBeNull()
 

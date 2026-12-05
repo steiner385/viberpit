@@ -166,12 +166,12 @@ test.describe('Delivery — phone', () => {
     await page.goto('/delivery')
 
     // Nothing open at this width: the list has the single content band and the
-    // page is hidden (attribute, so it leaves the a11y tree too) — hence no
-    // `h1` here, unlike desktop.
+    // page is hidden (attribute, so it leaves the a11y tree too). The list IS the
+    // screen, so it carries the screen's only `h1` (#3671).
     const list = page.getByRole('list', { name: 'Automations' })
     await expect(list).toBeVisible()
     await expect(page.locator('[data-page-variant]')).toBeHidden()
-    await expect(page.getByRole('heading', { level: 1 })).toHaveCount(0)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Delivery')
 
     await page.getByRole('button', { name: 'Open automation PR doctor' }).click()
 
@@ -188,7 +188,7 @@ test.describe('Delivery — phone', () => {
     await page.getByRole('link', { name: 'Back to Automations' }).click()
     await expect.poll(() => pathOf(page)).toBe('/delivery')
     await expect(list).toBeVisible()
-    await expect(page.getByRole('heading', { level: 1 })).toHaveCount(0)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Delivery')
   })
 })
 

@@ -13,6 +13,11 @@ export interface ContextListProps {
    * renders (`navDefForPath(pathname)?.hasList`) and names the landmark.
    */
   column: React.ReactNode
+  /**
+   * The page is hidden behind this list (phone/tablet list screens), so the list
+   * IS the screen and carries its `h1`. Otherwise the page's own `h1` follows.
+   */
+  pageHidden?: boolean
 }
 
 /**
@@ -36,16 +41,15 @@ export interface ContextListProps {
  *
  * ## Naming
  *
- * The landmark is named from the nav def's own label, via a visually-hidden
- * heading. Phone's `Dashboard` had a visible `<h2>Sessions</h2>`; `DesktopShell`
- * had a bare `<aside>` with no name at all. Task 9's column dropped the heading
- * and the `aria-label` it left behind sits on a role-less div, where assistive
- * tech ignores it — so `app.list` had no accessible name in either direction.
- * A heading (rather than an `aria-label`) restores phone's semantics and keeps
- * the surface reachable by heading navigation; it is `sr-only` because the wide
- * layout has never shown a visible title above the column and adding one is a
- * design change, not an accessibility fix. One string, from `NAV_DEFS`, so the
- * landmark cannot drift from the nav item that leads to it.
+ * The landmark is named from the nav def's own label via `aria-label` on the
+ * `<aside>` (a real `complementary` landmark, so the label is honoured). One
+ * string, from `NAV_DEFS`, so it cannot drift from the nav item that leads to it.
+ *
+ * A heading here would be read BEFORE the page's `h1` (the list precedes the page
+ * in the DOM), so beside a visible page there is none. When the page is hidden
+ * (`pageHidden`: phone/tablet list screens) nothing else supplies an `h1`, so the
+ * list carries a visually-hidden one. It is `sr-only` because the layout has never
+ * shown a visible title above the column and adding one is a design change.
  *
  * ## Width
  *
@@ -57,11 +61,10 @@ export interface ContextListProps {
  * sits INSIDE the landmark (see the comment at its call site) and `listWidth` is
  * therefore the width of the column INCLUDING its handle.
  */
-export function ContextList({ column }: ContextListProps) {
+export function ContextList({ column, pageHidden = false }: ContextListProps) {
   const { pathname } = useLocation()
   const { width: tier } = useViewport()
   const [listWidth, setListWidth] = useSidebarWidth()
-  const headingId = React.useId()
 
   const def = navDefForPath(pathname)
   if (!def?.hasList || column == null) return null
@@ -71,7 +74,7 @@ export function ContextList({ column }: ContextListProps) {
   return (
     <aside
       data-region="app.list"
-      aria-labelledby={headingId}
+      aria-label={def.label}
       style={resizable ? { width: listWidth } : undefined}
       className={cn(
         'flex h-full min-h-0 flex-row bg-surface',
@@ -79,9 +82,7 @@ export function ContextList({ column }: ContextListProps) {
       )}
     >
       <div className="flex min-w-0 min-h-0 flex-1 flex-col">
-        <h2 id={headingId} className="sr-only">
-          {def.label}
-        </h2>
+        {pageHidden && <h1 className="sr-only">{def.label}</h1>}
         {column}
       </div>
       {/* The drag handle is INSIDE the landmark, not a sibling of it. It is a
