@@ -286,6 +286,12 @@ jobs:
           retention-days: 30
       - name: Build
         if: needs.changes.outputs.web == 'true'
+        # A fixed build SHA: this dist is only measured by the budget below, and the real SHA is
+        # baked into the entry chunk (and so into its content hash, which every chunk importing it
+        # names). Gzip size then jitters by tens of bytes per commit, enough to cross the 0.1 kB
+        # rounding of a zero-headroom ceiling on a commit that never touched web/ (#3686).
+        env:
+          BUILD_SHA: "0000000"
         run: npm run build
       # The lab half of #1411. Runs straight after the build, against the dist it
       # just produced, so putting 40kB back on the critical path fails on the PR

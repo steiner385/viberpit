@@ -28,6 +28,7 @@ import com.viberpit.android.push.Channels
 import com.viberpit.android.web.WebHostActivity
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -172,7 +173,11 @@ class VoiceService : Service() {
     private fun restart(mode: VoiceMode) {
         runMode = mode
         val previous = run
-        run = scope.launch {
+        // LAZY, then start() once assigned: on Main.immediate the body runs inside launch() up to
+        // its first suspension, so a run that fails before suspending (a cached DataStore read, then
+        // a throwing support check) would reach onRunFailed while `run` still held the previous job,
+        // and the failure would be dropped as stale — the service never stopped.
+        val next = scope.launch(start = CoroutineStart.LAZY) {
             previous?.cancelAndJoin()
             val origin = when (val ready = VoiceControl.check(runtime)) {
                 is VoiceControl.Ready.Refused -> return@launch end(ready.notice)
@@ -181,6 +186,8 @@ class VoiceService : Service() {
             if (runtime.support(origin) == VoiceSupport.ServerTooOld) return@launch end(VoiceNotice.ServerTooOld)
             watch(origin, mode)
         }
+        run = next
+        next.start()
     }
 
     private sealed interface Tap {
