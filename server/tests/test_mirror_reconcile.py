@@ -272,18 +272,25 @@ async def test_autopilot_tick_loop_no_longer_drives_the_reconcile(monkeypatch):
     """
     o = _make_orch(monkeypatch, present_ids=set())
     calls: list[str] = []
+    ticked = asyncio.Event()
 
     async def _boom():
         calls.append("reconcile")
 
     async def _tick():
         calls.append("tick")
+        if calls.count("tick") >= 2:
+            ticked.set()
 
     o._reconcile_mirror_once = _boom
     o._autopilot_loop.tick = _tick
 
     task = asyncio.create_task(o._autopilot_tick_loop(interval=0.01))
-    await asyncio.sleep(0.05)
+    # Wait for two full loop passes rather than a fixed wall-clock window: the
+    # always-on pre-tick passes do real work, and under xdist load a 50ms sleep
+    # could elapse before the first tick() (#3692). Two passes cover the old
+    # reconcile → tick → sleep → reconcile ordering either way.
+    await asyncio.wait_for(ticked.wait(), timeout=10)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
 
