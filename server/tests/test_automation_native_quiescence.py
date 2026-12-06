@@ -313,7 +313,12 @@ async def test_child_lineage_is_available_before_initial_native_execution(tmp_pa
         else:
             assert entered and entered[0] == (child["id"], False)
     finally:
-        await _stop_orch(orch)
+        # Bounded (#3689): an unbounded teardown stall surfaces only as a bare 300s
+        # pytest-timeout. bounded_wait abandons it after 60s and logs the live await
+        # chain (CRITICAL), so a recurrence names the wedged phase instead of a mystery.
+        from server.aio import bounded_wait
+        await bounded_wait(_stop_orch(orch), timeout=60.0,
+                           phase="test:child-lineage-teardown")
 
 
 @pytest.mark.asyncio
