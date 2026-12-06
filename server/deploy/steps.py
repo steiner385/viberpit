@@ -5,6 +5,7 @@ import json
 import os
 import logging
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -524,15 +525,44 @@ def sync_deps_if_changed(repo: str, a: str, b: str, *, venv_python: str,
             raise DeployError("update", f"pip install failed: {r.stderr.strip()}")
         done.append("pip")
     if changed_paths(repo, a, b, ["web/package-lock.json"], run=run):
-        r = run(["npm", "ci"], cwd=os.path.join(repo, "web"), capture_output=True, text=True)
+        r = run(npm_scoped(["npm", "ci"]), cwd=os.path.join(repo, "web"), capture_output=True, text=True)
         if r.returncode != 0:
             raise DeployError("update", f"npm ci failed: {r.stderr.strip()}")
         done.append("npm")
     return done
 
 
+# npm's own ceiling once it is out of the controller's cgroup. The controller unit caps
+# itself at MemoryHigh=2G as a leak backstop (deploy/README.md "Memory backstop"); a build
+# run as a plain child shares that budget, and when `vite build` outgrew it (1.37 GB at
+# the cap's introduction, >2.2 GB by 2026-12-06) the kernel throttled it in
+# __mem_cgroup_handle_over_high for 30+ min with web/dist half-written, so every page
+# 404'd. No MemoryHigh here on purpose: a soft cap hangs instead of failing — a build
+# that outgrows this should die loudly at MemoryMax and fail the deploy.
+NPM_SCOPE_MEMORY_MAX = "6G"
+
+
+def npm_scoped(cmd: list[str]) -> list[str]:
+    """Wrap an npm *cmd* to run in its own transient systemd scope, outside the deploy
+    controller's memory cgroup.
+
+    A scope (not a service) keeps npm a direct child, so cwd, captured output and the
+    exit code behave exactly as an unwrapped run. `sudo` mirrors
+    schedule_controller_restart; --uid/--gid drop straight back to the controller's own
+    user, and HOME/PATH are passed explicitly because sudo resets the environment. With
+    no systemd-run (dev boxes, CI) the command runs unscoped, as before.
+    """
+    if not (shutil.which("systemd-run") and shutil.which("sudo")):
+        return cmd
+    return ["sudo", "-n", "systemd-run", "--scope", "--quiet", "--collect",
+            f"--uid={os.getuid()}", f"--gid={os.getgid()}",
+            "-p", f"MemoryMax={NPM_SCOPE_MEMORY_MAX}", "-p", "MemorySwapMax=1G",
+            "--", "env", f"HOME={os.path.expanduser('~')}",
+            f"PATH={os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}", *cmd]
+
+
 def build_frontend(repo: str, run: Run = subprocess.run) -> None:
-    r = run(["npm", "run", "build"], cwd=os.path.join(repo, "web"),
+    r = run(npm_scoped(["npm", "run", "build"]), cwd=os.path.join(repo, "web"),
             capture_output=True, text=True)
     if r.returncode != 0:
         raise DeployError("update", f"frontend build failed: {r.stderr.strip()}")

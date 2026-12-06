@@ -1001,8 +1001,14 @@ To override for an urgent fix, start the deploy with `{"force": true}` in the
 `POST /api/deploy/start` body (the UI does not send it).
 
 **Memory backstop.** The unit caps the controller at `MemoryHigh=2G` / `MemoryMax=3G` /
-`MemorySwapMax=1G`. The frontend build runs inside this cgroup (measured 1.37 GB peak), and the
-controller idles at ~170–250 MB. The swap cap matters: leaked pages are never touched again, so
+`MemorySwapMax=1G`. The controller idles at ~170–250 MB. `npm ci` and the frontend build do
+**not** count against this: `steps.npm_scoped` runs them in their own transient scope
+(`sudo systemd-run --scope`, `MemoryMax=6G`, no `MemoryHigh`). They used to run inside this
+cgroup, and once `vite build` outgrew 2G (2026-12-06) the kernel throttled it for 30+ min
+with `web/dist` half-written — the edge 404'd every page while the deploy sat in `update`.
+The symptom is a build process in state `D` with `wchan` `__mem_cgroup_handle_over_high`;
+`sudo systemctl set-property --runtime viberpit-deploy-controller.service MemoryHigh=8G
+MemoryMax=10G` unsticks a controller still running older code. The swap cap matters: leaked pages are never touched again, so
 without it they swap out and never reach `MemoryMax`. Exactly that happened when a per-tick leak
 grew the controller to 4.2 GB of swap at 51 MB RSS (2026-11-24, fixed via `server/http_tls.py`).
 A host with its own installed copy of the unit needs the limits added. `set-property` applies
