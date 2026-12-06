@@ -443,3 +443,140 @@ def test_config_defaults_turn_the_kind_and_queue_moves_on():
     defaults = {f.key: f.default for f in PrDoctor.config_schema}
     assert defaults["auto_fix_queue_group_failures"] is True
     assert defaults["queue_group_mutate_queue"] is True
+
+
+# --- cross-group correlation (#3683) ------------------------------------------------
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+NOW = datetime(2026, 12, 6, 0, 0, tzinfo=timezone.utc)
+UNIT = "test: unit (4/4)"
+INVARIANT = "mobile/src/__tests__/mobile-client-routes-exist-on-server.test.ts"
+
+
+def _batch(group, numbers, *, job=UNIT, paths=(INVARIANT,), heads=None):
+    heads = heads or {}
+    return _snap(*(_e(n, i + 1, group=group, failed=[job], paths=paths, head=heads.get(n))
+                   for i, n in enumerate(numbers)))
+
+
+def _history(*snaps, at=NOW - timedelta(minutes=30)):
+    mem = q.Memory({})
+    for snap in snaps:
+        mem.record_group(q.history_record(q.attribute(snap), snap, at.isoformat()))
+    return mem.row["history"]
+
+
+def test_same_test_failing_in_groups_sharing_one_pr_names_it_recurrent():
+    hist = _history(_batch("gA", (21, 22, 75)))
+    snap = _batch("gB", (58, 70, 66, 75))
+    att = q.correlate(q.attribute(snap), snap, hist, NOW)
+    assert (att.verdict, att.culprit, att.evidence) == (q.CULPRIT, 75, q.RECURRENT)
+    assert att.evidence_groups == ("gA", "gB") and att.innocent == (58, 70, 66)
+    assert att.paths == (INVARIANT,)
+    plan = q.plan_group(att, snap, {}, mutate=True)
+    # A recurrence already is the retry: no flake probe, straight to fix + dequeue.
+    assert plan.fix == 75 and plan.dequeue == (75,) and plan.requeue == () and plan.probe is None
+
+
+def test_failures_with_no_common_pr_stay_unknown():
+    hist = _history(_batch("gA", (1, 2)))
+    snap = _batch("gB", (3, 4))
+    att = q.correlate(q.attribute(snap), snap, hist, NOW)
+    assert att.verdict == q.UNKNOWN and att.culprit is None and att.evidence_groups == ()
+
+
+def test_groups_sharing_several_prs_stay_unknown():
+    hist = _history(_batch("gA", (1, 2, 3)))
+    snap = _batch("gB", (1, 2, 4))
+    assert q.correlate(q.attribute(snap), snap, hist, NOW).verdict == q.UNKNOWN
+
+
+def test_different_failing_tests_on_the_same_job_are_not_a_recurrence():
+    hist = _history(_batch("gA", (1, 2), paths=("a.test.ts",)))
+    snap = _batch("gB", (2, 3), paths=("b.test.ts",))
+    assert q.correlate(q.attribute(snap), snap, hist, NOW).verdict == q.UNKNOWN
+    # With no test ids on either side, the job alone matches.
+    hist = _history(_batch("gA", (1, 2), paths=()))
+    snap = _batch("gB", (2, 3), paths=())
+    assert q.correlate(q.attribute(snap), snap, hist, NOW).culprit == 2
+    # A different job never matches.
+    snap = _batch("gB", (2, 3), job="lint", paths=())
+    assert q.correlate(q.attribute(snap), snap, hist, NOW).verdict == q.UNKNOWN
+
+
+def test_a_pushed_head_or_old_evidence_does_not_count():
+    hist = _history(_batch("gA", (1, 2)))
+    moved = _batch("gB", (2, 3), heads={2: "fixed"})
+    assert q.correlate(q.attribute(moved), moved, hist, NOW).verdict == q.UNKNOWN
+    old = _history(_batch("gA", (1, 2)), at=NOW - timedelta(hours=7))
+    snap = _batch("gB", (2, 3))
+    assert q.correlate(q.attribute(snap), snap, old, NOW).verdict == q.UNKNOWN
+
+
+def test_the_same_group_seen_again_is_not_its_own_evidence():
+    snap = _batch("gA", (1, 2))
+    hist = _history(snap, snap)
+    assert len(hist) == 1
+    assert q.correlate(q.attribute(snap), snap, hist, NOW).verdict == q.UNKNOWN
+
+
+def test_recurrence_confirms_an_isolated_culprit_without_a_probe():
+    hist = _history(_batch("gA", (1, 2)))
+    snap = _snap(_e(9, 1, group="g9"), _e(2, 2, group="gB", failed=[UNIT], paths=[INVARIANT]))
+    att = q.correlate(q.attribute(snap), snap, hist, NOW)
+    assert (att.culprit, att.evidence) == (2, q.RECURRENT)
+    assert q.plan_group(att, snap, {}, mutate=True).probe is None
+    # Files evidence is left alone.
+    files = _snap(_e(2, 1, group="gB", failed=[UNIT], paths=["a/foo.test.ts"],
+                     files=["a/foo.ts"]))
+    assert q.correlate(q.attribute(files), files, hist, NOW).evidence == q.FILES
+
+
+def test_main_regression_is_never_recorded():
+    snap = _snap(_e(1, 1, failed=["server"]), main_failed=["server"])
+    assert q.history_record(q.attribute(snap), snap, "t") is None
+
+
+def test_history_is_bounded():
+    mem = q.Memory({})
+    for i in range(q.MAX_HISTORY + 5):
+        mem.record_group({"group": f"g{i}", "jobs": [], "tests": [], "members": {}, "at": "t"})
+    assert len(mem.row["history"]) == q.MAX_HISTORY
+
+
+def test_recurrent_prompt_says_its_own_ci_skipped_the_test():
+    from server.sessions.pr_fix import build_queue_group_fix_prompt
+    pr = PullRequestInfo(number=75, url="u", state="open", checks="passing", title="t",
+                         head_ref="feat/75", in_merge_queue=True, auto_merge_enabled=True)
+    text = build_queue_group_fix_prompt(REPO, pr, jobs=(UNIT,), paths=(INVARIANT,),
+                                        recurrent_groups=3)
+    assert "recurred in 3 merge groups" in text and "did not run the failing test" in text
+    assert INVARIANT in text
+    plain = build_queue_group_fix_prompt(REPO, pr, jobs=(UNIT,))
+    assert "recurred" not in plain
+
+
+@pytest.mark.asyncio
+async def test_recurrent_culprit_is_dequeued_and_innocents_requeued_at_most_once():
+    first = _batch("gA", (1, 2, 75))
+    second = _batch("gB", (75, 3))
+    orch = _Orch([first, second], [_info(1), _info(2), _info(3), _info(75)])
+    cfg = {**CFG, "queue_group_mutate_queue": True}
+    await orch.tick(cfg)  # no evidence yet: split the batch once
+    assert orch.mutations == [("dequeue", 2), ("enqueue", 2), ("dequeue", 75), ("enqueue", 75)]
+    assert orch.fixes == []
+    await orch.tick(cfg)  # the same failure again, only #75 in common
+    assert [f["target"] for f in orch.fixes] == ["o/r#75"]
+    assert orch.fixes[0]["queue"]["recurrent_groups"] == 2
+    assert orch.mutations[4:] == [("dequeue", 75)]
+    reports = [e for e in orch._pr_doctor_ctx.events if e["kind"] == q.KIND]
+    detail = reports[-1]["detail"]
+    assert detail["evidence"] == q.RECURRENT and detail["culprit"] == 75
+    assert detail["evidence_groups"] == ["gA", "gB"] and detail["tests"] == [INVARIANT]
+    assert detail["innocent"] == [3]
+    assert "failed in 2 groups that share only it" in reports[-1]["summary"]
+    await orch.tick(cfg)  # same group next sweep: nothing more moves
+    assert len(orch.fixes) == 1 and orch.mutations[5:] == []
+    innocent_moves = [n for op, n in orch.mutations if op == "enqueue" and n != 75]
+    assert innocent_moves == [2]

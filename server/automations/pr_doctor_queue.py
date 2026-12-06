@@ -14,6 +14,13 @@ candidate does the changed-files vs. failing-paths overlap pick between them, an
 when that cannot either, the later half of the candidates is re-queued so the next
 group splits them.
 
+A PR whose own CI skips a suite-wide test (affected-test selection) can still
+break every group it joins while each group looks like a fresh, evidence-less
+batch (#3683). ``correlate`` therefore keeps a short per-repo history of failed
+groups and, when the same job (or, better, the same failing test) failed in two or
+more groups whose only common member is one PR at an unchanged head, blames that PR
+with ``recurrent`` evidence.
+
 ``attribute`` answers "who broke this group"; ``plan_group`` turns the answer, the
 probe memory and the automation config into the effects the orchestrator runs.
 Fix sessions still go through ``pr_doctor_engine.plan_recovery`` on the culprit's
@@ -22,7 +29,8 @@ own target state, so ``max_attempts`` and the single ``gave_up`` apply unchanged
 from __future__ import annotations
 
 import posixpath
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 
 from server.automations.cicd.systemic import normalize_job
 from server.automations.pr_doctor_engine import ROLLUP_CHECKS
@@ -36,15 +44,21 @@ PAIR = "pair"          # two PRs only fail together: fix the later one
 UNKNOWN = "unknown"    # several candidates, no evidence to choose between them
 
 # How a culprit was found. ``files`` is direct evidence (its diff touches what
-# failed); ``isolated`` means the queue's own ordering left only this PR. Only
-# ``files`` skips the one-retry flake probe.
+# failed); ``recurrent`` means the same failure recurred across groups whose only
+# common member is this PR (#3683); ``isolated`` means the queue's own ordering left
+# only this PR. ``files`` and ``recurrent`` skip the one-retry flake probe: a
+# recurrence already is the retry.
 FILES = "files"
+RECURRENT = "recurrent"
 ISOLATED = "isolated"
 NONE = "none"
 
 # Bounds on the persisted memory row, so it cannot grow without limit.
 MAX_FLAKES = 20
 MAX_REPORTED = 50
+MAX_HISTORY = 30
+# How far back a failed group still counts as evidence for ``correlate``.
+RECURRENT_WINDOW_S = 6 * 3600
 
 
 @dataclass(frozen=True)
@@ -93,6 +107,7 @@ class Attribution:
     evidence: str = NONE
     innocent: tuple[int, ...] = ()    # failed-group PRs this attribution clears
     paths: tuple[str, ...] = ()       # annotation paths on the failing group's checks
+    evidence_groups: tuple[str, ...] = ()  # the failed groups a ``recurrent`` verdict rests on
 
 
 def failed_group_jobs(checks) -> tuple[str, ...]:
@@ -188,6 +203,80 @@ def attribute(snap: QueueSnapshot) -> Attribution | None:
 
 
 # ---------------------------------------------------------------------------
+# Cross-group correlation (#3683)
+# ---------------------------------------------------------------------------
+
+def history_record(att: Attribution, snap: QueueSnapshot, at: str) -> dict | None:
+    """The memory-history entry for *att*'s group: its failing jobs and test paths,
+    and its suspect members with their heads. None for a main regression (no PR is
+    a member of that failure) or a group with no commit to key it by."""
+    if att.verdict == MAIN or not att.group_sha or not att.candidates:
+        return None
+    heads = {e.number: e.head_sha for e in snap.entries}
+    return {"group": att.group_sha, "jobs": list(att.jobs), "tests": list(att.paths),
+            "members": {str(n): heads.get(n, "") for n in att.candidates}, "at": at}
+
+
+def _same_failure(a: dict, b: dict) -> bool:
+    """Two failed groups failed the same way: the same failing test when both name
+    tests, else the same job."""
+    tests_a, tests_b = set(a.get("tests") or ()), set(b.get("tests") or ())
+    if tests_a and tests_b:
+        return bool(tests_a & tests_b)
+    return bool(set(a.get("jobs") or ()) & set(b.get("jobs") or ()))
+
+
+def _within(at: str | None, now: datetime, window_s: float) -> bool:
+    try:
+        then = datetime.fromisoformat(at or "")
+    except ValueError:
+        return False
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    return (now - then).total_seconds() <= window_s
+
+
+def correlate(att: Attribution, snap: QueueSnapshot, history, now: datetime, *,
+              window_s: float = RECURRENT_WINDOW_S) -> Attribution:
+    """*att* upgraded with cross-group evidence, or unchanged. Pure.
+
+    An ``unknown`` batch (or an ``isolated`` culprit awaiting its flake probe)
+    becomes a ``recurrent`` culprit when the current group and at least one other
+    group seen within *window_s* failed the same way and exactly one PR is a member
+    of all of them at the same head. Groups that failed with no common member —
+    a genuine flake — leave *att* as it was."""
+    if not (att.verdict == UNKNOWN or (att.verdict == CULPRIT and att.evidence == ISOLATED)):
+        return att
+    current = history_record(att, snap, now.isoformat())
+    if current is None:
+        return att
+    matching = [h for h in (history or ())
+                if isinstance(h, dict) and h.get("group") != att.group_sha
+                and _within(h.get("at"), now, window_s) and _same_failure(current, h)]
+    if not matching:
+        return att
+    members = current["members"]
+    common = set(members)
+    for h in matching:
+        common &= {k for k, head in (h.get("members") or {}).items()
+                   if head == members.get(k)}
+    if len(common) != 1:
+        return att
+    number = int(next(iter(common)))
+    # A member only counts as common at an unchanged head: a pushed fix starts the
+    # count again. An isolated culprit is only confirmed, never replaced.
+    if att.verdict == CULPRIT and att.culprit != number:
+        return att
+    blamed = {number}
+    failed = tuple(e.number for e in sorted(snap.entries, key=lambda e: e.position)
+                   if e.failed)
+    groups = tuple(dict.fromkeys(h["group"] for h in matching)) + (att.group_sha,)
+    return replace(att, verdict=CULPRIT, culprit=number, earlier=None, evidence=RECURRENT,
+                   innocent=tuple(n for n in failed if n not in blamed),
+                   evidence_groups=groups)
+
+
+# ---------------------------------------------------------------------------
 # Planning: attribution + memory + config -> effects
 # ---------------------------------------------------------------------------
 
@@ -232,7 +321,7 @@ def plan_group(att: Attribution, snap: QueueSnapshot, memory: dict, *,
     probe = (memory.get("probes") or {}).get(str(culprit.number)) or {}
     # A ``hold:human`` PR's queue position is its owner's: never moved (#3072).
     may_move = mutate and not culprit.human_hold
-    if att.evidence != FILES and may_move:
+    if att.evidence not in (FILES, RECURRENT) and may_move:
         if probe.get("head") != culprit.head_sha:
             # First failure with no direct evidence: re-queue once. A pass on that
             # retry with no change is a flake (recorded by ``flakes_from``); a
@@ -293,6 +382,15 @@ class Memory:
         probes = dict(self.row.get("probes") or {})
         probes.pop(key, None)
         self.row["probes"] = probes
+
+    def record_group(self, record: dict | None) -> None:
+        """Remember one failed group for ``correlate``; a group seen again replaces
+        its earlier entry, so a sweep that re-reads it never double-counts."""
+        if not record:
+            return
+        kept = [h for h in (self.row.get("history") or [])
+                if isinstance(h, dict) and h.get("group") != record["group"]]
+        self.row["history"] = (kept + [record])[-MAX_HISTORY:]
 
     def add_flake(self, flake: dict, at: str) -> None:
         self.row["flakes"] = ([*(self.row.get("flakes") or []), {**flake, "at": at}])[-MAX_FLAKES:]
@@ -426,6 +524,8 @@ def describe(repo: str, att: Attribution, plan: GroupPlan, *, mutate: bool) -> s
         return f"{repo} merge-queue group failed on {jobs}: one of {who}; {act}"
     who = (f"#{att.culprit} with #{att.earlier} (semantic conflict)" if att.verdict == PAIR
            else f"#{att.culprit}")
+    if att.evidence == RECURRENT:
+        who += f" (failed in {len(att.evidence_groups)} groups that share only it)"
     if plan.probe is not None:
         act = "re-queued once to rule out a flake"
     elif plan.fix is not None:
