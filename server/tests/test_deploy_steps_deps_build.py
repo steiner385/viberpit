@@ -50,3 +50,41 @@ def test_build_failure_raises():
     run, _ = make_run({}, fail_cmd="build")
     with pytest.raises(DeployError):
         steps.build_frontend("/r", run=run)
+
+
+# The deploy controller's unit caps it at MemoryHigh=2G as a leak backstop. A build run as
+# a plain child shares that cgroup, so once `vite build` outgrew 2G it was throttled in
+# __mem_cgroup_handle_over_high for 30+ min with web/dist half-written (every page 404).
+# npm must run in its own transient scope, with its own limit, and never under the cap.
+
+def _which(present):
+    return lambda name: f"/usr/bin/{name}" if name in present else None
+
+
+def test_build_runs_in_its_own_transient_scope(monkeypatch):
+    monkeypatch.setattr(steps.shutil, "which", _which({"systemd-run", "sudo"}))
+    run, calls = make_run({})
+    steps.build_frontend("/r", run=run)
+    (cmd,) = calls
+    assert cmd[:3] == ["sudo", "-n", "systemd-run"]
+    assert "--scope" in cmd
+    assert f"MemoryMax={steps.NPM_SCOPE_MEMORY_MAX}" in cmd
+    # Runs as the controller's own user, never as root.
+    assert f"--uid={steps.os.getuid()}" in cmd
+    assert cmd[-3:] == ["npm", "run", "build"]
+
+
+def test_npm_ci_runs_in_its_own_transient_scope(monkeypatch):
+    monkeypatch.setattr(steps.shutil, "which", _which({"systemd-run", "sudo"}))
+    run, calls = make_run({"web/package-lock.json": True})
+    steps.sync_deps_if_changed("/r", "a", "b", venv_python="/v/python", run=run)
+    npm = [c for c in calls if c[-2:] == ["npm", "ci"]]
+    assert npm and "--scope" in npm[0]
+
+
+def test_build_without_systemd_run_runs_unscoped(monkeypatch):
+    """Dev boxes and CI have no systemd-run: build directly rather than fail."""
+    monkeypatch.setattr(steps.shutil, "which", _which(set()))
+    run, calls = make_run({})
+    steps.build_frontend("/r", run=run)
+    assert calls == [["npm", "run", "build"]]
