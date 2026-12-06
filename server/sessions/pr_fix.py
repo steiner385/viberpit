@@ -145,11 +145,15 @@ def build_conflict_fix_prompt(
 def build_queue_group_fix_prompt(
     repo: str, pr: PullRequestInfo, *, jobs: tuple[str, ...] | list[str],
     paths: tuple[str, ...] | list[str] = (), earlier: int | None = None,
-    group_sha: str | None = None,
+    group_sha: str | None = None, recurrent_groups: int = 0,
     engine: AgentEngine | str = AgentEngine.CLAUDE_CODE,
 ) -> str:
     """A system-originated prompt for a PR that is green on its own head but broke
     its merge-queue group (#3617). Pure.
+
+    *recurrent_groups* > 0 means the blame rests on the same failure recurring in
+    that many groups whose only common member is this PR (#3683): its own CI most
+    likely never ran the failing test, so the session is told so.
 
     The fix lives on THIS PR's branch: the failure is the combination of its
     change with main (or, for a pair, with *earlier*), and it may need a test
@@ -158,6 +162,13 @@ def build_queue_group_fix_prompt(
     where = (f" The failing checks point at: {', '.join(f'`{p}`' for p in paths[:10])}."
              if paths else "")
     group = f" (merge-group commit `{group_sha[:12]}`)" if group_sha else ""
+    if recurrent_groups:
+        where += (
+            f" The same failure recurred in {recurrent_groups} merge groups whose only "
+            f"common member is this PR, so it is this change — even though its own "
+            f"PR-level CI is green: that CI most likely did not run the failing test "
+            f"(affected-test selection skips suite-wide invariants). Run the failing "
+            f"test directly rather than trusting the PR's checks.")
     if earlier is not None:
         cause = (
             f"It passes on its own and so does {repo}#{earlier} ahead of it in the queue, "

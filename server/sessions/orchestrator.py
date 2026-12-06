@@ -20917,6 +20917,10 @@ class SessionOrchestrator:
         att = q.attribute(snap)
         if att is None:
             mem.row["innocent"] = []  # no failed group left: nobody to clear
+        else:
+            # #3683: a failure that recurs across groups sharing one PR names it.
+            att = q.correlate(att, snap, mem.row.get("history"), datetime.now(timezone.utc))
+            mem.record_group(q.history_record(att, snap, now_iso))
         plan = None
         mutate = (mode == "auto" and bool(config.get("auto_fix_queue_group_failures"))
                   and bool(config.get("queue_group_mutate_queue")))
@@ -20951,7 +20955,8 @@ class SessionOrchestrator:
                         "earlier": att.earlier, "candidates": list(att.candidates),
                         "innocent": list(att.innocent), "group_sha": att.group_sha,
                         "evidence": att.evidence, "fix": plan.fix,
-                        "requeue": list(plan.requeue)})
+                        "requeue": list(plan.requeue), "tests": list(att.paths),
+                        "evidence_groups": list(att.evidence_groups)})
         if (plan.requeue or plan.fix is not None) \
                 and not await self._backlog_pr_doctor_active(repo):
             return
@@ -21002,7 +21007,8 @@ class SessionOrchestrator:
         status, _, _ = await self._pr_doctor_session_fix(
             repo, entry.head_ref, info, q.KIND, rec, expected_state=st, recheck_live=True,
             queue={"jobs": att.jobs, "paths": att.paths,
-                   "earlier": att.earlier, "group_sha": att.group_sha})
+                   "earlier": att.earlier, "group_sha": att.group_sha,
+                   "recurrent_groups": len(att.evidence_groups)})
         return status in ("sent", "spawned")
 
     async def _pr_doctor_queue_snapshot(self, repo: str):
