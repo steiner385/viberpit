@@ -19,6 +19,12 @@ import pytest
 
 from server.obs.loop_lag import LoopLagWatchdog, ThreadStallTracer
 
+# Kept in a name, never spelled inline: the dump includes each thread's source
+# lines, so a literal on the line the main thread is parked at (the poll in
+# ``_wait_for_dump``) would appear in the dump a second time and break the
+# count-once assertion below.
+_DUMP_HEADER = "loop_lag stall dump"
+
 
 def _wait_for_dump(f, *, budget: float = 10.0) -> None:
     """Block (GIL released) until the tracer thread has written its dump.
@@ -31,7 +37,7 @@ def _wait_for_dump(f, *, budget: float = 10.0) -> None:
     end = time.monotonic() + budget
     while time.monotonic() < end:
         f.seek(0)
-        if "loop_lag stall dump" in f.read():
+        if _DUMP_HEADER in f.read():
             return
         time.sleep(0.02)
 
@@ -110,7 +116,7 @@ def test_thread_tracer_dumps_a_stack_while_the_thread_is_blocked():
         f.seek(0)
         dumped = f.read()
 
-    assert "loop_lag stall dump" in dumped, (
+    assert _DUMP_HEADER in dumped, (
         f"the tracer should have written a stall dump: {dumped!r}"
     )
     assert "test_thread_tracer_dumps_a_stack" in dumped, (
@@ -130,7 +136,7 @@ def test_thread_tracer_fires_only_once_until_rearmed():
         f.seek(0)
         dumped = f.read()
 
-    assert dumped.count("loop_lag stall dump") == 1, (
+    assert dumped.count(_DUMP_HEADER) == 1, (
         f"one stall must produce one dump, not repeat: {dumped!r}"
     )
 
@@ -158,7 +164,7 @@ def test_thread_tracer_can_be_rearmed_after_cancel():
         _wait_for_dump(f)
         tracer.cancel()
         f.seek(0)
-        assert "loop_lag stall dump" in f.read(), (
+        assert _DUMP_HEADER in f.read(), (
             "arm() after cancel() must revive the tracer"
         )
 
