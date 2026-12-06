@@ -12,6 +12,7 @@ the daemon by walking frames from a GIL-free C thread.
 """
 import asyncio
 import contextlib
+import re
 import tempfile
 import time
 
@@ -19,11 +20,16 @@ import pytest
 
 from server.obs.loop_lag import LoopLagWatchdog, ThreadStallTracer
 
-# Kept in a name, never spelled inline: the dump includes each thread's source
-# lines, so a literal on the line the main thread is parked at (the poll in
-# ``_wait_for_dump``) would appear in the dump a second time and break the
-# count-once assertion below.
-_DUMP_HEADER = "loop_lag stall dump"
+# The dump includes each thread's *source lines*, so any thread parked on a line
+# that spells the header text (the poll in ``_wait_for_dump``, or another
+# tracer's ``_dump`` f-string under xdist) echoes it into the dump. Count only
+# headers at line start: stack lines are always indented, so none can pass for a
+# second dump and break the count-once assertion below (#3698).
+_DUMP_HEADER = re.compile(r"^loop_lag stall dump: ", re.MULTILINE)
+
+
+def _dump_count(text: str) -> int:
+    return len(_DUMP_HEADER.findall(text))
 
 
 def _wait_for_dump(f, *, budget: float = 10.0) -> None:
@@ -37,7 +43,7 @@ def _wait_for_dump(f, *, budget: float = 10.0) -> None:
     end = time.monotonic() + budget
     while time.monotonic() < end:
         f.seek(0)
-        if _DUMP_HEADER in f.read():
+        if _dump_count(f.read()):
             return
         time.sleep(0.02)
 
@@ -116,7 +122,7 @@ def test_thread_tracer_dumps_a_stack_while_the_thread_is_blocked():
         f.seek(0)
         dumped = f.read()
 
-    assert _DUMP_HEADER in dumped, (
+    assert _dump_count(dumped), (
         f"the tracer should have written a stall dump: {dumped!r}"
     )
     assert "test_thread_tracer_dumps_a_stack" in dumped, (
@@ -136,7 +142,7 @@ def test_thread_tracer_fires_only_once_until_rearmed():
         f.seek(0)
         dumped = f.read()
 
-    assert dumped.count(_DUMP_HEADER) == 1, (
+    assert _dump_count(dumped) == 1, (
         f"one stall must produce one dump, not repeat: {dumped!r}"
     )
 
@@ -164,7 +170,7 @@ def test_thread_tracer_can_be_rearmed_after_cancel():
         _wait_for_dump(f)
         tracer.cancel()
         f.seek(0)
-        assert _DUMP_HEADER in f.read(), (
+        assert _dump_count(f.read()), (
             "arm() after cancel() must revive the tracer"
         )
 
