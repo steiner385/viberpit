@@ -18,7 +18,13 @@ ccmax = "viberpit.launcher:main"
 [project.optional-dependencies]
 server = [
   "itsdangerous",
-    "fastapi",
+    # Floor at 0.165.2 (#3691): 0.165.0/.1's built-in telemetry called
+    # opentelemetry's module-level `_logs.get_logger(name, version, provider, ...)`
+    # positionally, and opentelemetry-api 1.46.0 made that keyword-only, so every
+    # request raised TypeError. 0.165.2 calls `provider.get_logger(name, version=...)`
+    # by keyword, which holds under either signature. Unpinned, CI and the deploy
+    # install pull whatever opentelemetry-api is newest that day.
+    "fastapi>=0.165.2",
     "uvicorn[standard]",
     # Pin below 2.1 for the same reason as ruff below: 2.1.0 retyped `select(Model)`
     # (Select[Model] vs Select[tuple[Model]]) and mypy went red on untouched code the
