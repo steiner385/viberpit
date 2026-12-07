@@ -146,9 +146,8 @@ def is_refresh_authority() -> bool:
     against the live mount in both directions, #2625), so a refresh on each host
     is unserialised against the other and the loser's ``invalid_grant`` falsely
     flips the account to needs-reauth. Until the credential broker lands, exactly
-    one host — the primary — refreshes. A worker reads the slot the primary keeps
-    fresh and recovers a rotation its own live ``claude`` process made through
-    :func:`sync_back` (see :func:`acquire_valid_token`).
+    one host — the primary — refreshes. A worker holds no slot: it launches from
+    the primary's envelope only and never refreshes, fetches usage or syncs back.
     """
     return not fleet_role.is_worker()
 
@@ -156,9 +155,9 @@ def is_refresh_authority() -> bool:
 def runner_uses_envelope(name: str) -> bool:
     """True iff this process is a runner that launches *name* from a broker envelope (#2629).
 
-    Such a runner holds no refresh token: it neither composes a ``claudeAiOauth`` blob nor
-    copies one back into the slot. Until the primary's first ``creds_sync`` delivers an envelope
-    for the account this is False and the pre-broker mount path applies unchanged.
+    Such a runner holds no refresh token and no slot. Until the primary's first ``creds_sync``
+    delivers an envelope for the account this is False, and the worker has no credential to
+    launch with (the launch is refused upstream); it never falls back to a slot.
     """
     return fleet_role.is_worker() and credential_envelope.runner_store().holds(name)
 
@@ -389,12 +388,14 @@ def acquire_valid_token(name: str) -> dict:
     account to needs-reauth. Idle accounts with no fresher copy re-raise, so the
     genuine-dead-token case still surfaces.
 
-    A WORKER's refresh is deferred to the primary (RefreshDeferred) and its sync_back is a
-    no-op, so there is nothing to recover there: the deferral is re-raised.
+    A WORKER's refresh is deferred to the primary (RefreshDeferred): it has no slot and its
+    sync_back is a no-op, so there is nothing to recover and the deferral is re-raised.
     """
     try:
         return ensure_valid_token(name)
-    except (oauth.AuthError, RefreshDeferred):
+    except RefreshDeferred:
+        raise
+    except oauth.AuthError:
         sync_back(name)
         cfg = load_config()
         blob = read_credentials(paths.slot_path(name))
@@ -541,9 +542,8 @@ def usage_for(name: str, *, allow_refresh: bool = True, path: str = "unknown") -
             refreshing and WITHOUT marking needs-reauth (the live SDK owns the
             token family and will refresh on its next request).
 
-    On a fleet WORKER the read-only path is taken regardless of *allow_refresh*
-    (``is_refresh_authority``, #2625): the primary is the only refresher, so a
-    stale slot here is "not rotated yet", never "dead".
+    On a fleet WORKER nothing is fetched at all (spec §6): the last sample the
+    primary's poller recorded is returned whatever its age (``None`` if none).
     """
     try:
         provider = provider_of(name)
@@ -597,17 +597,15 @@ def usage_for(name: str, *, allow_refresh: bool = True, path: str = "unknown") -
             log.debug("usage_for(%s): fetch-failure cooldown active — skipping", name)
             return None
 
-    if not allow_refresh or not is_refresh_authority():
+    if not allow_refresh:
         # Read-only path: sync_back first so we pick up the SDK's latest
         # rotation, then attempt usage with whatever is in the slot.  If the
         # token is expired we return None without touching needs-reauth — the
-        # process that owns the token (the live SDK, or the primary daemon when
-        # this is a worker) will refresh it.
+        # live SDK that owns the token will refresh it.
         sync_back(name)
         blob = read_credentials(paths.slot_path(name))
         if not _is_fresh(blob, cfg):
-            log.debug("usage_for(%s): token expired, owned by %s — skipping", name,
-                      "a live session" if allow_refresh else "the refresh owner")
+            log.debug("usage_for(%s): token expired, owned by a live session — skipping", name)
             return None
         try:
             u = oauth.fetch_usage(blob["accessToken"], **retry_kw)

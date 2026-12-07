@@ -73,7 +73,7 @@ from viberpit.account_names import (
 )
 from viberpit.config import load_config
 from viberpit.configdir import compose
-from viberpit.fleet_role import daemon_role
+from viberpit.fleet_role import daemon_role, is_worker
 from viberpit.paths import account_cfg_dir
 from viberpit.quota import QuotaSnapshot
 from viberpit.selector import at_ceiling, exhausted, usage_known
@@ -784,7 +784,7 @@ def _account_unavailable_reason(engine: AgentEngine, account: str) -> str | None
     """Why *account* cannot be composed for an *engine* launch, or None if it can.
 
     Mirrors ``configdir.compose``'s credential read exactly: Codex composes nothing, a
-    Copilot account and an envelope-launched runner read no slot, everything else
+    Copilot account and a worker read no slot, everything else
     reads ``paths.slot_path``. A manifest FAULT (torn sshfs read, #1005) is not an
     answer — it returns None and lets the build proceed, as ``provider_or_none`` does.
     """
@@ -797,8 +797,12 @@ def _account_unavailable_reason(engine: AgentEngine, account: str) -> str | None
         return "not in the account manifest"
     except (account_registry.AccountRegistryError, OSError):
         return None
-    if provider == _copilot_mod.PROVIDER or _runner_uses_envelope(account):
+    if provider == _copilot_mod.PROVIDER:
         return None
+    if is_worker():
+        # A worker holds no slots: the pushed envelope is its only credential.
+        return None if _runner_uses_envelope(account) else (
+            f"no credential envelope held for {account} (edge push pending)")
     try:
         if _paths.slot_path(account).is_file():
             return None

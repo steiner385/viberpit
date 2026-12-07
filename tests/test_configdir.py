@@ -112,9 +112,11 @@ class TestComposeOnEnvelopeRunner(unittest.TestCase):
             try:
                 with mock.patch.dict(os.environ, {"VIBERPIT_DAEMON_ROLE": "worker",
                                                   "VIBERPIT_CLAUDE_CREDS_DIR": str(paths.root() / "ec")}):
-                    # Before any envelope arrives the pre-broker path is unchanged.
-                    cfg = configdir.compose("alpha")
-                    self.assertIn("claudeAiOauth", json.loads((cfg / ".credentials.json").read_text()))
+                    # Before any envelope arrives a worker still never reads the slot.
+                    with mock.patch.object(configdir, "read_credentials",
+                                           side_effect=AssertionError("slot read on a worker")):
+                        cfg = configdir.compose("alpha")
+                    self.assertNotIn("claudeAiOauth", json.loads((cfg / ".credentials.json").read_text()))
                     ce.runner_store().sync([ce.Envelope("alpha", ce.SETUP_TOKEN, "t", None, 1)], 60)
                     cfg = configdir.compose("alpha")
                     data = json.loads((cfg / ".credentials.json").read_text())

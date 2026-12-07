@@ -118,6 +118,24 @@ def test_account_unavailable_reason(home):
     assert orch_mod._account_unavailable_reason(AgentEngine.CLAUDE_CODE, "present") is None
 
 
+def test_worker_without_an_envelope_is_unavailable_without_reading_a_slot(home, monkeypatch, tmp_path):
+    from viberpit import account_registry, credential_envelope as ce, paths
+    from viberpit.creds import write_json_secure
+
+    account_registry.register_account("present", "anthropic")
+    write_json_secure(paths.slot_path("present"), {"claudeAiOauth": {}})  # a slot must not count
+    monkeypatch.setenv("VIBERPIT_DAEMON_ROLE", "worker")
+    monkeypatch.setenv("VIBERPIT_CLAUDE_CREDS_DIR", str(tmp_path / "ec"))
+    ce.reset_runner_store()
+    try:
+        assert (orch_mod._account_unavailable_reason(AgentEngine.CLAUDE_CODE, "present")
+                == "no credential envelope held for present (edge push pending)")
+        ce.runner_store().sync([ce.Envelope("present", ce.SETUP_TOKEN, "t", None, 1)], 60)
+        assert orch_mod._account_unavailable_reason(AgentEngine.CLAUDE_CODE, "present") is None
+    finally:
+        ce.reset_runner_store()
+
+
 def test_account_unavailable_message_names_account():
     exc = AccountUnavailable("gone", "not in the account manifest")
     assert "'gone'" in str(exc) and "not in the account manifest" in str(exc)

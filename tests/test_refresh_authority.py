@@ -214,6 +214,10 @@ def test_worker_account_names_come_from_the_manifest_not_the_store(monkeypatch):
 
 def test_worker_sync_back_is_a_no_op_even_without_an_envelope(worker):
     with temp_env():
+        cfg_dir = paths.account_cfg_dir("a")
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        write_json_secure(cfg_dir / ".credentials.json",
+                          compose_credentials(_token(9_000_000, access="rotated", refresh="R1"), {}))
         accounts.sync_back("a")
         assert not paths.slot_path("a").exists()
 
