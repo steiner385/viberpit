@@ -157,9 +157,17 @@ rocky** (every live session's `CLAUDE_CONFIG_DIR` is on the mount), and attachme
 plan) has shipped, because pasted images still travel through the mount until then.
 
 1. `systemctl stop viberpit-daemon.service` on rocky (drains; nothing to drain by precondition).
-2. Edit `viberpit-mounts.service.d/source.conf`: `VIBERPIT_MOUNT_PATHS` lists every default path
+2. Keep copies first, then edit (on rocky):
+
+   ```bash
+   D=/etc/systemd/system/viberpit-mounts.service.d
+   sudo cp $D/source.conf $D/source.conf.pre-cutover
+   sudo cp /etc/viberpit/viberpit.env /etc/viberpit/viberpit.env.pre-cutover
+   ```
+
+   Edit `viberpit-mounts.service.d/source.conf`: `VIBERPIT_MOUNT_PATHS` lists every default path
    **except** `/home/tony/.claude-accounts`; `VIBERPIT_MOUNT_COHERENT_PATHS=` (empty). Also set
-   `VIBERPIT_ARCHIVE_HOME=<archive dir>` in the worker's daemon env (the value is the symlink target
+   `VIBERPIT_ARCHIVE_HOME=<archive dir>` in the worker's daemon env, `/etc/viberpit/viberpit.env` (the value is the symlink target
    `readlink ~/.claude-accounts/archive` prints on the primary, under `/mnt/hdd-storage`): the local root
    has no `archive` symlink.
 3. `fusermount -u ~/.claude-accounts`; `mkdir -m 0700 ~/.claude-accounts` if the mountpoint dir vanished
@@ -173,13 +181,19 @@ plan) has shipped, because pasted images still travel through the mount until th
    an OAuth MCP server (Settings › MCP Connected); its usage sample reaches the primary's ledger within
    30 s (`fleet.creds_sync host=rocky ledger_deltas applied=…` in the edge log); the Accounts page shows
    the same usage on both hosts.
-6. Rollback: stop the daemon, restore `source.conf` (and remove the `VIBERPIT_ARCHIVE_HOME` line added in
-   step 2), reload, and let the mounts unit remount the store from the restored drop-in. The local files
-   are overwritten by the mount, nothing to clean:
+6. Rollback: stop the daemon, restore both files from the step 2 copies, reload, and let the mounts unit
+   remount the store from the restored drop-in. The local files are overwritten by the mount, nothing to
+   clean:
 
    ```bash
+   D=/etc/systemd/system/viberpit-mounts.service.d
    ssh tony@rocky 'sudo systemctl stop viberpit-daemon.service'
-   # restore viberpit-mounts.service.d/source.conf; drop VIBERPIT_ARCHIVE_HOME from the daemon env
+   ssh tony@rocky "sudo cp $D/source.conf.pre-cutover $D/source.conf; \
+     sudo cp /etc/viberpit/viberpit.env.pre-cutover /etc/viberpit/viberpit.env"
+   # both checks: the store is named again (or the pre-cutover file never named it, so compare with the
+   # copy) and the cutover-only archive line is gone
+   ssh tony@rocky "grep -c claude-accounts $D/source.conf $D/source.conf.pre-cutover; \
+     grep -c ARCHIVE_HOME /etc/viberpit/viberpit.env"   # source.conf counts equal each other; ARCHIVE_HOME 0
    ssh tony@rocky 'sudo systemctl daemon-reload && sudo systemctl restart viberpit-mounts.service'
    ssh tony@rocky 'findmnt -t fuse.sshfs'   # ~/.claude-accounts is a mount again
    ssh tony@rocky 'sudo systemctl start viberpit-daemon.service'
@@ -214,7 +228,7 @@ Expect at least the lines below. The `~/.claude-accounts` line exists **before t
 host it is a local directory and must not appear, so do not remount it:
 ```
 TARGET                      SOURCE                                          FSTYPE     OPTIONS
-/home/tony/.claude-accounts tony@100.65.135.111:/home/tony/.claude-accounts fuse.sshfs rw,...
+/home/tony/.claude-accounts tony@100.65.135.111:/home/tony/.claude-accounts fuse.sshfs rw,...   # before the cutover only
 /home/tony/.claude          tony@100.65.135.111:/home/tony/.claude          fuse.sshfs rw,...
 ```
 
