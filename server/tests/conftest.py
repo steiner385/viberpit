@@ -504,8 +504,9 @@ def _gh_unreachable_blip_gate_off(monkeypatch):
 
 def _clear_runner_role_state():
     """Drop every worker-role signal and runner singleton a test may have left behind."""
-    for name in ("VIBERPIT_DAEMON_ROLE", "CCSWITCH_DAEMON_ROLE"):
-        os.environ.pop(name, None)
+    from viberpit.env_compat import LEGACY_PREFIX, NEW_PREFIX
+    for prefix in (NEW_PREFIX, LEGACY_PREFIX):
+        os.environ.pop(prefix + "DAEMON_ROLE", None)
     try:
         from viberpit import credential_envelope, fleet_role, ledger_journal, store_view
     except ImportError:
