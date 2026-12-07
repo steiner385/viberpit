@@ -83,21 +83,30 @@ async def _make_orch(
         usage_fn=_fake_usage,
         repo_root=str(repo_root),
     )
-    await orch.start()
+    all_patches = [env_patch, compose_patch, trust_patch, select_patch]
+    try:
+        await orch.start()
+    except BaseException:
+        for p in reversed(all_patches):
+            p.stop()
+        raise
 
     # Store patches on orch for cleanup
-    orch._test_patches = [env_patch, compose_patch, trust_patch, select_patch]  # type: ignore[attr-defined]
+    orch._test_patches = all_patches  # type: ignore[attr-defined]
     return orch
 
 
 async def _stop_orch(orch: SessionOrchestrator) -> None:
-    await orch.stop()
-    await dispose_db()
-    for p in getattr(orch, "_test_patches", []):
-        try:
-            p.stop()
-        except RuntimeError:
-            pass
+    try:
+        await orch.stop()
+        await dispose_db()
+    finally:
+        # Unconditional: a raising stop must not leave the orchestrator seams patched.
+        for p in reversed(getattr(orch, "_test_patches", [])):
+            try:
+                p.stop()
+            except RuntimeError:
+                pass
 
 
 def test_close_drains_head_in_priority_order(tmp_path):

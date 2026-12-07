@@ -118,26 +118,34 @@ async def env(tmp_path: Path):
         patch("server.sessions.orchestrator.configdir.trust_project"),
         patch("server.sessions.orchestrator.select_account", return_value=Picked("alpha")),
     ]
-    for p in patches:
-        p.start()
-    _seed_account("alpha")
-    await init_db(db_url=db_url)
-    spawns = Spawns()
-    orch = SessionOrchestrator(sdk_factory=spawns, poll_interval=9999.0,
-                               usage_fn=_fake_usage, repo_root=str(repo_root))
-    src = await orch.create_session("Source", cwd=str(clone), model="sonnet",
-                                    permission_mode="full-auto", reasoning_effort="high")
-    src.engine_session_id = "src-sdk"
-    src.record_turn_anchor("t1", "uuid-1")
-    _write_cli_transcript(src.cwd, "src-sdk", [("u0", "q0", "uuid-1", "r0")])
-    Path(src.cwd, "README.md").write_text("edited\n")
-    Path(src.cwd, "new.txt").write_text("untracked\n")
+    started: list = []
     try:
-        yield orch, spawns, src, repo_root, clone
+        for p in patches:
+            p.start()
+            started.append(p)
+        _seed_account("alpha")
+        await init_db(db_url=db_url)
+        spawns = Spawns()
+        orch = SessionOrchestrator(sdk_factory=spawns, poll_interval=9999.0,
+                                   usage_fn=_fake_usage, repo_root=str(repo_root))
+        try:
+            src = await orch.create_session("Source", cwd=str(clone), model="sonnet",
+                                            permission_mode="full-auto", reasoning_effort="high")
+            src.engine_session_id = "src-sdk"
+            src.record_turn_anchor("t1", "uuid-1")
+            _write_cli_transcript(src.cwd, "src-sdk", [("u0", "q0", "uuid-1", "r0")])
+            Path(src.cwd, "README.md").write_text("edited\n")
+            Path(src.cwd, "new.txt").write_text("untracked\n")
+            yield orch, spawns, src, repo_root, clone
+        finally:
+            try:
+                await orch.stop()
+            finally:
+                await dispose_db()
     finally:
-        await orch.stop()
-        await dispose_db()
-        for p in reversed(patches):
+        # Unconditional: a raising orch.stop()/dispose_db() must never leave the
+        # orchestrator seams (select_account, compose, ...) patched for later tests.
+        for p in reversed(started):
             p.stop()
 
 

@@ -89,14 +89,22 @@ async def _boot_orch(tmp_path, monkeypatch, sdk_factory):
     for p in patches:
         p.start()
     orch = SessionOrchestrator(sdk_factory=sdk_factory, poll_interval=9999.0)
-    await orch.start()
+    try:
+        await orch.start()
+    except BaseException:
+        for p in reversed(patches):
+            p.stop()
+        raise
     return orch, patches
 
 
 async def _teardown(orch, patches) -> None:
-    await orch.stop()
-    for p in patches:
-        p.stop()
+    try:
+        await orch.stop()
+    finally:
+        # Unconditional: a raising stop must not leave the orchestrator seams patched.
+        for p in reversed(patches):
+            p.stop()
 
 
 @pytest.mark.asyncio

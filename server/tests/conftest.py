@@ -6,6 +6,7 @@ their (function-local) ``creds.write_json_secure`` imports.
 """
 import functools
 import importlib
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -533,6 +534,66 @@ def _reset_runner_role():
     _clear_runner_role_state()
     yield
     _clear_runner_role_state()
+
+
+# --- orchestrator-seam leak guard ----------------------------------------------- #
+# A fixture that ``patch(...).start()``s ``server.sessions.orchestrator.select_account``
+# / ``compose`` / ``configdir.trust_project`` and only ``stop()``s after an awaited
+# teardown leaks the MagicMock for the rest of the xdist worker when that teardown
+# raises; later tests then get account "alpha" from a stub (HTTP 500 "not in the
+# account manifest"). The fixtures are fixed, this guard repairs and NAMES any future
+# leaker so the red points at the culprit instead of the victim.
+_SEAM_ORIGINALS: dict[str, object] = {}
+_PREVIOUS_TEST_NODEID = "<no previous test>"
+_seam_log = logging.getLogger(__name__)
+# (seam label, nodeid of the test that leaked it) for every repair this process made.
+SEAM_REPAIRS: list[tuple[str, str]] = []
+
+
+def _orchestrator_seams():
+    """(label, owner module, attribute, getter for the real original) per guarded seam."""
+    import sys
+    orch = sys.modules.get("server.sessions.orchestrator")
+    selection = sys.modules.get("server.sessions.selection")
+    configdir = sys.modules.get("viberpit.configdir")
+    if orch is None:
+        return []
+    seams = []
+    if selection is not None:
+        seams.append(("select_account", orch, "select_account", selection.select_account))
+    if configdir is not None:
+        seams.append(("compose", orch, "compose", configdir.compose))
+        seams.append(("configdir.trust_project", configdir, "trust_project", None))
+    return seams
+
+
+def _is_mock(obj) -> bool:
+    from unittest import mock
+    return isinstance(obj, mock.NonCallableMock)
+
+
+def _repair_leaked_orchestrator_seams() -> None:
+    for label, owner, attr, real in _orchestrator_seams():
+        current = getattr(owner, attr)
+        if not _is_mock(current):
+            _SEAM_ORIGINALS.setdefault(label, current)
+            continue
+        original = real if real is not None else _SEAM_ORIGINALS.get(label)
+        _seam_log.warning(
+            "conftest: repaired a leaked patch on server.sessions.orchestrator.%s "
+            "left by %s%s", label, _PREVIOUS_TEST_NODEID,
+            "" if original is not None else " (original unknown; not restored)")
+        SEAM_REPAIRS.append((label, _PREVIOUS_TEST_NODEID))
+        if original is not None:
+            setattr(owner, attr, original)
+
+
+@pytest.fixture(autouse=True)
+def _guard_orchestrator_seams(request):
+    global _PREVIOUS_TEST_NODEID
+    _repair_leaked_orchestrator_seams()
+    yield
+    _PREVIOUS_TEST_NODEID = request.node.nodeid
 
 
 @pytest.fixture(autouse=True)
