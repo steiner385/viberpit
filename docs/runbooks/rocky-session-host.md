@@ -147,12 +147,15 @@ the first push.
 
 Design: `docs/superpowers/specs/2026-12-07-runner-local-account-store-design.md`. Every `creds_sync`
 also carries the primary's account store view (`accounts.json`, `config.json`, `ledger.json`, `store/`).
-The worker materializes it into `~/.claude-accounts` as a plain local directory and journals its ledger
-writes back to the primary. Run on rocky first; dobby follows after a soak (the code is host-agnostic:
+The worker caches it, materializes it into `~/.claude-accounts` as a plain local directory **only once
+that directory is provably host-local** (never while it is still the primary's sshfs mount), and journals
+its ledger writes back to the primary. Run on rocky first; dobby follows after a soak (the code is host-agnostic:
 the sentinel `~/.claude-accounts/.runner-view` appearing is the "materialized" signal).
 
 Precondition: the daemon on rocky runs this code, has received at least one view (`store-view.json`
-present, daemon journal `runner store view materialized`), the Sessions page shows **no live session on
+present under `$XDG_STATE_HOME/viberpit/state/claude-creds/`, and the daemon journal shows `runner store
+view cached; root is shared, not materializing` — while the store is mounted the worker only caches), the
+Sessions page shows **no live session on
 rocky** (every live session's `CLAUDE_CONFIG_DIR` is on the mount), and attachments over RPC (a separate
 plan) has shipped, because pasted images still travel through the mount until then.
 
@@ -172,9 +175,10 @@ plan) has shipped, because pasted images still travel through the mount until th
    has no `archive` symlink.
 3. `fusermount -u ~/.claude-accounts`; `mkdir -m 0700 ~/.claude-accounts` if the mountpoint dir vanished
    with the mount; `findmnt -T ~/.claude-accounts` must show the root fs.
-4. `systemctl start viberpit-daemon.service`. Boot materializes the cached view at once (the cache
-   survives the restart), so `accounts.json`, `config.json`, `ledger.json` and `store/` exist before the
-   first RPC.
+4. `systemctl start viberpit-daemon.service`. This first start after the unmount is the first time the
+   root is local, so boot materializes the cached view at once (the cache survives the restart), before
+   the daemon binds its socket: `accounts.json`, `config.json`, `ledger.json` and `store/` exist before
+   the first RPC, and the journal shows `daemon boot: runner store view materialized files=N`.
 5. Verify: `ls ~/.claude-accounts/store` shows only `*.claude.json`, `claude.shared.json`,
    `mcp.clients.json`; `ls ~/.claude-accounts/cfg/<acct>/` after one launch shows `.credentials.json`
    with `mcpOAuth` and the `projects` symlink into `~/.claude`; a session started on rocky connects to
@@ -182,8 +186,10 @@ plan) has shipped, because pasted images still travel through the mount until th
    30 s (`fleet.creds_sync host=rocky ledger_deltas applied=…` in the edge log); the Accounts page shows
    the same usage on both hosts.
 6. Rollback: stop the daemon, restore both files from the step 2 copies, reload, and let the mounts unit
-   remount the store from the restored drop-in. The local files are overwritten by the mount, nothing to
-   clean:
+   remount the store from the restored drop-in. The local files are hidden under the mount, nothing to
+   clean. The rollback stays safe with the cache and worker role still in place: the remount makes the
+   root shared again, so the daemon goes back to `runner store view cached; root is shared, not
+   materializing` and never writes the primary's files:
 
    ```bash
    D=/etc/systemd/system/viberpit-mounts.service.d
@@ -202,14 +208,23 @@ plan) has shipped, because pasted images still travel through the mount until th
 The daemon's `require-mounts.conf` drop-in keeps `Requires=viberpit-mounts.service` (`~/.claude` is still
 a hard dependency); only the path list changes, in the host drop-in that already names the source.
 
+Rolling the **edge** back past this release: roll every cut-over worker back first (step 6). An old edge
+knows nothing of the store view: it never sends `ledger_acked_seq`, so a cut-over worker's ledger journal
+is never acked (it grows without bound and its writes never reach the primary), and it never sends a view,
+so the worker's local manifest/config/ledger freeze at the last one it materialized (the worker logs
+`runner store view stale …` every 5 min while it keeps launching from them).
+
 Log lines to look for:
 
 - Edge: `fleet.creds_sync host=<h> store view sent digest=…` (fires when the worker acks the new
   digest); `fleet.creds_sync host=<h> ledger_deltas applied=… skipped_seq=… ignored_field=…
-  stale_generation=…`; `fleet.creds_sync store view withheld: secret-shaped values at …` and
-  `store view unreadable; pushing envelopes only` (WARNING: the worker keeps its last view).
-- Worker: `runner store view materialized files=N`; `daemon boot: runner store view materialized
-  files=N age_s=…`; `ledger journal appended n=N` (DEBUG); `ledger journal field refused account=…
+  stale_generation=…`; `fleet.creds_sync store view withheld: secret-shaped values or secret-named keys at …` and
+  `store view unreadable; pushing envelopes only` (WARNING, at most once per 5 min: the worker keeps its
+  last view).
+- Worker: `runner store view cached; root is shared, not materializing` (INFO, before the cutover or
+  after a rollback); `runner store view materialized files=N`; `daemon boot: runner store view
+  materialized files=N age_s=…`; `runner store view stale age_s=…; launches continue from the cached
+  manifest` (WARNING, at most once per 5 min: the edge has withheld the view past its lease); `ledger journal appended n=N` (DEBUG); `ledger journal field refused account=…
   field=…` (WARNING); `runner mcp view cleared needs-auth cache servers=… dirs=N`.
 
 

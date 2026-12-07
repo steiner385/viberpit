@@ -21,11 +21,19 @@ environment — then reads as a worker. The sentinel is written by the store
 materializer, so a CLI on a cut-over host cannot act as the primary. Only
 ``is_worker()`` consults it; ``daemon_role()`` stays env-only so a typo still
 fails the boot loudly.
+
+A sentinel whose ``primary`` names THIS host is ignored (ERROR, once per
+process): only a runner's materializer writes one, so it can only have landed on
+the primary through a shared mount, and honouring it would strip the primary of
+its refresh authority and stop every credential push. An empty or garbled
+sentinel still counts as present.
 """
 from __future__ import annotations
 
 import json
+import logging
 import os
+import socket
 import time
 from pathlib import Path
 
@@ -33,6 +41,9 @@ ROLE_ENV = "VIBERPIT_DAEMON_ROLE"
 PRIMARY = "primary"
 WORKER = "worker"
 SENTINEL_NAME = ".runner-view"
+
+log = logging.getLogger(__name__)
+_self_named_reported = False
 
 
 def daemon_role() -> str:
@@ -69,6 +80,26 @@ def write_sentinel(primary: str, now: float | None = None) -> None:
 def is_worker() -> bool:
     """True on a runner host that serves dispatched sessions only.
 
-    Either the env says worker, or this host carries the store sentinel.
+    Either the env says worker, or this host carries the store sentinel (unless the
+    sentinel names this host as the primary).
     """
-    return daemon_role() == WORKER or sentinel_path().is_file()
+    if daemon_role() == WORKER:
+        return True
+    path = sentinel_path()
+    if not path.is_file():
+        return False
+    return not _sentinel_names_this_host(path)
+
+
+def _sentinel_names_this_host(path: Path) -> bool:
+    global _self_named_reported
+    try:
+        primary = json.loads(path.read_text()).get("primary")
+    except (OSError, ValueError, AttributeError):
+        return False  # empty / garbled / vanished: the sentinel's presence still counts
+    if not isinstance(primary, str) or primary != socket.gethostname():
+        return False
+    if not _self_named_reported:
+        _self_named_reported = True
+        log.error("runner sentinel names this host as primary; ignoring (path=%s)", path)
+    return True

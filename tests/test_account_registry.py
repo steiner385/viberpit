@@ -237,8 +237,11 @@ def test_health_write_never_breaks_the_auth_path_on_a_runner(monkeypatch):
             raise oauth.AuthError("dead", status=400, body="{}")
 
         monkeypatch.setattr(accounts, "acquire_valid_token", boom)
-        # The runner cannot write the manifest; the flip must still complete.
-        assert accounts.usage_for("work") is None
+        # The runner cannot write the manifest; the flip must still complete. A worker never
+        # fetches (spec §6), so with no sample from the primary its usage is "unknown" — never
+        # None, which the usage poller would count as a failed read.
+        snap = accounts.usage_for("work")
+        assert snap is not None and snap.availability == "unknown"
         accounts.mark_reauthenticated("work")
 
 

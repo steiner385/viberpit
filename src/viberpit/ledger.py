@@ -8,7 +8,7 @@ import math
 import os
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 
 from . import fleet_role, paths
@@ -157,19 +157,58 @@ def locked_ledger():
         yield data
         if journal_before is not None:
             _journal_worker_write(journal_before, data)
+        _atomic_write(root, path, data)
+    finally:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        lf.close()
 
-        fd, tmp = tempfile.mkstemp(dir=str(root), prefix=".ledger-")
+
+def _atomic_write(root, path, data: dict) -> None:
+    """Publish *data* at *path* via a unique temp file + ``os.replace``, ``0600``."""
+    fd, tmp = tempfile.mkstemp(dir=str(root), prefix=".ledger-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def replace_accounts_locked(
+    accounts: Mapping, replay: Callable[[dict], None] | None = None,
+) -> bool:
+    """Replace ledger.json's account map wholesale, under the ledger flock; never journal.
+
+    The runner store-view materializer's write: the pushed primary ledger, with
+    ``replay`` (the worker's still-unacked journal records) applied on top, replaces the
+    file. It holds ``ledger.json.lock`` like :func:`locked_ledger`, so a concurrent
+    holder can neither write back a ledger it read before this replace nor be hidden by
+    it; and it skips :func:`locked_ledger`'s journaling — the content came FROM the
+    primary, so a diff of it is not a worker write. Lock order is ledger → journal (the
+    replay reads the journal under it), as in :func:`locked_ledger`. Returns whether the
+    file changed.
+    """
+    root = paths.ensure_root()
+    path = paths.ledger_path()
+    lf = _open_lock(path.with_name(path.name + ".lock"))
+    try:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        data: dict = {"accounts": copy.deepcopy(dict(accounts))}
+        if replay is not None:
+            replay(data)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=2)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
+            current = _load(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            current = None
+        if current == data:
+            return False
+        _atomic_write(root, path, data)
+        return True
     finally:
         fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
         lf.close()
@@ -635,7 +674,7 @@ def _well_formed(r: dict) -> bool:
 
 def apply_runner_deltas(
     led: dict, records: list[dict], *, current_generations: Mapping[str, int],
-    after_seq: int, now_ts: float,
+    after_seq: int,
 ) -> tuple[int, dict]:
     """Merge a runner's journaled per-field deltas into *led* (the primary's ledger).
 

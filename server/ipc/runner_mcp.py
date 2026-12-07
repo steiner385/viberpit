@@ -15,6 +15,12 @@ shared tree, and two writers of one dir over a network mount is the race this ph
 retire. :func:`owns_account_dirs` therefore requires ``cfg_root()`` to be *provably* local
 (:func:`server.obs.logdir.is_shared_dir` fails closed on an unreadable mount table).
 
+The same "provably local" test gates the runner-local account store: :func:`materialize_store_view`
+(the creds_sync handler and the daemon boot both call it) writes the cached primary store view
+into ``root()`` only when :func:`root_is_local`. A worker that still mounts the primary's store
+caches the view and writes nothing — materializing there would rewrite the PRIMARY's
+``accounts.json``/``ledger.json`` and plant ``.runner-view`` on it.
+
 Everything here blocks on dir and mount-table IO; the RPC handler threads it (#2852).
 """
 from __future__ import annotations
@@ -35,6 +41,39 @@ def owns_account_dirs(*, mounts: Mounts | None = None) -> bool:
     """True when this daemon may write MCP views into its account dirs: a worker whose
     ``cfg_root()`` is provably on a host-local filesystem."""
     return fleet_role.is_worker() and not is_shared_dir(paths.cfg_root(), mounts=mounts)
+
+
+def root_is_local(*, mounts: Mounts | None = None) -> bool:
+    """True when ``paths.root()`` is provably on a host-local filesystem (fails closed)."""
+    return not is_shared_dir(paths.root(), mounts=mounts)
+
+
+# The digest last reported as "cached, not materialized", so the INFO fires once per change.
+_shared_noted: str | None = None
+
+
+def materialize_store_view(*, mounts: Mounts | None = None) -> list[str]:
+    """Write the cached runner store view into ``root()``; return the files written.
+
+    ``[]`` without writing when no view is held or when ``root()`` is not provably local
+    (still the sshfs mount of the primary's store, or an unreadable mount table): then the
+    view stays cached only, logged at INFO once per digest. The pending ledger journal is
+    replayed over the pushed ledger. Callers decide the role (worker only)."""
+    global _shared_noted
+    from viberpit.ledger_journal import runner_journal
+    from viberpit.store_view import runner_store_view
+
+    store = runner_store_view()
+    held = store.held_digest()
+    if held is None:
+        return []
+    if not root_is_local(mounts=mounts):
+        if _shared_noted != held:
+            _shared_noted = held
+            log.info("runner store view cached; root is shared, not materializing")
+        return []
+    _shared_noted = None
+    return store.materialize(replay=runner_journal().replay)
 
 
 def sync_local_dirs(*, mounts: Mounts | None = None, changed_keys: Iterable[str] = ()) -> dict:

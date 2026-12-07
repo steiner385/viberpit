@@ -14,8 +14,9 @@ from typing import TYPE_CHECKING, AsyncIterator
 
 from viberpit import credential_envelope
 from viberpit.quota import QuotaSnapshot
+from viberpit.store_view import VIEW_WARN_WINDOW_S
 from server.ipc.client import DaemonUnavailable
-from server.obs.logdedupe import LogThrottle, log_event_throttled
+from server.obs.logdedupe import LogThrottle, log_event_throttled, log_throttled
 from server.usage.process_quota import persist_quota_snapshot
 from server.sessions.display_policy import DISPLAY_VIRTUAL
 from server.sessions.facade import _DEADLINE_ATTR
@@ -397,6 +398,9 @@ class FleetOrchestrator:
         # host -> store-view digest it last answered with: the view rides a push only when it
         # differs. In memory on purpose — a restarted edge re-sends the view once.
         self._store_digests: dict[str, str] = {}
+        # A withheld or unreadable store view is a standing condition re-entered every push
+        # tick: WARN once per window, not every 30 s.
+        self._store_view_log = LogThrottle(window_s=VIEW_WARN_WINDOW_S)
         # host -> highest runner ledger-journal seq applied here; loaded from
         # ``runner_ledger_seqs`` on the first push (None until then), saved on every change.
         self._ledger_seqs: dict[str, int] | None = None
@@ -1536,8 +1540,11 @@ class FleetOrchestrator:
         The runner-local account store rides the same push. The primary's non-secret store view
         (``store_view_publish.build_store_view``, read once per tick) goes to a runner as
         ``store_view`` (with its ``digest``, and ``primary`` = this hostname) only while the
-        ``store_digest`` it last answered differs; a view whose scan finds secret-shaped
-        values is withheld (WARNING), and an unreadable store costs this tick the view only.
+        ``store_digest`` it last answered differs, and the current digest rides every tick as
+        ``store_digest`` so the runner renews its view lease; a view whose scan finds
+        secret-shaped values or secret-named keys is withheld, and an unreadable store costs
+        this tick the view only (both a WARNING throttled to once per
+        ``VIEW_WARN_WINDOW_S``).
         A runner answering ``ledger_deltas`` (its worker ledger journal) has them merged into
         the primary ledger per field (``ledger.apply_runner_deltas``); the highest seq is
         persisted per host (``runner_ledger_seqs``) and sent back as ``ledger_acked_seq`` so
@@ -1582,22 +1589,28 @@ class FleetOrchestrator:
             built = await asyncio.to_thread(store_view_publish.build_store_view)
             leaks = store_view_publish.scan_view_for_secrets(built)
             if leaks:
-                log.warning("fleet.creds_sync store view withheld: secret-shaped values at %s",
-                            leaks)
+                log_throttled(log, self._store_view_log, "withheld", logging.WARNING,
+                              "fleet.creds_sync store view withheld: secret-shaped values or "
+                              "secret-named keys at %s", leaks)
             else:
                 digest = store_view.digest(built)
                 view = {**built, "digest": digest}
         except Exception:  # noqa: BLE001 — the store view must never cost a runner its lease
-            log.warning("fleet.creds_sync store view unreadable; pushing envelopes only",
-                        exc_info=True)
+            log_throttled(log, self._store_view_log, "unreadable", logging.WARNING,
+                          "fleet.creds_sync store view unreadable; pushing envelopes only",
+                          exc_info=True)
         if self._ledger_seqs is None:
             self._ledger_seqs = await asyncio.to_thread(runner_ledger_seqs.load)
         ledger_seqs = self._ledger_seqs
 
         def _store_kw(name: str) -> dict:
             kw: dict = {}
-            if view is not None and self._store_digests.get(name) != digest:
-                kw.update(store_view=view, primary=socket.gethostname())
+            if view is not None:
+                # Every tick: the runner renews its view lease when this equals the digest
+                # it holds, so an unchanged store never reads as stale there.
+                kw["store_digest"] = digest
+                if self._store_digests.get(name) != digest:
+                    kw.update(store_view=view, primary=socket.gethostname())
             if name in ledger_seqs:
                 kw["ledger_acked_seq"] = ledger_seqs[name]
             return kw
@@ -1671,8 +1684,7 @@ class FleetOrchestrator:
         generations = claude_authority.current_generations(names)
         with ledger.locked_ledger() as led:
             highest, stats = ledger.apply_runner_deltas(
-                led, deltas, current_generations=generations, after_seq=after,
-                now_ts=time.time())
+                led, deltas, current_generations=generations, after_seq=after)
         log.log(logging.WARNING if stats["ignored_field"] > 0 else logging.INFO,
                 "fleet.creds_sync host=%s ledger_deltas applied=%d skipped_seq=%d "
                 "ignored_field=%d stale_generation=%d", host, stats["applied"],

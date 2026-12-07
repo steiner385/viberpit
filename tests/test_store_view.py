@@ -122,3 +122,89 @@ def test_sync_rejects_a_claude_json_key_that_is_not_a_manifest_account(tmp_path,
     with pytest.raises(ValueError):
         s.sync({**VIEW, "claude_json": {**VIEW["claude_json"], bad: {}}}, lease_s=60)
     assert s.view() is None and not (tmp_path / "store-view.json").exists()
+
+
+def test_renew_extends_the_lease_only_for_the_held_digest(tmp_path):
+    from viberpit import store_view as sv
+    s = sv.StoreViewStore(tmp_path)
+    assert s.renew(sv.digest(VIEW), 60, now=1.0) is False          # nothing held yet
+    s.sync(VIEW, lease_s=60, now=1000.0)
+    assert s.is_stale(now=1100.0)
+    assert s.renew("0" * 64, 60, now=1090.0) is False              # a different view
+    assert s.synced_at() == 1000.0
+    assert s.renew(sv.digest(VIEW), 60, now=1090.0) is True
+    assert s.synced_at() == 1090.0 and not s.is_stale(now=1100.0)
+    assert sv.StoreViewStore(tmp_path).synced_at() == 1090.0       # persisted
+
+
+def test_materialize_waits_for_a_locked_ledger_holder_and_lands_last(tmp_path):
+    """A read-only ``locked_ledger`` body rewrites the file with what it read. Unserialized,
+    a holder that read before a materialize put the pre-view ledger back (and digest gating
+    meant the view was not re-sent). The ledger replace takes the same flock, so it waits
+    for the holder and the view is what ends up on disk."""
+    import threading
+    with temp_env():
+        from viberpit import ledger, store_view as sv
+        with ledger.locked_ledger() as led:
+            led["accounts"]["a"] = {"status": "needs-reauth"}       # the pre-view ledger
+        s = sv.StoreViewStore(tmp_path)
+        s.sync(VIEW, lease_s=60)
+        holding, release = threading.Event(), threading.Event()
+
+        def holder():
+            with ledger.locked_ledger():
+                holding.set()
+                release.wait(5)
+
+        t = threading.Thread(target=holder)
+        t.start()
+        assert holding.wait(5)
+        m = threading.Thread(target=s.materialize)
+        m.start()
+        m.join(0.3)
+        assert m.is_alive()                                         # blocked on the flock
+        release.set()
+        t.join(5)
+        m.join(5)
+        assert not m.is_alive()
+        assert ledger.read_ledger()["accounts"] == VIEW["ledger"]
+
+
+def test_replace_accounts_locked_never_journals_on_a_worker(tmp_path, monkeypatch):
+    with temp_env():
+        monkeypatch.setenv("VIBERPIT_DAEMON_ROLE", "worker")
+        monkeypatch.setenv("VIBERPIT_CLAUDE_CREDS_DIR", str(tmp_path))
+        from viberpit import ledger, ledger_journal
+        ledger_journal.reset_runner_journal()
+        try:
+            assert ledger.replace_accounts_locked({"a": {"status": "ok"}}) is True
+            assert ledger.replace_accounts_locked({"a": {"status": "ok"}}) is False  # unchanged
+            assert ledger_journal.runner_journal().pending() == []
+            assert ledger.read_ledger()["accounts"] == {"a": {"status": "ok"}}
+        finally:
+            ledger_journal.reset_runner_journal()
+
+
+def test_concurrent_materializes_never_share_a_temp_file(tmp_path):
+    import threading
+    with temp_env():
+        from viberpit import paths, store_view as sv
+        s = sv.StoreViewStore(tmp_path)
+        s.sync(VIEW, lease_s=60)
+        errors: list[BaseException] = []
+
+        def run():
+            try:
+                s.materialize()
+            except BaseException as exc:  # noqa: BLE001 — surfaced by the assert below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=run) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        assert errors == []
+        leftovers = [p.name for d in (paths.root(), paths.store_dir()) for p in d.iterdir()
+                     if p.name.endswith(".tmp") or p.name.startswith((".accounts", ".config"))]
+        assert leftovers == []

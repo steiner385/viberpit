@@ -18,7 +18,7 @@ from viberpit import store_view as sv
 
 # The store-view fields a new edge adds to every push; the pre-store-view assertions below
 # look at the rest of the wire.
-STORE_FIELDS = ("store_view", "primary", "ledger_acked_seq")
+STORE_FIELDS = ("store_view", "primary", "ledger_acked_seq", "store_digest")
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +29,9 @@ def _isolated_store(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBERPIT_CLAUDE_CREDS_DIR", str(tmp_path))
     sv.reset_runner_store_view()
     lj.reset_runner_journal()
+    from server.ipc import creds_rpc, runner_mcp
+    creds_rpc._view_log.clear()          # module-level throttle: every test sees a first sighting
+    monkeypatch.setattr(runner_mcp, "_shared_noted", None)
     yield
     sv.reset_runner_store_view()
     lj.reset_runner_journal()
@@ -369,6 +372,8 @@ def test_push_sends_the_store_view_only_when_the_digest_differs(monkeypatch, cap
     with caplog.at_level(logging.INFO, logger=fo.log.name):
         _push(fleet)
     assert "store_view" not in runner.calls[1][2] and "primary" not in runner.calls[1][2]
+    # ...but the digest rides every tick, so the runner renews its view lease
+    assert runner.calls[0][2]["store_digest"] == runner.calls[1][2]["store_digest"] == view["digest"]
     assert "store view sent" not in caplog.text
     # a changed store file changes the digest: the view rides again
     paths.config_path().write_text(json.dumps({"rotation": "changed"}))
@@ -420,11 +425,37 @@ def test_push_withholds_a_view_with_secret_shaped_values(monkeypatch, caplog):
         out = _push(_fleet({"dobby": _Runner(), "r1": ok}))
     assert out == {"r1": {"a": 2}}
     assert "store_view" not in ok.calls[0][2]
+    assert "store_digest" not in ok.calls[0][2]       # no lease renewal for a withheld view
     [rec] = [r for r in caplog.records if "withheld" in r.getMessage()]
     assert rec.levelno == logging.WARNING
-    assert rec.getMessage() == ("fleet.creds_sync store view withheld: secret-shaped values at "
+    assert rec.getMessage() == ("fleet.creds_sync store view withheld: secret-shaped values or "
+                                "secret-named keys at "
                                 "['claude_json.a.mcpServers.s.headers.Authorization']")
     assert "leaked-value" not in caplog.text
+
+
+def test_a_standing_withheld_or_unreadable_view_warns_once_per_window(monkeypatch, caplog):
+    from viberpit import paths
+    _mint_one(monkeypatch)
+    monkeypatch.setattr("viberpit.creds.read_shared_mcp", dict)
+    _seed_primary_store()
+    paths.store_claude_json_path("a").write_text(json.dumps({"k": "Bearer leaked-value"}))
+    fleet = _fleet({"dobby": _Runner(), "r1": _Runner()})
+    with caplog.at_level(logging.DEBUG, logger=fo.log.name):
+        for _ in range(3):
+            _push(fleet)
+    withheld = [r for r in caplog.records if "withheld" in r.getMessage()]
+    assert [r.levelno for r in withheld] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+    caplog.clear()
+
+    def boom():
+        raise OSError("store unreadable")
+    monkeypatch.setattr("server.sessions.store_view_publish.build_store_view", boom)
+    with caplog.at_level(logging.DEBUG, logger=fo.log.name):
+        for _ in range(3):
+            _push(fleet)
+    unreadable = [r for r in caplog.records if "store view unreadable" in r.getMessage()]
+    assert [r.levelno for r in unreadable] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
 
 
 def _delta(seq, value=9.0, account="a", field="reservationUntil"):
@@ -530,8 +561,21 @@ def _primary_view(status="ok", config=None):
     return {**view, "digest": sv.digest(view)}
 
 
-def _worker_rpc(tmp_path, monkeypatch):
+LOCAL_MOUNTS = [("/", "ext4")]
+
+
+def _mount_table(monkeypatch, table):
+    """Route the materialize gate's mount check through the real logic against *table*."""
+    from server.ipc import runner_mcp
+    from server.obs import logdir
+    monkeypatch.setattr(runner_mcp, "is_shared_dir",
+                        lambda path, *, mounts=None: logdir.is_shared_dir(path, mounts=table))
+
+
+def _worker_rpc(tmp_path, monkeypatch, mounts=LOCAL_MOUNTS):
+    """A worker handler whose ``root()`` is (by default) provably host-local."""
     monkeypatch.setenv("VIBERPIT_DAEMON_ROLE", "worker")
+    _mount_table(monkeypatch, mounts)
     return _rpc(tmp_path, monkeypatch)
 
 
@@ -688,9 +732,94 @@ def test_remote_creds_sync_puts_store_fields_on_the_wire_only_when_set():
     ro = RemoteOrchestrator(client)
     asyncio.run(ro.creds_sync([], 60))
     asyncio.run(ro.creds_sync([], 60, store_view={"digest": "d"}, primary="thready",
-                              ledger_acked_seq=0))
+                              ledger_acked_seq=0, store_digest="d" * 64))
     assert client.calls == [
         ("creds_sync", {"envelopes": [], "lease_s": 60}),
         ("creds_sync", {"envelopes": [], "lease_s": 60, "store_view": {"digest": "d"},
-                        "primary": "thready", "ledger_acked_seq": 0}),
+                        "primary": "thready", "ledger_acked_seq": 0,
+                        "store_digest": "d" * 64}),
     ]
+
+
+# --- C1: a worker whose root() is still the primary's mount never materializes -------------
+
+def _shared_mounts(tmp_path):
+    import os
+    return [("/", "ext4"), (os.path.realpath(tmp_path / "home"), "fuse.sshfs")]
+
+
+@pytest.mark.parametrize("table", ["shared", "unknown"])
+def test_creds_sync_rpc_on_a_shared_root_caches_but_never_writes_the_store(
+        tmp_path, monkeypatch, caplog, table):
+    """rocky/dobby before the cutover: role=worker, ``~/.claude-accounts`` sshfs-mounted from
+    the primary. Materializing would rewrite the PRIMARY's files and plant ``.runner-view``
+    on it. The view is cached; nothing is written under ``VIBERPIT_HOME``. An unreadable
+    mount table fails closed the same way."""
+    from server.ipc import runner_mcp
+    from viberpit import fleet_role, paths
+    monkeypatch.setattr(runner_mcp, "_shared_noted", None)
+    mounts = _shared_mounts(tmp_path) if table == "shared" else []
+    home = tmp_path / "home"
+    home.mkdir()
+    sync = _worker_rpc(tmp_path, monkeypatch, mounts=mounts)
+    view = _primary_view()
+    try:
+        with caplog.at_level(logging.INFO):
+            for _ in range(2):
+                res = asyncio.run(sync({"envelopes": [_wire(gen=3)], "lease_s": 60,
+                                        "store_view": view, "primary": "thready"}))
+                assert res == {"acks": {"a": 3}, "store_digest": view["digest"]}
+            # a changed view is reported again
+            changed = _primary_view(config={"rotation": "y"})
+            asyncio.run(sync({"envelopes": [], "lease_s": 60, "store_view": changed,
+                              "primary": "thready"}))
+        assert sv.runner_store_view().held_digest() == changed["digest"]     # cached
+        assert (tmp_path / "store-view.json").is_file()
+        assert list(home.iterdir()) == []                  # no files, no sentinel
+        assert not fleet_role.sentinel_path().exists()
+        assert not paths.accounts_manifest_path().exists()
+        notes = [r for r in caplog.records
+                 if r.getMessage() == "runner store view cached; root is shared, not materializing"]
+        assert [r.levelno for r in notes] == [logging.INFO, logging.INFO]  # once per digest
+    finally:
+        ce.reset_runner_store()
+
+
+# --- I2: the view lease is renewed every tick and a lapsed one only warns -------------------
+
+def test_a_matching_store_digest_renews_the_view_lease(tmp_path, monkeypatch):
+    sync = _worker_rpc(tmp_path, monkeypatch)
+    view = _primary_view()
+    try:
+        asyncio.run(sync({"envelopes": [], "lease_s": 60, "store_view": view}))
+        store = sv.runner_store_view()
+        first = store.synced_at()
+        time.sleep(0.01)
+        asyncio.run(sync({"envelopes": [], "lease_s": 60, "store_digest": "0" * 64}))
+        assert store.synced_at() == first                              # mismatch: no renewal
+        asyncio.run(sync({"envelopes": [], "lease_s": 60, "store_digest": view["digest"]}))
+        assert store.synced_at() > first
+        assert not store.is_stale()
+    finally:
+        ce.reset_runner_store()
+
+
+def test_a_lapsed_view_lease_warns_once_per_window_and_never_refuses(tmp_path, monkeypatch, caplog):
+    from server.ipc import creds_rpc
+    sync = _worker_rpc(tmp_path, monkeypatch)
+    creds_rpc._view_log.clear()
+    view = _primary_view()
+    try:
+        asyncio.run(sync({"envelopes": [], "lease_s": 60, "store_view": view}))
+        sv.runner_store_view().renew(view["digest"], 60, now=time.time() - 600)  # lapsed
+        with caplog.at_level(logging.DEBUG, logger=creds_rpc.log.name):
+            for _ in range(3):                                # an edge withholding the view
+                res = asyncio.run(sync({"envelopes": [_wire(gen=3)], "lease_s": 60}))
+                assert res["acks"] == {"a": 3}
+        stale = [r for r in caplog.records if "runner store view stale" in r.getMessage()]
+        assert [r.levelno for r in stale] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+        assert "launches continue from the cached manifest" in stale[0].getMessage()
+        assert sv.runner_store_view().view() is not None     # the cache is kept, not dropped
+    finally:
+        creds_rpc._view_log.clear()
+        ce.reset_runner_store()

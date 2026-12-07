@@ -252,3 +252,10 @@ def test_needs_auth_clear_failure_does_not_lose_offers_or_other_servers(home, mo
                 mcp_drop=[])
     assert "mine|1" in res["mcp_offers"]
     assert cleared == ["good|2"]
+
+
+def test_root_is_local_fails_closed_like_owns_account_dirs(home):
+    """The store-view materialize gate: the same provably-local test, on ``root()``."""
+    assert runner_mcp.root_is_local(mounts=LOCAL) is True
+    assert runner_mcp.root_is_local(mounts=_shared_table(home)) is False
+    assert runner_mcp.root_is_local(mounts=[]) is False

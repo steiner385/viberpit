@@ -54,6 +54,10 @@ def test_scan_walks_lists_and_flags_api_keys_and_jwts():
             "claude_shared": {"jwt": "eyJhbGciOiJIUzI1NiJ9.e30.sig"}}
     assert pub.scan_view_for_secrets(view) == ["claude_json.a.keys[1]", "claude_shared.jwt"]
     assert pub.SECRET_VALUE_RE.search("not Bearer at start") is None
+    assert pub.SECRET_VALUE_RE.search("bearer abc") is not None          # any case
+    assert pub.SECRET_VALUE_RE.search("BEARER abc") is not None
+    assert pub.SECRET_VALUE_RE.search(
+        "https://x/cb?token=eyJhbGciOiJIUzI1NiJ9.e30.sig") is not None  # JWT anywhere
     keyed = dict(view, claude_json={}, claude_shared={}, ledger={"a": {"refreshToken": "x"}})
     assert pub.scan_view_for_secrets(keyed) == ["ledger.a.refreshToken"]
 

@@ -154,21 +154,21 @@ def build_daemon(orchestrator=None):
 def boot_materialize_store_view() -> int:
     """On a worker, write the cached primary store view into the local account store.
 
-    Runs before sessions resume so ``accounts.json`` / ``config.json`` / ``ledger.json`` /
-    ``store/`` exist before the first RPC, even if no push has landed since the restart.
-    Returns the number of files written; a primary, a missing cache, or a failure is 0 —
-    boot is never blocked by it.
+    Called from :func:`daemon_lifespan` BEFORE it yields — before uvicorn binds the socket,
+    so before the first ``creds_sync`` can run its own materialize — so ``accounts.json`` /
+    ``config.json`` / ``ledger.json`` / ``store/`` exist before any RPC or session resume,
+    even if no push has landed since the restart. Only into a provably host-local ``root()``
+    (:func:`server.ipc.runner_mcp.materialize_store_view`): a worker still mounting the
+    primary's store only keeps the cache. Returns the number of files written; a primary, a
+    missing cache, a shared root, or a failure is 0 — boot is never blocked by it.
     """
     if not fleet_role.is_worker():
         return 0
     try:
-        from viberpit.ledger_journal import runner_journal
+        from server.ipc import runner_mcp
         from viberpit.store_view import runner_store_view
-        store = runner_store_view()
-        if store.view() is None:
-            return 0
-        synced = store.synced_at()
-        written = store.materialize(replay=runner_journal().replay)
+        synced = runner_store_view().synced_at()
+        written = runner_mcp.materialize_store_view()
         if written:
             age = max(0.0, time.time() - synced) if synced is not None else 0.0
             log.info("daemon boot: runner store view materialized files=%d age_s=%.0f",
@@ -207,7 +207,6 @@ async def _boot_resume_pass(orchestrator, *, creds_wait_s: float = BOOT_CREDS_WA
     """Re-arm, then auto-resume (auto-resume skips what re-arm already replayed), then
     bring parents up to date on their children — last, so a child auto-resume already
     restarted is not reported as stranded (#2910)."""
-    await asyncio.to_thread(boot_materialize_store_view)
     await _await_creds_lease(creds_wait_s, creds_poll_s)
     try:
         await orchestrator.rearm_background_tasks()
@@ -239,6 +238,9 @@ async def daemon_lifespan(app, orchestrator):
 
     db_url = os.environ.get("VIBERPIT_DB_URL", "sqlite+aiosqlite:///:memory:")
     await init_db(db_url=db_url)
+    # Before the yield (so before the socket binds and any creds_sync can materialize too),
+    # and before anything below reads accounts.json / config.json / ledger.json.
+    await asyncio.to_thread(boot_materialize_store_view)
 
     from server.obs.errsink import get_error_sink
     error_sink = get_error_sink()

@@ -8,31 +8,46 @@ reader (``account_registry.load_manifest``, ``config.load_config``, ``ledger.rea
 ``configdir.compose_claude_json``, ``creds.read_mcp_clients``) keeps reading its one file
 unchanged — one reader per file, no parallel "view-aware" read path (constitution VI).
 
-The view is *leased*: ``sync`` records when it arrived and for how long it may be trusted. A
-stale manifest must not keep launching an account the primary has since disabled, so once the
-lease lapses (:meth:`StoreViewStore.is_stale`) callers refuse to launch from it until the next
-sync. Credentials are never part of the view: no ``store/*.cred.json``, ``store/oat/`` or
-``store/copilot/`` is ever written here. Logs never carry values.
+The view is *leased*: ``sync`` records when it arrived and for how long it may be trusted, and
+:meth:`StoreViewStore.renew` extends that lease on every push tick whose ``store_digest`` equals
+the held one (the full view rides only when the digest changes). A lapsed lease
+(:meth:`StoreViewStore.is_stale`) is reported — the RPC handler logs a throttled WARNING — but
+never refuses a launch: an edge that is alive but withholding the view must not become a launch
+outage, and a dead edge already fails closed through the envelope lease.
+
+Materializing is serialized: one process-wide lock around :meth:`StoreViewStore.materialize`,
+unique temp names per write, and ``ledger.json`` replaced under the ledger flock
+(:func:`ledger.replace_accounts_locked`) so a concurrent ``locked_ledger`` holder can neither
+write back a pre-view ledger nor be hidden by it. Whether to materialize at all (only into a
+host-local ``root()``) is the server-side caller's decision. Credentials are never part of the
+view: no ``store/*.cred.json``, ``store/oat/`` or ``store/copilot/`` is ever written here. Logs
+never carry values.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
 import logging
 import os
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from . import fleet_role, paths
+from . import fleet_role, ledger, paths
 from .credential_envelope import state_dir
 
 log = logging.getLogger(__name__)
 
 _CACHE_FILE = "store-view.json"
 VIEW_KEYS = ("manifest", "config", "ledger", "claude_json", "claude_shared", "mcp_clients")
+#: How often a standing store-view condition (withheld, unreadable, rejected, stale) may WARN.
+VIEW_WARN_WINDOW_S = 300.0
+# One materialize at a time per process: the RPC handler and the boot pass share the files.
+_MATERIALIZE_LOCK = threading.Lock()
 
 
 def digest(view: Mapping) -> str:
@@ -64,11 +79,15 @@ def _write_if_changed(path: Path, data: bytes) -> bool:
             return False
     except OSError:
         pass
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")  # 0600
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
     return True
 
 
@@ -138,6 +157,26 @@ class StoreViewStore:
                 raise
             return self._digest
 
+    def renew(self, digest_: str, lease_s: float, *, now: float | None = None) -> bool:
+        """Extend the lease when *digest_* (the edge's current one) equals the held digest.
+
+        The edge sends its digest every push tick but the full view only on a change, so this
+        is what keeps an unchanged view from reading as stale. False (nothing renewed) before
+        the first sync or on a mismatch — the full view is then on its way.
+        """
+        with self._lock:
+            if self._view is None or digest_ != self._digest:
+                return False
+            held = (self._synced_at, self._lease_s)
+            self._synced_at = time.time() if now is None else now
+            self._lease_s = float(lease_s)
+            try:
+                self._persist()
+            except BaseException:
+                self._synced_at, self._lease_s = held
+                raise
+            return True
+
     def view(self) -> dict | None:
         with self._lock:
             return None if self._view is None else copy.deepcopy(self._view)
@@ -156,7 +195,7 @@ class StoreViewStore:
             return None if self._view is None else self._synced_at
 
     def is_stale(self, now: float | None = None) -> bool:
-        """True until the first sync, and once the lease has lapsed."""
+        """True until the first sync, and once the lease has lapsed (reported, not enforced)."""
         with self._lock:
             if self._view is None:
                 return True
@@ -168,40 +207,41 @@ class StoreViewStore:
 
         Unchanged files are skipped, stale ``store/<acct>.claude.json`` captures the view no
         longer lists are removed, and the ``.runner-view`` sentinel is (re)written last.
+        ``ledger.json`` is replaced under the ledger flock with ``replay`` applied there
+        (:func:`ledger.replace_accounts_locked`); the whole call holds a process-wide lock.
+        The caller must have established that ``root()`` is host-local.
         """
-        view = self.view()
-        if view is None:
-            return []
-        root = paths.ensure_root()
-        store = paths.store_dir()
-        store.mkdir(parents=True, exist_ok=True)
-        os.chmod(store, 0o700)
+        with _MATERIALIZE_LOCK:
+            view = self.view()
+            if view is None:
+                return []
+            root = paths.ensure_root()
+            store = paths.store_dir()
+            store.mkdir(parents=True, exist_ok=True)
+            os.chmod(store, 0o700)
 
-        ledger: dict = {"accounts": view["ledger"]}
-        if replay is not None:
-            replay(ledger)
+            targets: list[tuple[Path, object]] = [
+                (paths.accounts_manifest_path(), view["manifest"]),
+                (paths.config_path(), view["config"]),
+            ]
+            targets += [(paths.store_claude_json_path(n), body)
+                        for n, body in view["claude_json"].items()]
+            targets += [(paths.shared_claude_json_path(), view["claude_shared"]),
+                        (paths.shared_mcp_clients_path(), view["mcp_clients"])]
 
-        targets: list[tuple[Path, object]] = [
-            (paths.accounts_manifest_path(), view["manifest"]),
-            (paths.config_path(), view["config"]),
-            (paths.ledger_path(), ledger),
-        ]
-        targets += [(paths.store_claude_json_path(n), body)
-                    for n, body in view["claude_json"].items()]
-        targets += [(paths.shared_claude_json_path(), view["claude_shared"]),
-                    (paths.shared_mcp_clients_path(), view["mcp_clients"])]
+            written = [str(p.relative_to(root)) for p, body in targets
+                       if _write_if_changed(p, _json_bytes(body))]
+            if ledger.replace_accounts_locked(view["ledger"], replay):
+                written.append(str(paths.ledger_path().relative_to(root)))
 
-        written = [str(p.relative_to(root)) for p, body in targets
-                   if _write_if_changed(p, _json_bytes(body))]
+            keep = {paths.store_claude_json_path(n) for n in view["claude_json"]}
+            for stale in store.glob("*.claude.json"):
+                if stale not in keep:
+                    stale.unlink(missing_ok=True)
+                    log.info("store view: removed stale capture %s", stale.name)
 
-        keep = {paths.store_claude_json_path(n) for n in view["claude_json"]}
-        for stale in store.glob("*.claude.json"):
-            if stale not in keep:
-                stale.unlink(missing_ok=True)
-                log.info("store view: removed stale capture %s", stale.name)
-
-        fleet_role.write_sentinel(self.primary())
-        return written
+            fleet_role.write_sentinel(self.primary())
+            return written
 
 
 _STORE: StoreViewStore | None = None

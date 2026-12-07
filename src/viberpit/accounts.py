@@ -133,7 +133,7 @@ class RefreshDeferred(Exception):
     def __init__(self, account: str) -> None:
         super().__init__(
             f"{account}: token refresh is deferred to the primary daemon — this "
-            f"process is a fleet worker ({fleet_role.ROLE_ENV}=worker)")
+            "host is a runner (worker role or runner-view sentinel)")
         self.account = account
 
 
@@ -543,7 +543,7 @@ def usage_for(name: str, *, allow_refresh: bool = True, path: str = "unknown") -
             token family and will refresh on its next request).
 
     On a fleet WORKER nothing is fetched at all (spec §6): the last sample the
-    primary's poller recorded is returned whatever its age (``None`` if none).
+    primary's poller recorded is returned whatever its age (an unknown snapshot if none).
     """
     try:
         provider = provider_of(name)
@@ -579,9 +579,13 @@ def usage_for(name: str, *, allow_refresh: bool = True, path: str = "unknown") -
         return None
     if fleet_role.is_worker():
         # Spec §6: a worker never fetches; the primary's poller keeps the sample fresh and
-        # the pushed view carries it, so serve it whatever its age.
+        # the pushed view carries it, so serve it whatever its age. No sample yet is
+        # "unknown", never None: the poller counts None as a failed read, and enough of
+        # those would rotate sessions off an account only the primary can judge.
         with ledger.locked_ledger() as led:
-            return ledger.last_recorded_usage(led, name)
+            last = ledger.last_recorded_usage(led, name)
+        return last if last is not None else unknown_snapshot(
+            provider, fetched_at=datetime.now(timezone.utc))
     cfg = load_config()
     retry_kw = {"max_retries": cfg.retry_max_retries, "max_total_sec": cfg.retry_max_total_sec}
     now = datetime.now(timezone.utc)

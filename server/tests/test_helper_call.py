@@ -591,6 +591,7 @@ def test_envelope_account_with_lapsed_lease_is_not_helper_ready(monkeypatch):
     from viberpit import accounts
     from server.sessions import account_auth
     _healthy_for_envelope(monkeypatch)
+    monkeypatch.setenv("VIBERPIT_DAEMON_ROLE", "worker")
     monkeypatch.setattr(accounts, "runner_uses_envelope", lambda name: True)
     monkeypatch.setattr(account_auth, "oauth_env_for", lambda name: {})
     assert helper_call.is_account_helper_ready("rocky-acct") is False
@@ -600,19 +601,36 @@ def test_envelope_account_with_valid_lease_is_helper_ready(monkeypatch):
     from viberpit import accounts
     from server.sessions import account_auth
     _healthy_for_envelope(monkeypatch)
+    monkeypatch.setenv("VIBERPIT_DAEMON_ROLE", "worker")
     monkeypatch.setattr(accounts, "runner_uses_envelope", lambda name: True)
     monkeypatch.setattr(account_auth, "oauth_env_for",
                         lambda name: {"CLAUDE_CODE_OAUTH_TOKEN": "t"})
     assert helper_call.is_account_helper_ready("rocky-acct") is True
 
 
-def test_non_envelope_account_ignores_empty_token_env(monkeypatch):
+def test_primary_account_ignores_empty_token_env(monkeypatch):
+    """The primary may launch browser-OAuth accounts with no setup-token: an empty token
+    env is not a failure there."""
     from viberpit import accounts
     from server.sessions import account_auth
     _healthy_for_envelope(monkeypatch)
+    monkeypatch.delenv("VIBERPIT_DAEMON_ROLE", raising=False)
     monkeypatch.setattr(accounts, "runner_uses_envelope", lambda name: False)
     monkeypatch.setattr(account_auth, "oauth_env_for", lambda name: {})
     assert helper_call.is_account_helper_ready("browser-oauth") is True
+
+
+def test_worker_account_without_an_envelope_is_not_helper_ready(monkeypatch):
+    """A worker launches only from envelopes: an account the edge never vended one for has
+    no credential at all, so a helper picker must skip it, not fail it "Not logged in"."""
+    from viberpit import accounts
+    from server.sessions import account_auth
+    _healthy_for_envelope(monkeypatch)
+    monkeypatch.setenv("VIBERPIT_DAEMON_ROLE", "worker")
+    monkeypatch.setattr(accounts, "runner_uses_envelope", lambda name: False)
+    monkeypatch.setattr(account_auth, "oauth_env_for",
+                        lambda name: {"CLAUDE_CODE_OAUTH_TOKEN": "t"})
+    assert helper_call.is_account_helper_ready("no-envelope") is False
 
 
 # #2953: a worker daemon wakes from a restart with every envelope-held account

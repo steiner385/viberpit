@@ -168,15 +168,25 @@ def _status(name: str) -> str | None:
         return ledger.get_status(led, name)
 
 
-def test_worker_usage_for_never_refreshes_or_flips_needs_reauth(worker):
+def test_worker_usage_for_never_refreshes_or_flips_needs_reauth(monkeypatch):
     """The read-only path #852 gave the worker's poller closure now applies to
     EVERY usage_for call in a worker process, whatever allow_refresh says."""
     with temp_env():
+        from viberpit import account_registry
+        account_registry.register_account("w", "anthropic")  # as the primary (manifest writer)
+        monkeypatch.setenv(fleet_role.ROLE_ENV, "worker")
         _seed("w", _token(-10_000, access="stale", refresh="R0"))
         with _never_refresh(), mock.patch.object(
                 accounts.oauth, "fetch_usage",
                 side_effect=AssertionError("usage fetched with an expired token")):
-            assert accounts.usage_for("w", allow_refresh=True, path="test") is None
+            snap = accounts.usage_for("w", allow_refresh=True, path="test")
+        # No sample from the primary yet is "unknown", never None: the usage poller counts a
+        # None as a failed read, and enough of them would rotate sessions off the account.
+        assert snap is not None and snap.availability == "unknown" and snap.windows == ()
+        from server.usage.poller import UsagePoller
+        poller = UsagePoller(usage_fn=lambda _n: snap)
+        poller._note_outcome("w", snap)
+        assert poller.consecutive_failures("w") == 0
         assert _status("w") != "needs-reauth"
         assert read_json(paths.slot_path("w"))["refreshToken"] == "R0"
 

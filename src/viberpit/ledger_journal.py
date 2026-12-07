@@ -95,11 +95,20 @@ class LedgerJournal:
                 os.close(fd)  # closing releases the flock
 
     def _read(self) -> tuple[list[dict], int]:
+        """The journal's records and next seq; a missing file is an empty journal.
+
+        Anything else (an unreadable or corrupt file) raises: ``append``/``ack`` would
+        otherwise overwrite pending records with an empty journal and lose them silently.
+        """
         try:
-            raw = json.loads(self._path.read_text())
-            return list(raw["records"]), int(raw["next_seq"])
-        except (OSError, ValueError, KeyError, TypeError):
+            text = self._path.read_text()
+        except FileNotFoundError:
             return [], 1
+        try:
+            raw = json.loads(text)
+            return list(raw["records"]), int(raw["next_seq"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"ledger journal {self._path.name} is corrupt") from exc
 
     def _write(self, records: list[dict], next_seq: int) -> None:
         path = self._path

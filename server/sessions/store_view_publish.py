@@ -19,8 +19,9 @@ from viberpit.store_view import VIEW_KEYS
 
 __all__ = ["SECRET_VALUE_RE", "VIEW_KEYS", "build_store_view", "scan_view_for_secrets"]
 
-#: A value that looks like credential material: an Anthropic key/token, a bearer header, a JWT.
-SECRET_VALUE_RE = re.compile(r"sk-ant-|^Bearer |^eyJ[A-Za-z0-9_-]{10,}\.")
+#: A value that looks like credential material: an Anthropic key/token, a bearer header (any
+#: case), or a JWT anywhere in the string (e.g. a URL query parameter).
+SECRET_VALUE_RE = re.compile(r"sk-ant-|^(?i:bearer) |eyJ[A-Za-z0-9_-]{10,}\.")
 
 # ``assert_no_secrets`` names the refused key as ``'accounts.json.<path>'``.
 _REFUSED_KEY_RE = re.compile(r"refusing key 'accounts\.json\.(.+)'$")

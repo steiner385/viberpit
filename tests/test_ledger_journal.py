@@ -99,3 +99,21 @@ def test_two_instances_share_one_journal_without_losing_records_or_reusing_seq(t
     assert [r["seq"] for r in b.pending()] == [2]
     b.append([{"ts": 3.0, "account": "z", "field": "status", "value": "ok"}])
     assert [r["seq"] for r in a.pending()] == [2, 3]
+
+
+def test_a_corrupt_journal_raises_instead_of_dropping_pending_records(tmp_path):
+    """Only a missing file is an empty journal: a corrupt one must fail ``append``/``ack``
+    loudly, never be overwritten with an empty journal that loses the pending records."""
+    import pytest
+
+    from viberpit import ledger_journal as lj
+    j = lj.LedgerJournal(tmp_path)
+    assert j.pending() == []                                    # missing file: empty
+    path = tmp_path / "ledger-journal.json"
+    path.write_text("{not json")
+    for call in (j.pending, lambda: j.ack(1),
+                 lambda: j.append([{"ts": 1.0, "account": "a", "field": "status",
+                                    "value": "ok"}])):
+        with pytest.raises(ValueError, match="corrupt"):
+            call()
+    assert path.read_text() == "{not json"                      # never overwritten

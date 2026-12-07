@@ -364,8 +364,8 @@ def locked_manifest() -> Iterator[Manifest]:
     """
     if not is_manifest_writer():
         raise ManifestNotWritable(
-            "this host is a runner (VIBERPIT_DAEMON_ROLE=worker); accounts.json "
-            "has a single writer (the primary host)")
+            "this host is a runner (worker role or runner-view sentinel); account "
+            "changes are made on the primary")
     root = paths.ensure_root()
     path = paths.accounts_manifest_path()
     path.parent.mkdir(parents=True, exist_ok=True)
