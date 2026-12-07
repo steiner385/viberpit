@@ -173,14 +173,16 @@ plan) has shipped, because pasted images still travel through the mount until th
    an OAuth MCP server (Settings › MCP Connected); its usage sample reaches the primary's ledger within
    30 s (`fleet.creds_sync host=rocky ledger_deltas applied=…` in the edge log); the Accounts page shows
    the same usage on both hosts.
-6. Rollback: restore `source.conf`, then remount the store and start the daemon. The local files are
-   overwritten by the mount, nothing to clean:
+6. Rollback: stop the daemon, restore `source.conf` (and remove the `VIBERPIT_ARCHIVE_HOME` line added in
+   step 2), reload, and let the mounts unit remount the store from the restored drop-in. The local files
+   are overwritten by the mount, nothing to clean:
 
    ```bash
-   ssh tony@rocky 'sudo umount -l ~/.claude-accounts 2>/dev/null; \
-     sshfs -o reconnect,ServerAliveInterval=15,ServerAliveCountMax=3 \
-       tony@100.65.135.111:/home/tony/.claude-accounts ~/.claude-accounts'
-   ssh tony@rocky 'sudo systemctl restart viberpit-mounts.service; sudo systemctl start viberpit-daemon.service'
+   ssh tony@rocky 'sudo systemctl stop viberpit-daemon.service'
+   # restore viberpit-mounts.service.d/source.conf; drop VIBERPIT_ARCHIVE_HOME from the daemon env
+   ssh tony@rocky 'sudo systemctl daemon-reload && sudo systemctl restart viberpit-mounts.service'
+   ssh tony@rocky 'findmnt -t fuse.sshfs'   # ~/.claude-accounts is a mount again
+   ssh tony@rocky 'sudo systemctl start viberpit-daemon.service'
    ```
 
 The daemon's `require-mounts.conf` drop-in keeps `Requires=viberpit-mounts.service` (`~/.claude` is still
@@ -202,21 +204,22 @@ continuously by the daemon; after it only `~/.claude` is a mount. It also needs 
 dobby. `viberpit-mounts.service` establishes them; each host's source is set in its
 `viberpit-mounts.service.d/source.conf` drop-in (`VIBERPIT_MOUNT_SOURCE_HOST`,
 `VIBERPIT_MOUNT_PATH_SOURCES`), not by the script's built-in default (`deploy/README.md` § "Remote
-mounts"). The two that matter for sessions:
+mounts"). The ones that matter for sessions:
 
 ```bash
 ssh tony@rocky 'findmnt -t fuse.sshfs'
 ```
 
-Expect at least:
+Expect at least the lines below. The `~/.claude-accounts` line exists **before the cutover only** (§4.0); on a cut-over
+host it is a local directory and must not appear, so do not remount it:
 ```
 TARGET                      SOURCE                                          FSTYPE     OPTIONS
 /home/tony/.claude-accounts tony@100.65.135.111:/home/tony/.claude-accounts fuse.sshfs rw,...
 /home/tony/.claude          tony@100.65.135.111:/home/tony/.claude          fuse.sshfs rw,...
 ```
 
-If either is missing from `findmnt`, or a read against it hangs/errors (`ls
-~/.claude-accounts/cfg` on rocky), the mount has dropped:
+If a mount that this host should have is missing from `findmnt`, or a read against it hangs/errors (`ls
+~/.claude-accounts/cfg` on rocky before the cutover), the mount has dropped:
 
 | Mount dropped | What breaks | User-visible symptom |
 |---|---|---|

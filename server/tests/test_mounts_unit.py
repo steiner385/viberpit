@@ -374,7 +374,12 @@ def test_mount_script_honours_a_path_list_without_the_account_store(tmp_path):
     state = tmp_path / "state"
     assert (state / f"mounted_{dotclaude.replace('/', '_')}").exists()
     assert (state / f"mounted_{archive.replace('/', '_')}").exists()
-    assert not list(state.glob(f"*{str(store).replace('/', '_')}*")), "sshfs touched the store"
+    # The default store path is the one the shipped script would mount; the stub records every
+    # sshfs target as opts_<key>, so its absence proves the script never passed it to sshfs.
+    default_key = "/home/tony/.claude-accounts".replace("/", "_")
+    assert not (state / f"opts_{default_key}").exists(), "sshfs was called for the account store"
+    assert not (state / f"mounted_{default_key}").exists()
+    assert not list(state.glob(f"*{str(store).replace('/', '_')}*"))
     # An empty coherent list is honoured (`-` not `:-`): .claude takes the long-cache profile.
     assert "attr_timeout=600" in _opts_for(tmp_path, dotclaude)
 
