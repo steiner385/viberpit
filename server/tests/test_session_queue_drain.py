@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from typing import Any
 import time
 from unittest.mock import patch
 
@@ -83,7 +84,7 @@ async def _make_orch(
         usage_fn=_fake_usage,
         repo_root=str(repo_root),
     )
-    all_patches = [env_patch, compose_patch, trust_patch, select_patch]
+    all_patches: list[Any] = [env_patch, compose_patch, trust_patch, select_patch]
     try:
         await orch.start()
     except BaseException:

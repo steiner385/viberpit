@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+from typing import Any
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -260,7 +261,7 @@ async def _make_orch(*, db_url: str, tmp_path, max_active_sessions: int = 5):
 
     orch = SessionOrchestrator(sdk_factory=fake_sdk_factory(), poll_interval=9999.0,
                                usage_fn=_fake_usage, repo_root=str(repo_root))
-    all_patches = [env_patch, compose_patch, trust_patch, select_patch]
+    all_patches: list[Any] = [env_patch, compose_patch, trust_patch, select_patch]
     try:
         await orch.start()
     except BaseException:
