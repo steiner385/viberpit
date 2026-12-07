@@ -72,8 +72,9 @@ class McpViewStore:
             json.dump(payload, f)
         os.replace(tmp, path)
 
-    def sync(self, bundles: Mapping[str, object], drop: Iterable[str] = ()) -> bool:
-        """Take a push from the edge; return True when the cache file was rewritten.
+    def sync(self, bundles: Mapping[str, object], drop: Iterable[str] = ()) -> frozenset[str]:
+        """Take a push from the edge; return the keys that changed (empty when the cache file
+        was not rewritten): new, public view changed, or newly dropped.
 
         Non-dict values are ignored and every bundle is reduced to its public view, so the
         cache never holds a refresh token whatever the edge sent. The file is written before
@@ -85,10 +86,12 @@ class McpViewStore:
         drop_keys = frozenset(str(k) for k in drop)
         with self._lock:
             if self._bundles == incoming and self._drop == drop_keys:
-                return False
+                return frozenset()
+            old = self._bundles or {}
+            changed = {k for k, v in incoming.items() if old.get(k) != v} | (drop_keys - self._drop)
             self._persist(incoming, drop_keys)
             self._bundles, self._drop = incoming, drop_keys
-            return True
+            return frozenset(changed)
 
     def bundles(self) -> dict[str, dict] | None:
         """A deep copy of the pushed view, or None until the first sync (fall back to the file)."""

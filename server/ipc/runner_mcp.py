@@ -20,6 +20,7 @@ Everything here blocks on dir and mount-table IO; the RPC handler threads it (#2
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 
 from server.fsmounts import Mounts
 from server.obs.logdir import is_shared_dir
@@ -36,7 +37,7 @@ def owns_account_dirs(*, mounts: Mounts | None = None) -> bool:
     return fleet_role.is_worker() and not is_shared_dir(paths.cfg_root(), mounts=mounts)
 
 
-def sync_local_dirs(*, mounts: Mounts | None = None) -> dict:
+def sync_local_dirs(*, mounts: Mounts | None = None, changed_keys: Iterable[str] = ()) -> dict:
     """Publish the pushed view into every local account dir; return the dirs' offers.
 
     ``{}`` without touching the filesystem (beyond the mount table) when the view has never
@@ -45,7 +46,9 @@ def sync_local_dirs(*, mounts: Mounts | None = None) -> dict:
     are read *before* the publish, folded with :func:`creds.merge_mcp_bundles`, then
     :func:`creds.sync_cfg_mcp_oauth` lands the view — minus the keys the dir is still ahead of
     (:func:`creds.publishable_store`), so a login is stripped only once a pushed view holds it. A dir that fails is skipped (DEBUG with traceback) so one torn file never holds the
-    others back. Never logs token values: counts only."""
+    others back. For every server named by ``changed_keys`` (bundles that arrived, changed or were
+    dropped) its ``mcp-needs-auth-cache.json`` entry is cleared in the local dirs, as the edge does
+    after a login in its own tree. Never logs token values: counts only."""
     view = runner_view()
     store = view.bundles()
     if store is None or not owns_account_dirs(mounts=mounts):
@@ -68,6 +71,12 @@ def sync_local_dirs(*, mounts: Mounts | None = None) -> dict:
                 written += 1
         except Exception:
             log.debug("runner mcp view: skipping account dir %s", cfg_dir.name, exc_info=True)
+    from server.mcp_auth import clear_needs_auth_cache, short_name
+
+    servers = sorted({short_name(k) for k in changed_keys})
+    cleared = sum(len(clear_needs_auth_cache(s)) for s in servers)
+    if cleared:
+        log.info("runner mcp view cleared needs-auth cache servers=%s dirs=%d", servers, cleared)
     if written or offers:
         log.info("runner mcp view published dirs=%d offered=%d", written, len(offers))
     return offers

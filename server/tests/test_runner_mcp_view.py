@@ -216,3 +216,20 @@ def test_a_non_list_mcp_drop_is_ignored_not_fatal(home, monkeypatch, junk):
     assert res == {"acks": {"a": 1}}
     assert runner_view().drop_keys() == frozenset()
     assert _mcp(good) == {"k": bundle}
+
+
+def test_needs_auth_cache_is_cleared_for_arrived_and_dropped_servers(home, monkeypatch):
+    _mounts(monkeypatch, LOCAL)
+    _account(home, "a", {})
+    cache = home / "cfg" / "a" / "mcp-needs-auth-cache.json"
+    cache.write_text(json.dumps({"railway|abc": {"ts": 1}, "other|def": {"ts": 2}, "kept|zzz": {"ts": 3}}))
+    app = _app()
+    bundle = {"serverName": "railway", "accessToken": "at", "expiresAt": 9e12}
+    _sync(app, mcp_bundles={"railway|abc": bundle}, mcp_drop=["other|def"])
+    assert json.loads(cache.read_text()) == {"kept|zzz": {"ts": 3}}
+    before = cache.stat().st_mtime_ns
+    cache.write_text(json.dumps({"railway|abc": {"ts": 9}}))  # re-added; an unchanged push must not touch it
+    os.utime(cache, ns=(before, before))
+    _sync(app, mcp_bundles={"railway|abc": bundle}, mcp_drop=["other|def"])
+    assert json.loads(cache.read_text()) == {"railway|abc": {"ts": 9}}
+    assert cache.stat().st_mtime_ns == before

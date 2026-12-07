@@ -33,6 +33,7 @@ answers an old edge with exactly ``{"acks": ...}``.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 
 from fastapi import FastAPI
@@ -132,8 +133,10 @@ def register_creds(app: FastAPI) -> None:
             # A malformed ``mcp_drop`` (a bool, a bare string) must not fail the sync after
             # the envelope acks were taken; anything but a list is treated as no purge keys.
             drop = p.get("mcp_drop")
-            await asyncio.to_thread(runner_view().sync, bundles, drop if isinstance(drop, list) else [])
-            offers = await asyncio.to_thread(runner_mcp.sync_local_dirs)
+            changed = await asyncio.to_thread(
+                runner_view().sync, bundles, drop if isinstance(drop, list) else [])
+            offers = await asyncio.to_thread(
+                functools.partial(runner_mcp.sync_local_dirs, changed_keys=changed))
             if offers:
                 res["mcp_offers"] = offers
         res.update(await asyncio.to_thread(_store_answer))
