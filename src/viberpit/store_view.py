@@ -150,6 +150,11 @@ class StoreViewStore:
         with self._lock:
             return self._primary
 
+    def synced_at(self) -> float | None:
+        """When the held view last arrived (epoch seconds), or None before the first sync."""
+        with self._lock:
+            return None if self._view is None else self._synced_at
+
     def is_stale(self, now: float | None = None) -> bool:
         """True until the first sync, and once the lease has lapsed."""
         with self._lock:

@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import ssl
+import time
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -150,6 +151,35 @@ def build_daemon(orchestrator=None):
     return app, orchestrator
 
 
+def boot_materialize_store_view() -> int:
+    """On a worker, write the cached primary store view into the local account store.
+
+    Runs before sessions resume so ``accounts.json`` / ``config.json`` / ``ledger.json`` /
+    ``store/`` exist before the first RPC, even if no push has landed since the restart.
+    Returns the number of files written; a primary, a missing cache, or a failure is 0 —
+    boot is never blocked by it.
+    """
+    if not fleet_role.is_worker():
+        return 0
+    try:
+        from viberpit.ledger_journal import runner_journal
+        from viberpit.store_view import runner_store_view
+        store = runner_store_view()
+        if store.view() is None:
+            return 0
+        synced = store.synced_at()
+        written = store.materialize(replay=runner_journal().replay)
+        if written:
+            age = max(0.0, time.time() - synced) if synced is not None else 0.0
+            log.info("daemon boot: runner store view materialized files=%d age_s=%.0f",
+                     len(written), age)
+        return len(written)
+    except Exception:
+        log.warning("daemon boot: materializing the cached runner store view failed",
+                    exc_info=True)
+        return 0
+
+
 async def _await_creds_lease(timeout_s: float, poll_s: float) -> None:
     """On a broker worker, wait (bounded) for the edge to renew the envelope lease.
 
@@ -177,6 +207,7 @@ async def _boot_resume_pass(orchestrator, *, creds_wait_s: float = BOOT_CREDS_WA
     """Re-arm, then auto-resume (auto-resume skips what re-arm already replayed), then
     bring parents up to date on their children — last, so a child auto-resume already
     restarted is not reported as stranded (#2910)."""
+    await asyncio.to_thread(boot_materialize_store_view)
     await _await_creds_lease(creds_wait_s, creds_poll_s)
     try:
         await orchestrator.rearm_background_tasks()
