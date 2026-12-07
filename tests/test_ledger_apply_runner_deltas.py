@@ -88,3 +88,38 @@ def test_ignored_field_counted_above_after_seq():
     _, stats = ledger.apply_runner_deltas(led, [rec(5, "nickname", "x")], current_generations={},
                                           after_seq=0, now_ts=0)
     assert stats["ignored_field"] == 1 and "nickname" not in led["accounts"]["a"]
+
+
+def test_malformed_records_are_skipped_and_counted_never_raise():
+    led = {"accounts": {"a": {"status": "ok", "reservationUntil": 5.0}}}
+    snapshot = {"accounts": {"a": {"status": "ok", "reservationUntil": 5.0}}}
+    bad = [
+        {"ts": 1.0, "account": "a", "field": "status", "value": "ok"},            # no seq
+        "not-a-dict",
+        {"seq": True, "ts": 1.0, "account": "a", "field": "status", "value": "ok"},
+        {"seq": 11, "ts": 1.0, "account": "a", "value": "ok"},                    # no field
+        {"seq": 12, "ts": 1.0, "field": "status", "value": "ok"},                 # no account
+        {"seq": 13, "ts": 1.0, "account": "", "field": "status", "value": "ok"},
+        {"seq": 14, "ts": 1.0, "account": "a", "field": "status"},                # no value
+        {"seq": 15, "account": "a", "field": "reservationUntil", "value": 1.0, "ts": None},
+        rec(16, "reservationUntil", "soon"),
+        rec(17, "status", ["ok"]),
+        rec(18, "status", "ok", ts=None),
+        rec(19, "status", "ok", ts="late"),
+        rec(20, "usage", "blob"),
+        rec(21, "usageFetchFails", "many"),
+        rec(22, "usageFetchFails", 1, ts="x"),
+        rec(23, "usage", {"fetched_at": 5}),
+    ]
+    hi, stats = ledger.apply_runner_deltas(led, bad, current_generations={}, after_seq=10, now_ts=0)
+    assert led == snapshot
+    # reservationUntil with ts=None is well-formed (ts unused), but 1.0 < 5.0 so it is a no-op
+    assert stats == {"applied": 0, "skipped_seq": 0, "ignored_field": 15, "stale_generation": 0}
+    assert hi == 23
+
+
+def test_old_seq_wins_over_malformed_body():
+    led = {"accounts": {}}
+    hi, stats = ledger.apply_runner_deltas(led, [{"seq": 1, "field": 7}], current_generations={},
+                                           after_seq=5, now_ts=0)
+    assert hi == 5 and stats["skipped_seq"] == 1 and stats["ignored_field"] == 0

@@ -4,6 +4,7 @@ import copy
 import fcntl
 import json
 import logging
+import math
 import os
 import tempfile
 import time
@@ -608,6 +609,30 @@ def _set_or_delete(acct: dict, field: str, value) -> None:
         acct[field] = value
 
 
+def _is_num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _well_formed(r: dict) -> bool:
+    """Type-check a runner record's ``account``/``field``/``value``/``ts`` (``seq`` is checked
+    by the caller). Runner journals are remote input: a bad record must be skipped, not raise."""
+    account, field = r.get("account"), r.get("field")
+    if not (isinstance(account, str) and account and isinstance(field, str)):
+        return False
+    if "value" not in r:
+        return False
+    value = r["value"]
+    if field == "usage":
+        return value is None or isinstance(value, dict)
+    if field == "status":
+        return (value is None or isinstance(value, str)) and _is_num(r.get("ts"))
+    if field == "reservationUntil":
+        return value is None or _is_num(value)
+    if field in _BACKOFF_FIELDS:
+        return (value is None or _is_num(value)) and _is_num(r.get("ts"))
+    return True
+
+
 def apply_runner_deltas(
     led: dict, records: list[dict], *, current_generations: Mapping[str, int],
     after_seq: int, now_ts: float,
@@ -625,16 +650,18 @@ def apply_runner_deltas(
     highest = after_seq
     accounts = led.setdefault("accounts", {})
     for r in records:
-        seq = r["seq"]
+        seq = r.get("seq") if isinstance(r, dict) else None
+        if not isinstance(seq, int) or isinstance(seq, bool):
+            stats["ignored_field"] += 1
+            continue
         highest = max(highest, seq)
         if seq <= after_seq:
             stats["skipped_seq"] += 1
             continue
-        field = r["field"]
-        if field not in WORKER_WRITABLE_FIELDS:
+        if r.get("field") not in WORKER_WRITABLE_FIELDS or not _well_formed(r):
             stats["ignored_field"] += 1
             continue
-        name, value, ts = r["account"], r["value"], r["ts"]
+        field, name, value, ts = r["field"], r["account"], r["value"], r.get("ts")
         acct = accounts.get(name) or {}
         outcome = "applied"
         if field == "reservationUntil":
@@ -656,8 +683,11 @@ def apply_runner_deltas(
                 outcome = "stale_generation"
             elif ts < acct.get("statusTs", float("-inf")):
                 outcome = "noop"
-        elif ts < acct.get("backoffTs", float("-inf")):  # _BACKOFF_FIELDS
-            outcome = "noop"
+        elif field in _BACKOFF_FIELDS:
+            if ts < acct.get("backoffTs", float("-inf")):
+                outcome = "noop"
+        else:
+            outcome = "ignored_field"
         if outcome == "applied":
             acct = _acct(led, name)
             _set_or_delete(acct, field, value)
