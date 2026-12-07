@@ -25,10 +25,16 @@ SECRET_VALUE_RE = re.compile(r"sk-ant-|^(?i:bearer) |eyJ[A-Za-z0-9_-]{10,}\.")
 
 # ``assert_no_secrets`` names the refused key as ``'accounts.json.<path>'``.
 _REFUSED_KEY_RE = re.compile(r"refusing key 'accounts\.json\.(.+)'$")
-# Files whose *keys* are owned by ViberPit: the manifest's key-marker rule covers them.
-_KEY_SCANNED = ("manifest", "config", "ledger", "mcp_clients")
-# Claude's own ``.claude.json`` shapes carry token-like keys (``maxTokens``): scan values.
-_VALUE_SCANNED = ("claude_json", "claude_shared")
+# Files whose *keys* are ViberPit-owned and secret-free by construction (the manifest is
+# already ``assert_no_secrets``-checked on every write): the key-marker rule covers them.
+_KEY_SCANNED = ("manifest", "config")
+# Everything else is scanned by VALUE (:data:`SECRET_VALUE_RE` over every string), because its
+# keys legitimately contain the markers: Claude's ``.claude.json`` shapes carry ``maxTokens``;
+# the ledger (a usage cache that holds no secret values) carries ``slotRefreshRejected``; and an
+# MCP client registration -- already stripped of its secret-bearing keys by ``_redact_clients``
+# -- carries ``token_endpoint_auth_method``. A key-marker scan there would withhold every real
+# view.
+_VALUE_SCANNED = ("ledger", "claude_json", "claude_shared", "mcp_clients")
 
 
 def _read_obj(path: Path) -> dict:
@@ -86,8 +92,10 @@ def _secret_values(node: Any, path: str) -> list[str]:
 def scan_view_for_secrets(view: Mapping) -> list[str]:
     """Key paths in *view* that look like credential material; ``[]`` when it may ride.
 
-    Never returns a value: a key-marker hit (``account_registry.assert_no_secrets``) is the
-    refused key's dotted path, a value hit (:data:`SECRET_VALUE_RE`) likewise.
+    ``manifest``/``config`` get the key-marker scan (``account_registry.assert_no_secrets``);
+    the ledger, MCP clients and ``.claude.json`` captures get the value scan
+    (:data:`SECRET_VALUE_RE`) -- see :data:`_VALUE_SCANNED` for why. Never returns a value:
+    each hit is the offending key's dotted path.
     """
     hits: list[str] = []
     for key in _KEY_SCANNED:
