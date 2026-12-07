@@ -18,6 +18,17 @@ each Remote-Control-ready account's claude.ai access token + org UUID. They go t
 held, so new Remote Control launches fail closed. A malformed entry is skipped, never failing
 the sync. The daemon answers ``rc_acks`` when it holds any, then tells the orchestrator
 (``remote_control_credentials_synced``) so live Remote Control sessions get the new token.
+
+Runner-local account store: the push may carry ``store_view`` (the primary's non-secret store
+view, sent only when the digest the runner last answered differs) with ``primary`` (the edge's
+hostname), and ``ledger_acked_seq`` (the highest ledger-journal seq the primary has applied).
+A worker caches the view in :func:`~viberpit.store_view.runner_store_view` and materializes it
+into ``root()`` with its pending journal replayed on top — before the MCP block, so
+``runner_mcp.sync_local_dirs`` sees the local tree — and drops the acked journal records. A
+malformed view is a WARNING that skips the view, never the acks; a non-worker host ignores it.
+After the MCP block it answers ``store_digest`` (the view it holds) and ``ledger_deltas`` (its
+pending journal records), each only when there is one: a worker that never received a view
+answers an old edge with exactly ``{"acks": ...}``.
 """
 from __future__ import annotations
 
@@ -28,8 +39,10 @@ from fastapi import FastAPI
 
 from server.ipc import runner_mcp
 from server.ipc.daemon import register_rpc
-from viberpit import credential_envelope
+from viberpit import credential_envelope, fleet_role
+from viberpit.ledger_journal import runner_journal
 from viberpit.mcp_view_store import runner_view
+from viberpit.store_view import runner_store_view
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +65,41 @@ def _rc_envelopes(raw: object) -> list[credential_envelope.Envelope]:
     return out
 
 
+def _take_store_view(p: dict, lease_s: float) -> None:
+    """Cache + materialize a pushed store view and drop the journal records the edge acked.
+    Blocking file IO: the handler runs it in a thread."""
+    view = p.get("store_view")
+    if isinstance(view, dict):
+        if not fleet_role.is_worker():
+            log.warning("creds_sync: store view ignored; this host is not a worker")
+        else:
+            try:
+                runner_store_view().sync(view, lease_s, primary=str(p.get("primary") or ""))
+                files = runner_store_view().materialize(replay=runner_journal().replay)
+            except ValueError as exc:  # the message names the key path, never a value
+                log.warning("creds_sync: store view rejected: %s", exc)
+            except OSError:  # a full/readonly disk must not cost the envelope acks
+                log.warning("creds_sync: store view not materialized", exc_info=True)
+            else:
+                if files:
+                    log.info("runner store view materialized files=%d", len(files))
+    acked = p.get("ledger_acked_seq")
+    if isinstance(acked, int) and not isinstance(acked, bool):
+        runner_journal().ack(acked)
+
+
+def _store_answer() -> dict:
+    """``store_digest`` / ``ledger_deltas`` for the reply, each only when there is one."""
+    out: dict = {}
+    held = runner_store_view().held_digest()
+    if held is not None:
+        out["store_digest"] = held
+    pending = runner_journal().pending()
+    if pending:
+        out["ledger_deltas"] = pending
+    return out
+
+
 def register_creds(app: FastAPI) -> None:
     async def creds_sync(p: dict) -> dict:
         envelopes = [credential_envelope.Envelope.from_dict(e) for e in p.get("envelopes", [])]
@@ -66,6 +114,7 @@ def register_creds(app: FastAPI) -> None:
         synced = getattr(orchestrator, "remote_control_credentials_synced", None)
         if callable(synced):
             synced()
+        await asyncio.to_thread(_take_store_view, p, lease_s)
         bundles = p.get("mcp_bundles")
         if isinstance(bundles, dict):
             # A malformed ``mcp_drop`` (a bool, a bare string) must not fail the sync after
@@ -75,6 +124,7 @@ def register_creds(app: FastAPI) -> None:
             offers = await asyncio.to_thread(runner_mcp.sync_local_dirs)
             if offers:
                 res["mcp_offers"] = offers
+        res.update(await asyncio.to_thread(_store_answer))
         return res
 
     register_rpc(app, "creds_sync", creds_sync)
