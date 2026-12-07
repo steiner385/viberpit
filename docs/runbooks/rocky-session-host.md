@@ -159,7 +159,8 @@ plan) has shipped, because pasted images still travel through the mount until th
 1. `systemctl stop viberpit-daemon.service` on rocky (drains; nothing to drain by precondition).
 2. Edit `viberpit-mounts.service.d/source.conf`: `VIBERPIT_MOUNT_PATHS` lists every default path
    **except** `/home/tony/.claude-accounts`; `VIBERPIT_MOUNT_COHERENT_PATHS=` (empty). Also set
-   `VIBERPIT_ARCHIVE_HOME=/mnt/hdd-storage/ccswitch-archives` in the worker's daemon env: the local root
+   `VIBERPIT_ARCHIVE_HOME=<archive dir>` in the worker's daemon env (the value is the symlink target
+   `readlink ~/.claude-accounts/archive` prints on the primary, under `/mnt/hdd-storage`): the local root
    has no `archive` symlink.
 3. `fusermount -u ~/.claude-accounts`; `mkdir -m 0700 ~/.claude-accounts` if the mountpoint dir vanished
    with the mount; `findmnt -T ~/.claude-accounts` must show the root fs.
