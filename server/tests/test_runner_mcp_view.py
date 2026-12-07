@@ -233,3 +233,22 @@ def test_needs_auth_cache_is_cleared_for_arrived_and_dropped_servers(home, monke
     _sync(app, mcp_bundles={"railway|abc": bundle}, mcp_drop=["other|def"])
     assert json.loads(cache.read_text()) == {"railway|abc": {"ts": 9}}
     assert cache.stat().st_mtime_ns == before
+
+
+def test_needs_auth_clear_failure_does_not_lose_offers_or_other_servers(home, monkeypatch):
+    _mounts(monkeypatch, LOCAL)
+    login = {"accessToken": "d", "refreshToken": "MCP-REFRESH-SECRET", "expiresAt": 9e12}
+    _account(home, "a", {"mine|1": login})
+    cleared = []
+
+    def clear(server):
+        if server.startswith("bad"):
+            raise OSError("read-only")
+        cleared.append(server)
+        return ["a"]
+
+    monkeypatch.setattr("server.mcp_auth.clear_needs_auth_cache", clear)
+    res = _sync(_app(), mcp_bundles={"bad|1": {"accessToken": "x"}, "good|2": {"accessToken": "y"}},
+                mcp_drop=[])
+    assert "mine|1" in res["mcp_offers"]
+    assert cleared == ["good|2"]

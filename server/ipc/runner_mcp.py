@@ -71,12 +71,18 @@ def sync_local_dirs(*, mounts: Mounts | None = None, changed_keys: Iterable[str]
                 written += 1
         except Exception:
             log.debug("runner mcp view: skipping account dir %s", cfg_dir.name, exc_info=True)
-    from server.mcp_auth import clear_needs_auth_cache, short_name
+    if changed_keys:
+        from server.mcp_auth import clear_needs_auth_cache, short_name
 
-    servers = sorted({short_name(k) for k in changed_keys})
-    cleared = sum(len(clear_needs_auth_cache(s)) for s in servers)
-    if cleared:
-        log.info("runner mcp view cleared needs-auth cache servers=%s dirs=%d", servers, cleared)
+        servers = sorted({short_name(k) for k in changed_keys})
+        cleared: set[str] = set()
+        for server in servers:
+            try:
+                cleared.update(clear_needs_auth_cache(server))
+            except Exception:
+                log.debug("runner mcp view: needs-auth clear failed server=%s", server, exc_info=True)
+        if cleared:
+            log.info("runner mcp view cleared needs-auth cache servers=%s dirs=%d", servers, len(cleared))
     if written or offers:
         log.info("runner mcp view published dirs=%d offered=%d", written, len(offers))
     return offers
