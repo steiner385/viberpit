@@ -1,5 +1,7 @@
 import asyncio
-from server.sessions.claude_driver import ClaudeAgentDriver
+import pytest
+from server.sessions.claude_driver import ClaudeAgentDriver, TYPED_REPLY_NOTE
+from server.sessions.orphaned_asks import QUESTION_MODE_AUTOPILOT
 from server.sessions.permissions import PermissionRegistry
 from server.sessions.events import TurnEnd, Status, Title, QueueUpdate, UserMessage, ErrorEvent
 import server.sessions.events as ev
@@ -1431,8 +1433,31 @@ def test_askuserquestion_chat_framing():
         assert isinstance(result, PermissionResultDeny)
         assert "[User wants to discuss rather than pick an option]" in result.message
         assert "why are you asking this?" in result.message
+        assert TYPED_REPLY_NOTE in result.message
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["freeform", "chat"])
+def test_typed_answer_asks_for_a_visible_reply(mode):
+    """A typed answer can be a question ("why are we revoking access?"). The model
+    once answered it only in thinking — collapsed in the UI — then re-asked "Given
+    that, …" (session 912f7ba5). The framing tells it the reply must be visible."""
+    msg = ClaudeAgentDriver._format_answer_message("Start with Railway?",
+                                                   ["why are we revoking access?"], mode)
+    assert msg.endswith(TYPED_REPLY_NOTE)
+    assert "thinking" in TYPED_REPLY_NOTE
+
+
+@pytest.mark.parametrize("mode", ["option", QUESTION_MODE_AUTOPILOT])
+def test_picked_answer_carries_no_reply_note(mode):
+    msg = ClaudeAgentDriver._format_answer_message("Favourite?", ["Option A"], mode)
+    assert TYPED_REPLY_NOTE not in msg
+
+
+def test_multi_question_typed_answer_appends_reply_note_once():
+    assert ClaudeAgentDriver._typed_reply_note(["option", "freeform", "freeform"]) == [TYPED_REPLY_NOTE]
+    assert ClaudeAgentDriver._typed_reply_note(["option", QUESTION_MODE_AUTOPILOT]) == []
 
 
 def test_queue_wire_includes_images_for_queued_prompt():
