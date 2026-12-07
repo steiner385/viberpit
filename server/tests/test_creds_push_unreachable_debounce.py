@@ -36,7 +36,11 @@ def _refused():
 
 
 @pytest.fixture
-def push(monkeypatch):
+def push(monkeypatch, tmp_path):
+    # push_credentials -> build_store_view() reads the account store; pin it to an empty
+    # per-test root so the INFO/WARNING counts below never depend on what an earlier test
+    # left in the shared per-worker root (e.g. a ledger field that withholds the view).
+    monkeypatch.setenv("VIBERPIT_HOME", str(tmp_path / "home"))
     env = ce.Envelope("a", "setup_token", "tok", None, 2)
     monkeypatch.setattr("server.sessions.claude_authority.mint_envelopes", lambda names: [env])
     monkeypatch.setattr("viberpit.accounts._anthropic_account_names", lambda: ["a"])
