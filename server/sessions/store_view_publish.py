@@ -55,8 +55,21 @@ def build_store_view() -> dict:
         "ledger": ledger.read_ledger().get("accounts", {}),
         "claude_json": claude_json,
         "claude_shared": _read_obj(paths.shared_claude_json_path()),
-        "mcp_clients": _read_obj(paths.shared_mcp_clients_path()),
+        "mcp_clients": _redact_clients(_read_obj(paths.shared_mcp_clients_path())),
     }
+
+
+def _secret_client_key(key: str) -> bool:
+    return key in ("client_secret", "registration_access_token") or key.endswith(
+        ("_secret", "_token"))
+
+
+def _redact_clients(clients: dict) -> dict:
+    """Each MCP client registration without its secret-bearing keys. A worker never starts an
+    OAuth flow, so it needs the registration metadata at most — never a ``client_secret``."""
+    return {issuer: ({k: v for k, v in entry.items() if not _secret_client_key(str(k))}
+                     if isinstance(entry, dict) else entry)
+            for issuer, entry in clients.items()}
 
 
 def _secret_values(node: Any, path: str) -> list[str]:

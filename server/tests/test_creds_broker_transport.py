@@ -487,6 +487,21 @@ def test_a_restarted_runner_journal_is_applied_not_skipped(monkeypatch, caplog):
     assert runner_ledger_seqs.load() == {"r1": 2}
 
 
+def test_a_corrupt_seqs_file_still_pushes_envelopes(monkeypatch, caplog):
+    """One bad watermark file must not cost every runner its lease: it reads as ``{}``."""
+    from viberpit import paths
+    _mint_one(monkeypatch)
+    monkeypatch.setattr("viberpit.creds.read_shared_mcp", dict)
+    paths.store_dir().mkdir(parents=True, exist_ok=True)
+    (paths.store_dir() / "runner-ledger-seqs.json").write_text("{corrupt")
+    ok = _Runner(extra={"ledger_deltas": [_delta(1)]})
+    with caplog.at_level(logging.WARNING):
+        out = _push(_fleet({"dobby": _Runner(), "r1": ok}))
+    assert out == {"r1": {"a": 2}}
+    assert "ledger_acked_seq" not in ok.calls[0][2]
+    assert "runner ledger seqs unreadable" in caplog.text
+
+
 def test_a_runner_without_store_fields_leaves_the_edge_as_before(monkeypatch):
     from viberpit import ledger
     from server.sessions import runner_ledger_seqs
@@ -583,6 +598,46 @@ def test_creds_sync_rpc_replays_pending_journal_over_the_view(tmp_path, monkeypa
                                 "store_view": _primary_view(config={"rotation": "y"})}))
         assert ledger.read_ledger()["accounts"]["a"]["status"] == "needs-reauth"
         assert [r["field"] for r in res["ledger_deltas"]] == ["status"]
+    finally:
+        ce.reset_runner_store()
+
+
+def test_creds_sync_rpc_acks_before_replaying_so_an_applied_record_does_not_stick(
+        tmp_path, monkeypatch):
+    """The worker journals ``needs-reauth``; the primary applies it, then changes the status
+    back to ``ok``. The next push acks the record AND carries the ``ok`` view: the ack must
+    drop the record before the replay, or the stale value is replayed over the new view."""
+    from viberpit import ledger
+    sync = _worker_rpc(tmp_path, monkeypatch)
+    try:
+        asyncio.run(sync({"envelopes": [], "lease_s": 60, "store_view": _primary_view()}))
+        lj.runner_journal().append([_delta(0, value=1.0)] * 4)       # seqs 1-4
+        with ledger.locked_ledger() as led:
+            led["accounts"]["a"]["status"] = "needs-reauth"           # seq 5
+        assert [r["seq"] for r in lj.runner_journal().pending()][-1] == 5
+        res = asyncio.run(sync({"envelopes": [], "lease_s": 60, "ledger_acked_seq": 5,
+                                "store_view": _primary_view(status="ok", config={"r": 2})}))
+        assert ledger.read_ledger()["accounts"]["a"]["status"] == "ok"
+        assert "ledger_deltas" not in res
+    finally:
+        ce.reset_runner_store()
+
+
+def test_creds_sync_rpc_keeps_the_acks_when_the_journal_is_unreadable(
+        tmp_path, monkeypatch, caplog):
+    sync = _worker_rpc(tmp_path, monkeypatch)
+
+    def boom(*a, **kw):
+        raise ValueError("journal corrupt")
+    monkeypatch.setattr(lj.LedgerJournal, "ack", boom)
+    monkeypatch.setattr(lj.LedgerJournal, "pending", boom)
+    try:
+        with caplog.at_level(logging.WARNING):
+            res = asyncio.run(sync({"envelopes": [_wire(gen=3)], "lease_s": 60,
+                                    "ledger_acked_seq": 1}))
+        assert res == {"acks": {"a": 3}}
+        assert "ledger journal ack failed" in caplog.text
+        assert "ledger journal unreadable" in caplog.text
     finally:
         ce.reset_runner_store()
 

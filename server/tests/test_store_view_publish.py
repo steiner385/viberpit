@@ -56,3 +56,18 @@ def test_scan_walks_lists_and_flags_api_keys_and_jwts():
     assert pub.SECRET_VALUE_RE.search("not Bearer at start") is None
     keyed = dict(view, claude_json={}, claude_shared={}, ledger={"a": {"refreshToken": "x"}})
     assert pub.scan_view_for_secrets(keyed) == ["ledger.a.refreshToken"]
+
+
+def test_mcp_client_secrets_are_redacted_so_the_view_still_ships():
+    with temp_env():
+        from viberpit import paths
+        from server.sessions import store_view_publish as pub
+        paths.store_dir().mkdir(parents=True, exist_ok=True)
+        paths.shared_mcp_clients_path().write_text(json.dumps({"https://issuer/": {
+            "client_id": "c", "client_secret": "s3cret", "registration_access_token": "rat",
+            "other_secret": "x", "id_token": "y", "redirect_uris": ["http://localhost/cb"]}}))
+        view = pub.build_store_view()
+        assert view["mcp_clients"] == {"https://issuer/": {
+            "client_id": "c", "redirect_uris": ["http://localhost/cb"]}}
+        assert pub.scan_view_for_secrets(view) == []
+        assert "s3cret" not in json.dumps(view)

@@ -7,9 +7,12 @@ atomically.
 from __future__ import annotations
 
 import json
+import logging
 
 from viberpit import paths
 from viberpit.creds import write_json_secure
+
+log = logging.getLogger(__name__)
 
 
 def _path():
@@ -17,10 +20,20 @@ def _path():
 
 
 def load() -> dict[str, int]:
+    """The persisted watermarks, or ``{}`` when the file is absent or unreadable. A corrupt
+    file is a WARNING, never an error: starting over at 0 only re-applies runner deltas, which
+    the per-field merge makes harmless, whereas raising would stop the whole credential push."""
     path = _path()
     if not path.exists():
         return {}
-    return {str(h): int(s) for h, s in json.loads(path.read_text()).items()}
+    try:
+        raw = json.loads(path.read_text())
+        if not isinstance(raw, dict):
+            raise ValueError("not a JSON object")
+        return {str(h): int(s) for h, s in raw.items()}
+    except (OSError, ValueError, TypeError):
+        log.warning("runner ledger seqs unreadable; starting from 0 path=%s", path, exc_info=True)
+        return {}
 
 
 def save(seqs: dict[str, int]) -> None:

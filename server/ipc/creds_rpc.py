@@ -22,11 +22,11 @@ the sync. The daemon answers ``rc_acks`` when it holds any, then tells the orche
 Runner-local account store: the push may carry ``store_view`` (the primary's non-secret store
 view, sent only when the digest the runner last answered differs) with ``primary`` (the edge's
 hostname), and ``ledger_acked_seq`` (the highest ledger-journal seq the primary has applied).
-A worker caches the view in :func:`~viberpit.store_view.runner_store_view` and materializes it
-into ``root()`` with its pending journal replayed on top — before the MCP block, so
-``runner_mcp.sync_local_dirs`` sees the local tree — and drops the acked journal records. A
-malformed view is a WARNING that skips the view, never the acks; a non-worker host ignores it.
-After the MCP block it answers ``store_digest`` (the view it holds) and ``ledger_deltas`` (its
+A worker first drops the journal records the edge acked, then caches the view in
+:func:`~viberpit.store_view.runner_store_view` and materializes it into ``root()`` with the
+still-unacked records replayed on top — before the MCP block, so ``runner_mcp.sync_local_dirs``
+sees the local tree. A malformed view (or a journal/disk fault) is a WARNING that skips that
+part, never the acks; a non-worker host ignores the view. After the MCP block it answers ``store_digest`` (the view it holds) and ``ledger_deltas`` (its
 pending journal records), each only when there is one: a worker that never received a view
 answers an old edge with exactly ``{"acks": ...}``.
 """
@@ -66,35 +66,47 @@ def _rc_envelopes(raw: object) -> list[credential_envelope.Envelope]:
 
 
 def _take_store_view(p: dict, lease_s: float) -> None:
-    """Cache + materialize a pushed store view and drop the journal records the edge acked.
-    Blocking file IO: the handler runs it in a thread."""
-    view = p.get("store_view")
-    if isinstance(view, dict):
-        if not fleet_role.is_worker():
-            log.warning("creds_sync: store view ignored; this host is not a worker")
-        else:
-            try:
-                runner_store_view().sync(view, lease_s, primary=str(p.get("primary") or ""))
-                files = runner_store_view().materialize(replay=runner_journal().replay)
-            except ValueError as exc:  # the message names the key path, never a value
-                log.warning("creds_sync: store view rejected: %s", exc)
-            except OSError:  # a full/readonly disk must not cost the envelope acks
-                log.warning("creds_sync: store view not materialized", exc_info=True)
-            else:
-                if files:
-                    log.info("runner store view materialized files=%d", len(files))
+    """Drop the journal records the edge acked, then cache + materialize a pushed store view
+    with the still-unacked records replayed on top. The ack comes first: a record the primary
+    has already applied must not be replayed over the (newer) value the view carries.
+    Blocking file IO: the handler runs it in a thread. Never raises — the envelope acks are
+    already taken."""
     acked = p.get("ledger_acked_seq")
     if isinstance(acked, int) and not isinstance(acked, bool):
-        runner_journal().ack(acked)
+        try:
+            runner_journal().ack(acked)
+        except Exception:  # noqa: BLE001 — a journal fault must not fail the sync
+            log.warning("creds_sync: ledger journal ack failed", exc_info=True)
+    view = p.get("store_view")
+    if not isinstance(view, dict):
+        return
+    if not fleet_role.is_worker():
+        log.warning("creds_sync: store view ignored; this host is not a worker")
+        return
+    try:
+        runner_store_view().sync(view, lease_s, primary=str(p.get("primary") or ""))
+        files = runner_store_view().materialize(replay=runner_journal().replay)
+    except ValueError as exc:  # the message names the key path, never a value
+        log.warning("creds_sync: store view rejected: %s", exc)
+    except Exception:  # noqa: BLE001 — a full/readonly disk must not cost the envelope acks
+        log.warning("creds_sync: store view not materialized", exc_info=True)
+    else:
+        if files:
+            log.info("runner store view materialized files=%d", len(files))
 
 
 def _store_answer() -> dict:
-    """``store_digest`` / ``ledger_deltas`` for the reply, each only when there is one."""
+    """``store_digest`` / ``ledger_deltas`` for the reply, each only when there is one.
+    Never raises: a journal that cannot be read costs the reply its deltas only."""
     out: dict = {}
     held = runner_store_view().held_digest()
     if held is not None:
         out["store_digest"] = held
-    pending = runner_journal().pending()
+    try:
+        pending = runner_journal().pending()
+    except Exception:  # noqa: BLE001 — a journal fault must not fail the sync
+        log.warning("creds_sync: ledger journal unreadable; no ledger_deltas", exc_info=True)
+        pending = []
     if pending:
         out["ledger_deltas"] = pending
     return out
