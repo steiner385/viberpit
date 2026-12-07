@@ -22,6 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from server.remote_sessions import listing, service as rs
+from server.sessions.claude_driver import TYPED_REPLY_NOTE
 from server.remote_sessions.client import (KIND_AUTH, KIND_BAD_SHAPE, KIND_HTTP,
                                            KIND_NOT_FOUND, KIND_RATE_LIMITED, KIND_TRANSPORT,
                                            Credentials, SessionsApiClient, UpstreamError)
@@ -852,7 +853,8 @@ async def test_answer_question_waits_for_every_question_then_sends_once() -> Non
     assert inner["message"].splitlines() == [
         "[User answered via the question UI]",
         "- Which color? → red",
-        "- Which size? → (in their own words) my own"]
+        "- Which size? → (in their own words) my own",
+        TYPED_REPLY_NOTE]
     await svc.aclose()
 
 

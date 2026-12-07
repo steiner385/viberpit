@@ -1225,7 +1225,8 @@ class RemoteSessionsService:
             body = _D._format_answer_message(texts[0], *ask.answers[0])
         else:
             body = "\n".join(["[User answered via the question UI]"] + [
-                _D._format_answer_line(texts[i], *ask.answers[i]) for i in range(len(texts))])
+                _D._format_answer_line(texts[i], *ask.answers[i]) for i in range(len(texts))]
+                + _D._typed_reply_note(mode for _, mode in ask.answers.values()))
         try:
             await self._send_control_response(w, ask, {"behavior": "deny", "message": body})
         except RemoteSessionsError:

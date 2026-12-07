@@ -12,7 +12,7 @@ import logging
 import os
 import time
 import uuid
-from typing import AsyncIterator, Awaitable, Callable
+from typing import AsyncIterator, Awaitable, Callable, Iterable
 from claude_agent_sdk import (AssistantMessage, PermissionResultAllow, PermissionResultDeny,
                               ResultMessage, SystemMessage, TaskStartedMessage, TaskUpdatedMessage,
                               TaskNotificationMessage, TERMINAL_TASK_STATUSES)
@@ -73,6 +73,17 @@ from .transcript_repair import (INTERRUPT_TEXT, RESTART_INTERRUPT_TEXT, find_tra
 from .types import ASSISTANT_KIND, is_assistant_kind
 
 _IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+
+# A typed answer to an AskUserQuestion card ("Write a response" / "Chat about
+# this") is often a question or pushback, not a choice. Read as "an answer", the
+# model once replied only in its thinking — collapsed in the UI — and re-asked
+# "Given that, …", leaving the user to guess what "that" was (session 912f7ba5).
+_TYPED_ANSWER_MODES = frozenset({"freeform", "chat"})
+TYPED_REPLY_NOTE = (
+    "(The user typed this rather than picking an option. If it asks a question or "
+    "pushes back, answer it in a visible reply before asking anything else — the user "
+    "cannot see your thinking, so never refer back to reasoning you did not write out.)"
+)
 
 log = logging.getLogger(__name__)
 
@@ -982,15 +993,20 @@ class ClaudeAgentDriver:
         return {"label": str(opt)}
 
     @staticmethod
+    def _typed_reply_note(modes: Iterable[str]) -> list[str]:
+        """The trailing reply note, once, when any answer was typed (not a pick)."""
+        return [TYPED_REPLY_NOTE] if any(m in _TYPED_ANSWER_MODES for m in modes) else []
+
+    @staticmethod
     def _format_answer_message(q_text: str, selected: list[str], mode: str) -> str:
         """Single-question deny-message body, framed by answer mode."""
         answer_str = ", ".join(selected)
         if mode == QUESTION_MODE_AUTOPILOT:
             return f"{AUTOPILOT_ANSWER_PREFIX} {q_text} → {answer_str}"
         if mode == "chat":
-            return f"[User wants to discuss rather than pick an option] {answer_str}"
+            return f"[User wants to discuss rather than pick an option] {answer_str}\n{TYPED_REPLY_NOTE}"
         if mode == "freeform":
-            return f"[User answered in their own words] {q_text} → {answer_str}"
+            return f"[User answered in their own words] {q_text} → {answer_str}\n{TYPED_REPLY_NOTE}"
         return f"[User answered via the question UI] {q_text} → {answer_str}"
 
     @staticmethod
@@ -1111,6 +1127,7 @@ class ClaudeAgentDriver:
                 else:
                     selected, mode = answer
                     lines.append(self._format_answer_line(q_text, selected, mode))
+            lines += self._typed_reply_note(a[1] for a in answers if a is not None)
             msg = "\n".join(lines)
 
         return PermissionResultDeny(message=msg)
