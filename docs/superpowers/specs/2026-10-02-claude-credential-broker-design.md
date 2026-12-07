@@ -184,11 +184,11 @@ scope; they stay on the hdd-storage mount, which is not credential-bearing).
 - [ ] No process other than the primary daemon on dobby holds or rotates an
       Anthropic refresh token; `grep` confirms no runner code path reads a
       `*.cred.json` slot.
-- [ ] Rocky runs sessions with `~/.claude-accounts` unmounted.
+- [x] Rocky runs sessions with `~/.claude-accounts` unmounted — code shipped (runner-local account store, 2026-12-07); cutover per rocky runbook §4.0
 - [ ] A token rotated on dobby is usable on rocky within one probe interval.
 - [ ] A silent edge stops a runner from launching new sessions after the lease
       lapses, and does not kill running ones.
-- [ ] Runbook §1/§4 describe the no-mount runner; the remount recipe is gone.
+- [x] Runbook §1/§4 describe the no-mount runner; the remount recipe is gone — code shipped (runner-local account store, 2026-12-07); cutover per rocky runbook §4.0
 
 ## Risks
 

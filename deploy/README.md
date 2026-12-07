@@ -1255,6 +1255,14 @@ hostname: `VIBERPIT_MOUNT_SOURCE_HOST` (default source, `user@host`),
 and `VIBERPIT_MOUNT_COHERENT_PATHS`. Moving the primary to another host is
 [the primary host migration runbook](../docs/runbooks/primary-host-migration.md).
 
+After the runner-local account store cutover
+([rocky runbook §4.0](../docs/runbooks/rocky-session-host.md)) the account store is a local
+directory on that host, materialized from the primary's `creds_sync` push, not a mounted path. The
+host drop-in's `VIBERPIT_MOUNT_PATHS` then lists every default path except
+`/home/tony/.claude-accounts`, and `VIBERPIT_MOUNT_COHERENT_PATHS=` is empty (an empty value is
+honoured). The shipped defaults do not change; the cutover is a per-host drop-in edit.
+`require-mounts.conf` stays, because `~/.claude` is still a hard dependency.
+
 `viberpit-daemon.service.d/require-mounts.conf` binds the daemon to the mount unit with
 `Requires=` + `After=`. That `Requires=` is **load-bearing** — #765 was the daemon
 starting into a *dead* sshfs mount and dying with

@@ -1,10 +1,10 @@
 # Runner-local account store: rocky stops mounting `~/.claude-accounts`
 
-**Status:** design, 2026-12-07, **awaiting owner approval**. Closes the last open item of the
+**Status:** design, 2026-12-07, **approved by the owner 2026-12-07**. Closes the last open item of the
 credential broker (`2026-10-02-claude-credential-broker-design.md` §4 "Decommissioning the
-mount") and the parked half of #3336. Owner decisions so far: ledger ownership A and the
-`creds_sync` transport (*Approaches*). Two calls are proposed and not yet decided by the owner:
-attachments over RPC (§6a) and host scope with the store sentinel (§6b). Everything under
+mount") and the parked half of #3336. Owner decisions: ledger ownership A, the
+`creds_sync` transport, attachments over RPC (§6a) and host scope with the store sentinel (§6b)
+(*Approaches*). Everything under
 *Decisions* is the designer's call for the owner to check.
 
 ## Intent
@@ -92,7 +92,7 @@ Moving `~/.claude` is a separate follow-up, as the broker spec said.
 - A separate `store_sync` RPC: cleaner boundary, but a second lease, cache and debounce.
 - Worker pulls from the primary: ruled out by broker §2.
 
-### Attachments (owner decision pending; **proposed: RPC bytes**)
+### Attachments (owner decision: **RPC bytes**)
 
 - **Carry bytes over the daemon RPC** (§6a). Completes the no-mount goal; two RPC additions.
 - Keep a narrow sshfs mount of `attachments/` only: zero code, write-once content-addressed
@@ -101,7 +101,7 @@ Moving `~/.claude` is a separate follow-up, as the broker spec said.
 - Accept the regression until a follow-up: rocky sessions cannot see pasted images and their
   artifacts are not servable. Rejected as a default: visible breakage.
 
-### Hosts in scope (owner decision pending; **proposed: rocky first, dobby after a soak, code
+### Hosts in scope (owner decision: **rocky first, dobby after a soak, code
 host-agnostic with the store sentinel of §6b**)
 
 ## Design
@@ -256,7 +256,7 @@ Review found three more things under `root()` that cross hosts through the mount
 - **`attachments/`** is a real cross-host dependency: the edge's upload route writes a
   pasted image there, the worker's `resolve_and_bind` hands the CLI a path under *its*
   `attachments_dir()`, and the worker's `share_artifact` ingest writes bytes there for the
-  edge to serve. **Proposed (owner has not yet decided; see Approaches › Attachments):**
+  edge to serve. **Decided 2026-12-07 (see Approaches › Attachments):**
   carry the bytes over the daemon RPC. Edge → worker: the `send` RPC that binds attachment
   ids to a turn includes `{sha256, media_type, bytes_b64}` for every id whose
   content-addressed file the worker reported missing in its last `creds_sync` ack (or,
@@ -277,7 +277,7 @@ process would act as the primary: `locked_manifest` would write `accounts.json`,
 `is_refresh_authority()` would look for a slot that is not there, and `locked_ledger` would
 write the local ledger unjournaled, to be overwritten by the next materialize.
 
-**Proposed (owner has not yet decided):** make "this store is a pushed materialization" a
+**Decided 2026-12-07:** make "this store is a pushed materialization" a
 host-level fact, not a process-env fact. `materialize()` writes a sentinel
 `root()/.runner-view` (`{"primary": "<host>", "materialized_at": …}`); `fleet_role.is_worker()`
 returns True when either the env var says so **or** the sentinel exists, so every role gate in
