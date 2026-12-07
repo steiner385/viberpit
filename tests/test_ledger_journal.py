@@ -87,3 +87,15 @@ def test_locked_ledger_on_the_primary_journals_nothing(monkeypatch, tmp_path):
         with ledger.locked_ledger() as led:
             ledger.set_status(led, "a", "ok")
         assert lj.runner_journal().pending() == []
+
+
+def test_two_instances_share_one_journal_without_losing_records_or_reusing_seq(tmp_path):
+    from viberpit import ledger_journal as lj
+    a, b = lj.LedgerJournal(tmp_path), lj.LedgerJournal(tmp_path)
+    a.append([{"ts": 1.0, "account": "x", "field": "status", "value": "ok"}])
+    b.append([{"ts": 2.0, "account": "y", "field": "status", "value": "ok"}])
+    assert [(r["seq"], r["account"]) for r in lj.LedgerJournal(tmp_path).pending()] == [(1, "x"), (2, "y")]
+    assert a.ack(1) == 1
+    assert [r["seq"] for r in b.pending()] == [2]
+    b.append([{"ts": 3.0, "account": "z", "field": "status", "value": "ok"}])
+    assert [r["seq"] for r in a.pending()] == [2, 3]

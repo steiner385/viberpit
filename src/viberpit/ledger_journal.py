@@ -15,8 +15,11 @@ This module must not import ``ledger`` (``ledger`` imports it). Values are never
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
+import tempfile
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -67,53 +70,74 @@ class LedgerJournal:
     def __init__(self, directory: Path | None = None) -> None:
         self._dir = directory
         self._lock = threading.Lock()
-        self._records: list[dict] = []
-        self._next_seq = 1
-        self._load()
 
     @property
     def _path(self) -> Path:
         return (self._dir or state_dir()) / _FILE
 
-    def _load(self) -> None:
-        try:
-            raw = json.loads(self._path.read_text())
-            self._records = list(raw["records"])
-            self._next_seq = int(raw["next_seq"])
-        except (OSError, ValueError, KeyError, TypeError):
-            self._records, self._next_seq = [], 1
+    @contextlib.contextmanager
+    def _locked(self):
+        """Serialize every reader/writer on the host: thread lock + flock on a stable sibling.
 
-    def _persist(self) -> None:
+        Several processes (daemon, CLI, helpers) journal on one worker host, so state is
+        reloaded from disk under the lock rather than trusted from memory.
+        """
         path = self._path
         path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(path.parent, 0o700)
-        tmp = path.with_name(path.name + ".tmp")
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump({"next_seq": self._next_seq, "records": self._records}, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        with self._lock:
+            fd = os.open(str(path.with_name(path.name + ".lock")),
+                         os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
+            finally:
+                os.close(fd)  # closing releases the flock
+
+    def _read(self) -> tuple[list[dict], int]:
+        try:
+            raw = json.loads(self._path.read_text())
+            return list(raw["records"]), int(raw["next_seq"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return [], 1
+
+    def _write(self, records: list[dict], next_seq: int) -> None:
+        path = self._path
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".ledger-journal-")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump({"next_seq": next_seq, "records": records}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
 
     def append(self, records: list[dict]) -> None:
         if not records:
             return
-        with self._lock:
+        with self._locked():
+            current, next_seq = self._read()
+            added = []
             for rec in records:
-                self._records.append({**rec, "seq": self._next_seq})
-                self._next_seq += 1
-            self._persist()
+                added.append({**rec, "seq": next_seq})
+                next_seq += 1
+            self._write(current + added, next_seq)
 
     def pending(self) -> list[dict]:
-        with self._lock:
-            return [dict(r) for r in self._records]
+        with self._locked():
+            return [dict(r) for r in self._read()[0]]
 
     def ack(self, seq: int) -> int:
         """Drop records ``<= seq``; return how many remain."""
-        with self._lock:
-            self._records = [r for r in self._records if r["seq"] > seq]
-            self._persist()
-            return len(self._records)
+        with self._locked():
+            current, next_seq = self._read()
+            kept = [r for r in current if r["seq"] > seq]
+            self._write(kept, next_seq)
+            return len(kept)
 
     def replay(self, led: dict) -> None:
         """Apply pending records onto ``led["accounts"]``; a ``None`` value deletes the field."""
