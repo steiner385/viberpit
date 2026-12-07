@@ -1,5 +1,6 @@
 """Flock-guarded JSON state: a usage cache + soft reservations. No secrets."""
 import contextlib
+import copy
 import fcntl
 import json
 import logging
@@ -8,7 +9,7 @@ import tempfile
 import time
 from datetime import datetime
 
-from . import paths
+from . import fleet_role, paths
 from .quota import (WINDOW_SESSION, WINDOW_WEEKLY, QuotaSnapshot,
                     anthropic_snapshot, copilot_snapshot)
 
@@ -83,6 +84,30 @@ def _load(raw: str) -> dict:
         return best
 
 
+def _journal_worker_write(before: dict, data: dict) -> None:
+    """Journal a worker's account-level delta; revert fields a worker may not write."""
+    from . import credential_envelope, ledger_journal
+
+    after = data.setdefault("accounts", {})
+    records, refused = ledger_journal.diff_accounts(
+        before, after, now=time.time(),
+        generation_for=lambda a: credential_envelope.runner_store().held_generation(a))
+    for account, field in refused:
+        log.warning("ledger journal field refused account=%s field=%s", account, field)
+        if account not in before:
+            after.get(account, {}).pop(field, None)
+            continue
+        if account not in after:
+            after[account] = {}
+        if field in before[account]:
+            after[account][field] = copy.deepcopy(before[account][field])
+        else:
+            after[account].pop(field, None)
+    if records:
+        ledger_journal.runner_journal().append(records)
+        log.debug("ledger journal appended n=%d", len(records))
+
+
 @contextlib.contextmanager
 def locked_ledger():
     """Read ledger.json under an exclusive flock; write it back ATOMICALLY.
@@ -103,6 +128,13 @@ def locked_ledger():
     atomic write makes the failure mode a LOST UPDATE rather than a corrupt file;
     genuine cross-host exclusion needs a shared lock (e.g. a Postgres advisory
     lock) and is tracked separately.
+
+    On a worker (``fleet_role.is_worker()``) the file is host-local and every write
+    is also journaled, per field, for the primary (``ledger_journal``): the body's
+    changes to fields a worker may not own are reverted before the write, the rest are
+    appended to the journal BEFORE the atomic file write (a crash between the two
+    loses a local write the next materialize rebuilds; the reverse order would lose
+    a record).
     """
     root = paths.ensure_root()
     path = paths.ledger_path()
@@ -118,7 +150,10 @@ def locked_ledger():
             raw = ""
         data = _load(raw)
         data.setdefault("accounts", {})
+        journal_before = copy.deepcopy(data["accounts"]) if fleet_role.is_worker() else None
         yield data
+        if journal_before is not None:
+            _journal_worker_write(journal_before, data)
 
         fd, tmp = tempfile.mkstemp(dir=str(root), prefix=".ledger-")
         try:
