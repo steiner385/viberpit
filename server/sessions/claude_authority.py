@@ -92,6 +92,16 @@ def _stamp_generations(path, raws: list[_Raw]) -> list[Envelope]:
     return out
 
 
+def current_generations(accounts: list[str]) -> dict[str, int]:
+    """Each of *accounts*' current envelope generation, read from the persisted counters. A pure
+    read: nothing is bumped or minted, so it needs no authority role. Accounts with no
+    recorded generation are omitted."""
+    path = _generation_path()
+    with _GEN_LOCK:
+        gens = read_json(path) if path.exists() else {}
+    return {a: int(gens[a]["generation"]) for a in accounts if a in gens}
+
+
 def mint_envelopes(accounts: list[str]) -> list[Envelope]:
     """Envelopes for every account in *accounts* that has a credential; primary only."""
     _require_authority()

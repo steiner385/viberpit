@@ -7,9 +7,11 @@ import logging
 import os
 import tempfile
 import time
-from datetime import datetime
+from collections.abc import Mapping
+from datetime import UTC, datetime
 
 from . import fleet_role, paths
+from .ledger_journal import WORKER_STATUSES, WORKER_WRITABLE_FIELDS
 from .quota import (WINDOW_SESSION, WINDOW_WEEKLY, QuotaSnapshot,
                     anthropic_snapshot, copilot_snapshot)
 
@@ -581,3 +583,89 @@ def reserve(led: dict, name: str, until_ts: float) -> None:
 
 def reservation_active(led: dict, name: str, now_ts: float) -> bool:
     return led["accounts"].get(name, {}).get("reservationUntil", 0) > now_ts
+
+
+# Applier-owned per-account fields (merge timestamps); never journaled by a worker, since
+# they are outside WORKER_WRITABLE_FIELDS.
+APPLIER_FIELDS = frozenset({"statusTs", "backoffTs"})
+
+_BACKOFF_FIELDS = frozenset({"usageFetchFails", "usageFetchCooldownUntil"})
+_REAUTH_STATUSES = frozenset({"needs-reauth", "org-denied"})
+
+
+def _fetched_at(blob) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(blob["fetched_at"])
+    except (TypeError, KeyError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _set_or_delete(acct: dict, field: str, value) -> None:
+    if value is None:
+        acct.pop(field, None)
+    else:
+        acct[field] = value
+
+
+def apply_runner_deltas(
+    led: dict, records: list[dict], *, current_generations: Mapping[str, int],
+    after_seq: int, now_ts: float,
+) -> tuple[int, dict]:
+    """Merge a runner's journaled per-field deltas into *led* (the primary's ledger).
+
+    Returns ``(highest_seq_seen, stats)``. Per field: ``reservationUntil`` takes the max;
+    ``usage`` applies iff its ``fetched_at`` is newer than the local one; ``status`` is
+    last-writer-by-``ts`` (``statusTs``) and ``needs-reauth``/``org-denied`` only apply
+    against the account's current envelope generation; the usage-fetch backoff fields are
+    last-writer-by-``ts`` (``backoffTs``). A ``None`` value deletes the field. Pure: no IO,
+    no logging; the caller logs.
+    """
+    stats = {"applied": 0, "skipped_seq": 0, "ignored_field": 0, "stale_generation": 0}
+    highest = after_seq
+    accounts = led.setdefault("accounts", {})
+    for r in records:
+        seq = r["seq"]
+        highest = max(highest, seq)
+        if seq <= after_seq:
+            stats["skipped_seq"] += 1
+            continue
+        field = r["field"]
+        if field not in WORKER_WRITABLE_FIELDS:
+            stats["ignored_field"] += 1
+            continue
+        name, value, ts = r["account"], r["value"], r["ts"]
+        acct = accounts.get(name) or {}
+        outcome = "applied"
+        if field == "reservationUntil":
+            if value is None or value <= acct.get(field, float("-inf")):
+                outcome = "noop"
+        elif field == "usage":
+            if value is not None:
+                new, local = _fetched_at(value), _fetched_at(acct.get("usage"))
+                if new is None:
+                    outcome = "ignored_field"
+                elif local is not None and new <= local:
+                    outcome = "noop"
+        elif field == "status":
+            if value is not None and value not in WORKER_STATUSES:
+                outcome = "ignored_field"
+            elif value in _REAUTH_STATUSES and (
+                    r.get("generation") is None
+                    or r.get("generation") != current_generations.get(name)):
+                outcome = "stale_generation"
+            elif ts < acct.get("statusTs", float("-inf")):
+                outcome = "noop"
+        elif ts < acct.get("backoffTs", float("-inf")):  # _BACKOFF_FIELDS
+            outcome = "noop"
+        if outcome == "applied":
+            acct = _acct(led, name)
+            _set_or_delete(acct, field, value)
+            if field == "status":
+                acct["statusTs"] = ts
+            elif field in _BACKOFF_FIELDS:
+                acct["backoffTs"] = ts
+            stats["applied"] += 1
+        elif outcome != "noop":
+            stats[outcome] += 1
+    return highest, stats

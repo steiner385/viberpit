@@ -91,3 +91,15 @@ def test_rc_envelopes_skip_unusable_slots_and_the_kill_switch(monkeypatch):
         _slot("a", "AT-a")
         monkeypatch.setenv("VIBERPIT_REMOTE_CONTROL_ENABLED", "false")
         assert ca.mint_remote_control_envelopes(["a"]) == []
+
+
+def test_current_generations_reads_without_minting(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv("VIBERPIT_HOME", str(tmp_path))
+    from viberpit import paths
+    from server.sessions import claude_authority
+    assert claude_authority.current_generations(["a"]) == {}
+    paths.store_dir().mkdir(parents=True, exist_ok=True)
+    (paths.store_dir() / "envelope-generations.json").write_text(
+        json.dumps({"a": {"fp": "x", "generation": 4}, "b": {"fp": "y", "generation": 2}}))
+    assert claude_authority.current_generations(["a", "c"]) == {"a": 4}
