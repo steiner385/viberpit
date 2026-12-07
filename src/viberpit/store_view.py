@@ -47,6 +47,13 @@ def _validated(view: Mapping) -> dict:
     for key in VIEW_KEYS:
         if not isinstance(view.get(key), dict):
             raise ValueError(f"store view key {key!r} is missing or not a mapping")
+    accounts = view["manifest"].get("accounts")
+    known = accounts if isinstance(accounts, dict) else {}
+    for name in view["claude_json"]:
+        # The manifest alone defines the account set; a name is also a filename under store/.
+        if (not isinstance(name, str) or not name or name.startswith(".") or ".." in name
+                or any(c in name for c in "/\\\0") or name not in known):
+            raise ValueError(f"store view claude_json key {name!r} is not a manifest account name")
     return {k: copy.deepcopy(view[k]) for k in VIEW_KEYS}
 
 

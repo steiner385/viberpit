@@ -113,3 +113,12 @@ def test_runner_store_view_singleton_and_reset():
         finally:
             os.environ.pop("VIBERPIT_CLAUDE_CREDS_DIR")
             sv.reset_runner_store_view()
+
+
+@pytest.mark.parametrize("bad", ["../../x", "a/b", "", ".hid", "a..b", "a\\b", "a\0b", "not-in-manifest"])
+def test_sync_rejects_a_claude_json_key_that_is_not_a_manifest_account(tmp_path, bad):
+    from viberpit import store_view as sv
+    s = sv.StoreViewStore(tmp_path)
+    with pytest.raises(ValueError):
+        s.sync({**VIEW, "claude_json": {**VIEW["claude_json"], bad: {}}}, lease_s=60)
+    assert s.view() is None and not (tmp_path / "store-view.json").exists()
