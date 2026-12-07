@@ -111,7 +111,7 @@ Expected: PASS.
 - Produces:
   - `VIEW_KEYS = ("manifest", "config", "ledger", "claude_json", "claude_shared", "mcp_clients")`
   - `digest(view: Mapping) -> str` — sha256 hex of `json.dumps(view, sort_keys=True, separators=(",", ":"))` over the VIEW_KEYS only (never the `digest` key itself).
-  - `class StoreViewStore(directory: Path | None = None)` with cache file `store-view.json`; methods `sync(view: Mapping, lease_s: float, *, primary: str = "", now: float | None = None) -> str` (returns digest; persists only on change; stores `primary` for the sentinel; raises `ValueError` if any VIEW_KEY is missing or not a dict), `view() -> dict | None`, `held_digest() -> str | None`, `primary() -> str`, `is_stale(now: float | None = None) -> bool` (True until first sync and once `now - synced_at > lease_s`), `materialize(*, replay: Callable[[dict], None] | None = None) -> list[str]` (files written, relative to `root()`; the sentinel names the stored `primary`).
+  - `class StoreViewStore(directory: Path | None = None)` with cache file `store-view.json`; methods `sync(view: Mapping, lease_s: float, *, primary: str = "", now: float | None = None) -> str` (returns the digest computed locally over VIEW_KEYS; keeps only VIEW_KEYS, so an extra `digest` key from the wire is dropped; persists only on change; stores `primary` for the sentinel; raises `ValueError` if any VIEW_KEY is missing or not a dict), `view() -> dict | None`, `held_digest() -> str | None`, `primary() -> str`, `is_stale(now: float | None = None) -> bool` (True until first sync and once `now - synced_at > lease_s`), `materialize(*, replay: Callable[[dict], None] | None = None) -> list[str]` (files written, relative to `root()`; the sentinel names the stored `primary`).
   - `runner_store_view() -> StoreViewStore` singleton, `reset_runner_store_view()`.
 - `materialize()` writes: `accounts.json` ← `manifest`; `config.json` ← `config`; `ledger.json` ← `{"accounts": ledger}` after `replay(led)` if given; `store/<acct>.claude.json` for each key in `claude_json`; `store/claude.shared.json`; `store/mcp.clients.json`; then `fleet_role.write_sentinel(primary)`. Each file: skip when bytes unchanged, else temp + `os.replace`, `0600`; `store/` dir `0700` via `ensure_root()` semantics. Stale per-account `store/<acct>.claude.json` files not in the view are **removed** (the manifest defines the account set).
 
@@ -248,11 +248,12 @@ def test_journal_seq_ack_and_replay(tmp_path):
     j.append([{"ts": 3.0, "account": "b", "field": "status", "value": "ok"}])
     assert j.pending()[-1]["seq"] == 3                              # seq never reused after ack
 
-def test_locked_ledger_on_a_worker_journals_and_reverts_refused_fields(monkeypatch, caplog):
+def test_locked_ledger_on_a_worker_journals_and_reverts_refused_fields(monkeypatch, caplog, tmp_path):
     with temp_env():
         monkeypatch.setenv("VIBERPIT_DAEMON_ROLE", "worker")
-        from viberpit import ledger, ledger_journal as lj
-        lj.reset_runner_journal()
+        monkeypatch.setenv("VIBERPIT_CLAUDE_CREDS_DIR", str(tmp_path))   # journal + envelope caches
+        from viberpit import ledger, ledger_journal as lj, credential_envelope as ce
+        lj.reset_runner_journal(); ce.reset_runner_store()
         with ledger.locked_ledger() as led:
             ledger.set_status(led, "a", "ok")
             ledger.set_account_enabled(led, "a", False)
@@ -381,7 +382,8 @@ def test_seqs_round_trip_and_are_private(tmp_path, monkeypatch):
 - `DaemonClient.creds_sync(..., store_view: dict | None = None, ledger_acked_seq: int | None = None)` — both on the wire only when not None.
 - `push_credentials`: builds the view once per tick (`asyncio.to_thread`), computes `digest = store_view.digest(view)`, keeps `self._store_digests: dict[str, str]` (last acked digest per host) and `self._ledger_seqs = runner_ledger_seqs.load()` (loaded once at first push). Per host: send `store_view={**view, "digest": digest}` iff `self._store_digests.get(host) != digest`; send `ledger_acked_seq=self._ledger_seqs.get(host)` when present. On reply: `res.get("store_digest")` → `self._store_digests[host]`; `res.get("ledger_deltas")` (a list) → `await asyncio.to_thread(self._apply_runner_deltas, host, deltas)` which runs `ledger.apply_runner_deltas` inside `locked_ledger()` with `claude_authority.current_generations(names)` and `after_seq=self._ledger_seqs.get(host, 0)`, then stores and `runner_ledger_seqs.save`s the highest seq, logging `fleet.creds_sync host=%s ledger_deltas applied=%d skipped_seq=%d ignored_field=%d stale_generation=%d` at INFO (WARNING when `ignored_field > 0`). A view scan failure: `log.warning("fleet.creds_sync store view withheld: secret-shaped values at %s", paths)` and no `store_view` this tick. An unreadable store: `log.warning("fleet.creds_sync store view unreadable; pushing envelopes only", exc_info=True)`.
 - `creds_sync` handler: if `"store_view" in p` and it is a dict: `digest = await to_thread(runner_store_view().sync, view, lease_s, primary=str(p.get("primary", "")))`; `files = await to_thread(runner_store_view().materialize, replay=runner_journal().replay)`; `log.info("runner store view materialized files=%d", len(files))` when files. If `"ledger_acked_seq" in p`: `runner_journal().ack(int(...))`. Then **after** the existing MCP block (so `sync_local_dirs` sees a local, materialized tree): `held = runner_store_view().held_digest()`; `res["store_digest"] = held` when not None; `pending = runner_journal().pending()`; `res["ledger_deltas"] = pending` when non-empty.
-- The edge also sends `primary=<hostpaths.HOST_STEM or socket hostname>` beside `store_view` for the sentinel.
+- The edge also sends `primary=socket.gethostname()` beside `store_view` for the sentinel.
+- Every test that touches `runner_store_view()`, `runner_journal()` or `runner_store()` sets `VIBERPIT_CLAUDE_CREDS_DIR` to a tmp dir and calls the matching `reset_*` helper first.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -461,7 +463,7 @@ def test_creds_sync_rpc_replays_pending_journal_over_the_view(tmp_path, monkeypa
 **Interfaces:**
 - `usage_for(name, allow_refresh=…)` on a worker (`fleet_role.is_worker()`), Anthropic provider: returns `ledger.last_recorded_usage(led, name)` from `locked_ledger()` (no TTL), never calls `sync_back`, `read_credentials(slot_path)` or `oauth.fetch_usage`. The `_dead_accounts` check and the Copilot/OpenAI branch stay above it untouched.
 - `sync_back(name)` returns at once on any worker (not only when `runner_uses_envelope`): a worker has no slot to write. Docstring: one line why.
-- `_anthropic_account_names()` on a worker returns the manifest's Anthropic accounts (`account_registry.all_entries()` filtered on provider `anthropic`), since a worker's `store/` holds no slots. Primary behaviour unchanged.
+- `_anthropic_account_names()` on a worker returns the Anthropic accounts of `account_registry.load_manifest()` (the on-disk snapshot, **not** `all_entries()`/`ensure_manifest()`, whose in-memory filesystem discovery would count a stray slot), since a worker's `store/` holds no slots and the manifest alone defines the account set (spec §2). Primary behaviour unchanged.
 - `oauth_launch_env(account)` on a worker: envelope token or `({}, LAUNCH_CFG)`; never `crypto.read_oauth_token`. The non-worker path is unchanged.
 
 - [ ] **Step 1: Write the failing tests**
