@@ -34,12 +34,25 @@ def test_runner_env_comes_from_envelope_and_fails_closed(monkeypatch, tmp_path):
     ce.reset_runner_store()
     monkeypatch.setattr(account_auth.crypto, "read_oauth_token", lambda a: "MOUNT-TOKEN")
     try:
-        # Pre-broker: no envelope yet → the existing path.
-        assert account_auth.oauth_env_for("a") == {"CLAUDE_CODE_OAUTH_TOKEN": "MOUNT-TOKEN"}
+        # No envelope yet → fail closed, never the mount token.
+        assert account_auth.oauth_env_for("a") == {}
         ce.runner_store().sync([ce.Envelope("a", ce.SETUP_TOKEN, "ENV-TOKEN", None, 1)], 3600)
         assert account_auth.oauth_env_for("a") == {"CLAUDE_CODE_OAUTH_TOKEN": "ENV-TOKEN"}
         ce.runner_store().sync([ce.Envelope("a", ce.SETUP_TOKEN, "ENV-TOKEN", None, 1)], -1)
         assert account_auth.oauth_env_for("a") == {}  # lease lapsed; never the mount token
+    finally:
+        ce.reset_runner_store()
+
+
+def test_worker_never_falls_back_to_the_setup_token_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("VIBERPIT_DAEMON_ROLE", "worker")
+    monkeypatch.setenv("VIBERPIT_CLAUDE_CREDS_DIR", str(tmp_path))
+    from viberpit import credential_envelope as ce
+    ce.reset_runner_store()
+    monkeypatch.setattr(account_auth.crypto, "read_oauth_token",
+                        lambda a: (_ for _ in ()).throw(AssertionError("read oat")))
+    try:
+        assert account_auth.oauth_launch_env("a") == ({}, account_auth.LAUNCH_CFG)
     finally:
         ce.reset_runner_store()
 

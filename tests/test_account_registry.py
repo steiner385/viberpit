@@ -262,9 +262,10 @@ def test_runner_reads_the_snapshot_and_reconciles_only_in_memory(monkeypatch):
         before = paths.accounts_manifest_path().read_text()
 
         monkeypatch.setenv("VIBERPIT_DAEMON_ROLE", "worker")
-        _mk_anthropic("appeared-late")
+        _mk_copilot("appeared-late")
+        # (A Copilot account: a worker's Anthropic set comes from the manifest alone, spec §2.)
         # The read still SEES it (degrades gracefully) …
-        assert accounts.provider_of("appeared-late") == "anthropic"
+        assert accounts.provider_of("appeared-late") == "copilot"
         # … but the runner wrote nothing.
         assert paths.accounts_manifest_path().read_text() == before
 
@@ -278,7 +279,7 @@ def test_runner_logs_a_lagging_slot_once_per_distinct_set(monkeypatch, caplog):
         _mk_anthropic("work")
         account_registry.import_filesystem_accounts()
         monkeypatch.setenv("VIBERPIT_DAEMON_ROLE", "worker")
-        _mk_anthropic("appeared-late")
+        _mk_copilot("appeared-late")
         with caplog.at_level(logging.DEBUG, logger=account_registry.log.name):
             for _ in range(3):
                 assert account_registry.has_account("appeared-late")
@@ -287,7 +288,7 @@ def test_runner_logs_a_lagging_slot_once_per_distinct_set(monkeypatch, caplog):
             assert recs[0].levelno == logging.INFO
             assert "appeared-late" in recs[0].getMessage()
             # A different lagging set is a new condition and logs again.
-            _mk_anthropic("also-late")
+            _mk_copilot("also-late")
             account_registry.all_entries()
             recs = [r for r in caplog.records if "missing" in r.getMessage()]
             assert len(recs) == 2

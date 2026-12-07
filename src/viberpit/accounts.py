@@ -164,6 +164,13 @@ def runner_uses_envelope(name: str) -> bool:
 
 
 def _anthropic_account_names() -> list[str]:
+    if fleet_role.is_worker():
+        # A worker's store/ holds no slots: the manifest snapshot alone defines the account
+        # set (spec §2). load_manifest, not all_entries — that would rediscover a stray slot.
+        return sorted(
+            n for n, e in account_registry.load_manifest().accounts.items()
+            if e.provider == account_registry.PROVIDER_ANTHROPIC
+        )
     d = paths.store_dir()
     if not d.exists():
         return []
@@ -382,9 +389,8 @@ def acquire_valid_token(name: str) -> dict:
     account to needs-reauth. Idle accounts with no fresher copy re-raise, so the
     genuine-dead-token case still surfaces.
 
-    The same recovery serves a WORKER, where the refresh itself is deferred to the
-    primary (RefreshDeferred): the one token a worker can legitimately pick up is
-    the rotation its own live ``claude`` process wrote to the cfg dir.
+    A WORKER's refresh is deferred to the primary (RefreshDeferred) and its sync_back is a
+    no-op, so there is nothing to recover there: the deferral is re-raised.
     """
     try:
         return ensure_valid_token(name)
@@ -571,6 +577,11 @@ def usage_for(name: str, *, allow_refresh: bool = True, path: str = "unknown") -
     if name in _dead_accounts:
         log.debug("usage_for(%s): refresh token known-dead (400) — skipping without network I/O", name)
         return None
+    if fleet_role.is_worker():
+        # Spec §6: a worker never fetches; the primary's poller keeps the sample fresh and
+        # the pushed view carries it, so serve it whatever its age.
+        with ledger.locked_ledger() as led:
+            return ledger.last_recorded_usage(led, name)
     cfg = load_config()
     retry_kw = {"max_retries": cfg.retry_max_retries, "max_total_sec": cfg.retry_max_total_sec}
     now = datetime.now(timezone.utc)
@@ -941,10 +952,10 @@ def sync_back(name: str) -> None:
     The config-dir read (split_credentials / read_json) stays OUTSIDE the guard:
     it touches the live cfgdir, not the shared slot, so it does not need
     serialisation and keeping it outside reduces contention.
+
+    A no-op on any worker: it has no slot to write (the slot belongs to the primary).
     """
-    if runner_uses_envelope(name):
-        # Nothing to copy back: an envelope-launched session writes no credentials, and the
-        # slot belongs to the primary (the worker RMW here could clobber a fresh rotation).
+    if fleet_role.is_worker():
         return
     live_path = paths.account_cfg_dir(name) / ".credentials.json"
     if not live_path.exists():

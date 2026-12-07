@@ -120,9 +120,9 @@ def test_worker_fresh_slot_is_returned_without_refreshing(worker):
             assert accounts.ensure_valid_token("w")["accessToken"] == "fresh"
 
 
-def test_worker_acquire_valid_token_recovers_sdk_rotation_from_cfg_dir(worker):
-    """The one rotation a worker may pick up is the one its own live ``claude``
-    process wrote to the cfg dir — sync_back, no token-endpoint call."""
+def test_worker_acquire_valid_token_does_not_pull_a_cfg_dir_rotation_into_the_slot(worker):
+    """A worker's sync_back is a no-op (it has no slot to write), so a rotation its own
+    ``claude`` left in the cfg dir is NOT recovered into the slot: the deferral stands."""
     with temp_env():
         _seed("w", _token(-10_000, access="stale", refresh="R0"))
         cfg_dir = paths.account_cfg_dir("w")
@@ -130,9 +130,9 @@ def test_worker_acquire_valid_token_recovers_sdk_rotation_from_cfg_dir(worker):
         rotated = _token(9_000_000, access="rotated", refresh="R1")
         write_json_secure(cfg_dir / ".credentials.json", compose_credentials(rotated, {}))
         with _never_refresh():
-            got = accounts.acquire_valid_token("w")
-        assert got["accessToken"] == "rotated"
-        assert read_json(paths.slot_path("w"))["accessToken"] == "rotated"
+            with pytest.raises(accounts.RefreshDeferred):
+                accounts.acquire_valid_token("w")
+        assert read_json(paths.slot_path("w"))["accessToken"] == "stale"
 
 
 def test_worker_acquire_valid_token_reraises_when_nothing_fresher(worker):
@@ -181,17 +181,41 @@ def test_worker_usage_for_never_refreshes_or_flips_needs_reauth(worker):
         assert read_json(paths.slot_path("w"))["refreshToken"] == "R0"
 
 
-def test_worker_usage_for_still_fetches_with_a_fresh_slot(worker):
-    """Read-only is not blind: a fresh slot (kept so by the primary) is used for
-    the usage fetch, so the worker's rotation monitor keeps its poll signal."""
+def test_worker_usage_for_serves_the_last_recorded_sample_and_never_fetches(monkeypatch):
+    """Spec §6: a worker never fetches, even with a fresh slot present; it serves the
+    last sample the primary's poller recorded, whatever its age."""
+    from datetime import datetime, timedelta, timezone
     with temp_env():
+        from viberpit import account_registry
+        account_registry.register_account("w", "anthropic")  # as the primary (manifest writer)
+        monkeypatch.setenv(fleet_role.ROLE_ENV, "worker")
         _seed("w", _token(9_000_000, access="fresh"))
-        with _never_refresh(), mock.patch.object(
-                accounts.oauth, "fetch_usage", return_value=usage(session=12.0)) as fu:
+        old = datetime.now(timezone.utc) - timedelta(hours=1)  # far past the cache TTL
+        with ledger.locked_ledger() as led:
+            ledger.record_usage(led, "w", usage(session=33.0), old)
+        with mock.patch.object(accounts.oauth, "fetch_usage",
+                               side_effect=AssertionError("fetched")), \
+                mock.patch.object(accounts, "sync_back", side_effect=AssertionError("sync_back")):
             snap = accounts.usage_for("w", allow_refresh=True, path="test")
         assert snap is not None
-        fu.assert_called_once()
-        assert fu.call_args.args[0] == "fresh"
+        assert snap.window("session").used_pct == 33.0
+
+
+def test_worker_account_names_come_from_the_manifest_not_the_store(monkeypatch):
+    with temp_env():
+        from viberpit import account_registry
+        account_registry.register_account("m", "anthropic")
+        account_registry.register_account("c", "openai", engine="codex")
+        (paths.ensure_root() / "store").mkdir(exist_ok=True)
+        paths.slot_path("stray").write_text("{}")  # a slot a worker must not count
+        monkeypatch.setenv(fleet_role.ROLE_ENV, "worker")
+        assert accounts._anthropic_account_names() == ["m"]
+
+
+def test_worker_sync_back_is_a_no_op_even_without_an_envelope(worker):
+    with temp_env():
+        accounts.sync_back("a")
+        assert not paths.slot_path("a").exists()
 
 
 def test_primary_usage_for_refreshes_an_expired_slot(primary):
