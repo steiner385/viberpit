@@ -1,14 +1,18 @@
 """Flock-guarded JSON state: a usage cache + soft reservations. No secrets."""
 import contextlib
+import copy
 import fcntl
 import json
 import logging
+import math
 import os
 import tempfile
 import time
-from datetime import datetime
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 
-from . import paths
+from . import fleet_role, paths
+from .ledger_journal import WORKER_STATUSES, WORKER_WRITABLE_FIELDS
 from .quota import (WINDOW_SESSION, WINDOW_WEEKLY, QuotaSnapshot,
                     anthropic_snapshot, copilot_snapshot)
 
@@ -83,6 +87,30 @@ def _load(raw: str) -> dict:
         return best
 
 
+def _journal_worker_write(before: dict, data: dict) -> None:
+    """Journal a worker's account-level delta; revert fields a worker may not write."""
+    from . import credential_envelope, ledger_journal
+
+    after = data.setdefault("accounts", {})
+    records, refused = ledger_journal.diff_accounts(
+        before, after, now=time.time(),
+        generation_for=lambda a: credential_envelope.runner_store().held_generation(a))
+    for account, field in refused:
+        log.warning("ledger journal field refused account=%s field=%s", account, field)
+        if account not in before:
+            after.get(account, {}).pop(field, None)
+            continue
+        if account not in after:
+            after[account] = {}
+        if field in before[account]:
+            after[account][field] = copy.deepcopy(before[account][field])
+        else:
+            after[account].pop(field, None)
+    if records:
+        ledger_journal.runner_journal().append(records)
+        log.debug("ledger journal appended n=%d", len(records))
+
+
 @contextlib.contextmanager
 def locked_ledger():
     """Read ledger.json under an exclusive flock; write it back ATOMICALLY.
@@ -103,6 +131,13 @@ def locked_ledger():
     atomic write makes the failure mode a LOST UPDATE rather than a corrupt file;
     genuine cross-host exclusion needs a shared lock (e.g. a Postgres advisory
     lock) and is tracked separately.
+
+    On a worker (``fleet_role.is_worker()``) the file is host-local and every write
+    is also journaled, per field, for the primary (``ledger_journal``): the body's
+    changes to fields a worker may not own are reverted before the write, the rest are
+    appended to the journal BEFORE the atomic file write (a crash between the two
+    loses a local write the next materialize rebuilds; the reverse order would lose
+    a record).
     """
     root = paths.ensure_root()
     path = paths.ledger_path()
@@ -118,20 +153,62 @@ def locked_ledger():
             raw = ""
         data = _load(raw)
         data.setdefault("accounts", {})
+        journal_before = copy.deepcopy(data["accounts"]) if fleet_role.is_worker() else None
         yield data
+        if journal_before is not None:
+            _journal_worker_write(journal_before, data)
+        _atomic_write(root, path, data)
+    finally:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        lf.close()
 
-        fd, tmp = tempfile.mkstemp(dir=str(root), prefix=".ledger-")
+
+def _atomic_write(root, path, data: dict) -> None:
+    """Publish *data* at *path* via a unique temp file + ``os.replace``, ``0600``."""
+    fd, tmp = tempfile.mkstemp(dir=str(root), prefix=".ledger-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def replace_accounts_locked(
+    accounts: Mapping, replay: Callable[[dict], None] | None = None,
+) -> bool:
+    """Replace ledger.json's account map wholesale, under the ledger flock; never journal.
+
+    The runner store-view materializer's write: the pushed primary ledger, with
+    ``replay`` (the worker's still-unacked journal records) applied on top, replaces the
+    file. It holds ``ledger.json.lock`` like :func:`locked_ledger`, so a concurrent
+    holder can neither write back a ledger it read before this replace nor be hidden by
+    it; and it skips :func:`locked_ledger`'s journaling — the content came FROM the
+    primary, so a diff of it is not a worker write. Lock order is ledger → journal (the
+    replay reads the journal under it), as in :func:`locked_ledger`. Returns whether the
+    file changed.
+    """
+    root = paths.ensure_root()
+    path = paths.ledger_path()
+    lf = _open_lock(path.with_name(path.name + ".lock"))
+    try:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        data: dict = {"accounts": copy.deepcopy(dict(accounts))}
+        if replay is not None:
+            replay(data)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=2)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
+            current = _load(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            current = None
+        if current == data:
+            return False
+        _atomic_write(root, path, data)
+        return True
     finally:
         fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
         lf.close()
@@ -546,3 +623,118 @@ def reserve(led: dict, name: str, until_ts: float) -> None:
 
 def reservation_active(led: dict, name: str, now_ts: float) -> bool:
     return led["accounts"].get(name, {}).get("reservationUntil", 0) > now_ts
+
+
+# Applier-owned per-account fields (merge timestamps); never journaled by a worker, since
+# they are outside WORKER_WRITABLE_FIELDS.
+APPLIER_FIELDS = frozenset({"statusTs", "backoffTs"})
+
+_BACKOFF_FIELDS = frozenset({"usageFetchFails", "usageFetchCooldownUntil"})
+_REAUTH_STATUSES = frozenset({"needs-reauth", "org-denied"})
+
+
+def _fetched_at(blob) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(blob["fetched_at"])
+    except (TypeError, KeyError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _set_or_delete(acct: dict, field: str, value) -> None:
+    if value is None:
+        acct.pop(field, None)
+    else:
+        acct[field] = value
+
+
+def _is_num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _well_formed(r: dict) -> bool:
+    """Type-check a runner record's ``account``/``field``/``value``/``ts`` (``seq`` is checked
+    by the caller). Runner journals are remote input: a bad record must be skipped, not raise."""
+    account, field = r.get("account"), r.get("field")
+    if not (isinstance(account, str) and account and isinstance(field, str)):
+        return False
+    if "value" not in r:
+        return False
+    value = r["value"]
+    if field == "usage":
+        return value is None or isinstance(value, dict)
+    if field == "status":
+        return (value is None or isinstance(value, str)) and _is_num(r.get("ts"))
+    if field == "reservationUntil":
+        return value is None or _is_num(value)
+    if field in _BACKOFF_FIELDS:
+        return (value is None or _is_num(value)) and _is_num(r.get("ts"))
+    return True
+
+
+def apply_runner_deltas(
+    led: dict, records: list[dict], *, current_generations: Mapping[str, int],
+    after_seq: int,
+) -> tuple[int, dict]:
+    """Merge a runner's journaled per-field deltas into *led* (the primary's ledger).
+
+    Returns ``(highest_seq_seen, stats)``. Per field: ``reservationUntil`` takes the max;
+    ``usage`` applies iff its ``fetched_at`` is newer than the local one; ``status`` is
+    last-writer-by-``ts`` (``statusTs``) and ``needs-reauth``/``org-denied`` only apply
+    against the account's current envelope generation; the usage-fetch backoff fields are
+    last-writer-by-``ts`` (``backoffTs``). A ``None`` value deletes the field. Pure: no IO,
+    no logging; the caller logs.
+    """
+    stats = {"applied": 0, "skipped_seq": 0, "ignored_field": 0, "stale_generation": 0}
+    highest = after_seq
+    accounts = led.setdefault("accounts", {})
+    for r in records:
+        seq = r.get("seq") if isinstance(r, dict) else None
+        if not isinstance(seq, int) or isinstance(seq, bool):
+            stats["ignored_field"] += 1
+            continue
+        highest = max(highest, seq)
+        if seq <= after_seq:
+            stats["skipped_seq"] += 1
+            continue
+        if r.get("field") not in WORKER_WRITABLE_FIELDS or not _well_formed(r):
+            stats["ignored_field"] += 1
+            continue
+        field, name, value, ts = r["field"], r["account"], r["value"], r.get("ts")
+        acct = accounts.get(name) or {}
+        outcome = "applied"
+        if field == "reservationUntil":
+            if value is None or value <= acct.get(field, float("-inf")):
+                outcome = "noop"
+        elif field == "usage":
+            if value is not None:
+                new, local = _fetched_at(value), _fetched_at(acct.get("usage"))
+                if new is None:
+                    outcome = "ignored_field"
+                elif local is not None and new <= local:
+                    outcome = "noop"
+        elif field == "status":
+            if value is not None and value not in WORKER_STATUSES:
+                outcome = "ignored_field"
+            elif value in _REAUTH_STATUSES and (
+                    r.get("generation") is None
+                    or r.get("generation") != current_generations.get(name)):
+                outcome = "stale_generation"
+            elif ts < acct.get("statusTs", float("-inf")):
+                outcome = "noop"
+        elif field in _BACKOFF_FIELDS:
+            if ts < acct.get("backoffTs", float("-inf")):
+                outcome = "noop"
+        else:
+            outcome = "ignored_field"
+        if outcome == "applied":
+            acct = _acct(led, name)
+            _set_or_delete(acct, field, value)
+            if field == "status":
+                acct["statusTs"] = ts
+            elif field in _BACKOFF_FIELDS:
+                acct["backoffTs"] = ts
+            stats["applied"] += 1
+        elif outcome != "noop":
+            stats[outcome] += 1
+    return highest, stats

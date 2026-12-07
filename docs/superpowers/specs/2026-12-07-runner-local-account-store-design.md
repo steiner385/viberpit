@@ -1,10 +1,10 @@
 # Runner-local account store: rocky stops mounting `~/.claude-accounts`
 
-**Status:** design, 2026-12-07, **awaiting owner approval**. Closes the last open item of the
+**Status:** design, 2026-12-07, **approved by the owner 2026-12-07**. Closes the last open item of the
 credential broker (`2026-10-02-claude-credential-broker-design.md` §4 "Decommissioning the
-mount") and the parked half of #3336. Owner decisions so far: ledger ownership A and the
-`creds_sync` transport (*Approaches*). Two calls are proposed and not yet decided by the owner:
-attachments over RPC (§6a) and host scope with the store sentinel (§6b). Everything under
+mount") and the parked half of #3336. Owner decisions: ledger ownership A, the
+`creds_sync` transport, attachments over RPC (§6a) and host scope with the store sentinel (§6b)
+(*Approaches*). Everything under
 *Decisions* is the designer's call for the owner to check.
 
 ## Intent
@@ -53,8 +53,12 @@ Moving `~/.claude` is a separate follow-up, as the broker spec said.
 - A second writer of any store file. If a worker ever writes `store/` or `accounts.json`
   the design has failed, whatever the test suite says.
 - A refresh token, slot, setup token (`store/oat/`) or Copilot token on a worker's disk.
-- Silently stale account state: a worker that lost the edge must *know* its view is stale
-  and fail closed for new launches, exactly as envelopes do today.
+- Silently stale account state: a worker whose view lease has lapsed must *know* and *say*
+  so — a throttled WARNING (`runner store view stale age_s=…; launches continue from the
+  cached manifest`, once per 5 min) — but it does **not** refuse launches on the view lease:
+  an edge that is alive but withholding the view (secret scan hit, unreadable store) must not
+  become a launch outage, and a worker that lost the edge already fails closed for new
+  launches through the envelope lease, exactly as today. (Amended 2026-12-07, final review.)
 
 ## Constraints
 
@@ -92,7 +96,7 @@ Moving `~/.claude` is a separate follow-up, as the broker spec said.
 - A separate `store_sync` RPC: cleaner boundary, but a second lease, cache and debounce.
 - Worker pulls from the primary: ruled out by broker §2.
 
-### Attachments (owner decision pending; **proposed: RPC bytes**)
+### Attachments (owner decision: **RPC bytes**)
 
 - **Carry bytes over the daemon RPC** (§6a). Completes the no-mount goal; two RPC additions.
 - Keep a narrow sshfs mount of `attachments/` only: zero code, write-once content-addressed
@@ -101,7 +105,7 @@ Moving `~/.claude` is a separate follow-up, as the broker spec said.
 - Accept the regression until a follow-up: rocky sessions cannot see pasted images and their
   artifacts are not servable. Rejected as a default: visible breakage.
 
-### Hosts in scope (owner decision pending; **proposed: rocky first, dobby after a soak, code
+### Hosts in scope (owner decision: **rocky first, dobby after a soak, code
 host-agnostic with the store sentinel of §6b**)
 
 ## Design
@@ -141,9 +145,30 @@ store_view: {
 
 - `StoreViewStore` (`src/viberpit/store_view.py`, beside `mcp_view_store.py`): holds the
   last view in memory and in `$XDG_STATE_HOME/viberpit/state/claude-creds/store-view.json`
-  (`0600`), rewritten only on change. It is **leased with the envelopes**: `synced_at` is the
-  last push's time; `is_stale()` once `lease_s` has passed. No secrets, but a stale manifest
-  must not keep launching sessions for an account the primary disabled.
+  (`0600`). It is **leased with the envelopes**: the edge sends its current view digest as
+  `store_digest` on **every** push tick (the full `store_view` only when the digest changed),
+  and the worker renews `synced_at` (`StoreViewStore.renew`) when that digest equals the one
+  it holds; `is_stale()` once `lease_s` has passed without a sync or renewal. A lapsed lease
+  is a throttled WARNING from the `creds_sync` handler (`runner store view stale age_s=…;
+  launches continue from the cached manifest`, once per 5 min) and does **not** refuse
+  launches — see the anti-goal. (Amended 2026-12-07, final review: the first cut renewed only
+  on a changed view, so an unchanged store read as stale ~120 s after every change, and
+  nothing read `is_stale()`.)
+- `materialize()` runs **only when `root()` is provably host-local**
+  (`server.ipc.runner_mcp.materialize_store_view`, the same fail-closed
+  `server.obs.logdir.is_shared_dir` test `owns_account_dirs` uses), from both the
+  `creds_sync` handler and the daemon boot. A worker that still mounts the primary's store
+  (every worker before its cutover, and after a rollback) caches the view and logs
+  `runner store view cached; root is shared, not materializing` (INFO, once per digest);
+  materializing there would rewrite the primary's `accounts.json`/`ledger.json`, delete its
+  captures and plant `.runner-view` on it. As a second line, `fleet_role.is_worker()` ignores
+  a sentinel whose `primary` is this host's own name (ERROR once).
+- `materialize()` is serialized: a process-wide lock around the whole call, unique
+  (`mkstemp`) temp names, and `ledger.json` replaced under the ledger flock
+  (`ledger.replace_accounts_locked`, never journaled; lock order ledger → journal) so a
+  concurrent `locked_ledger` holder can neither write back a pre-view ledger nor be hidden.
+  The boot materialize runs in the daemon lifespan **before** it yields, so before the socket
+  binds and the first `creds_sync` can run its own.
 - `materialize()` writes the view into the local `root()` the way the edge's own files look:
   `accounts.json`, `config.json`, `ledger.json`, `store/<account>.claude.json`,
   `store/claude.shared.json`, `store/mcp.clients.json`. Atomic temp+rename, `0600`, only the
@@ -256,7 +281,7 @@ Review found three more things under `root()` that cross hosts through the mount
 - **`attachments/`** is a real cross-host dependency: the edge's upload route writes a
   pasted image there, the worker's `resolve_and_bind` hands the CLI a path under *its*
   `attachments_dir()`, and the worker's `share_artifact` ingest writes bytes there for the
-  edge to serve. **Proposed (owner has not yet decided; see Approaches › Attachments):**
+  edge to serve. **Decided 2026-12-07 (see Approaches › Attachments):**
   carry the bytes over the daemon RPC. Edge → worker: the `send` RPC that binds attachment
   ids to a turn includes `{sha256, media_type, bytes_b64}` for every id whose
   content-addressed file the worker reported missing in its last `creds_sync` ack (or,
@@ -277,7 +302,7 @@ process would act as the primary: `locked_manifest` would write `accounts.json`,
 `is_refresh_authority()` would look for a slot that is not there, and `locked_ledger` would
 write the local ledger unjournaled, to be overwritten by the next materialize.
 
-**Proposed (owner has not yet decided):** make "this store is a pushed materialization" a
+**Decided 2026-12-07:** make "this store is a pushed materialization" a
 host-level fact, not a process-env fact. `materialize()` writes a sentinel
 `root()/.runner-view` (`{"primary": "<host>", "materialized_at": …}`); `fleet_role.is_worker()`
 returns True when either the env var says so **or** the sentinel exists, so every role gate in
@@ -290,7 +315,9 @@ soak the owner is happy with, on dobby.
 account-store remount recipe)
 
 Precondition: the daemon on rocky runs code with this design, has received at least one
-view (`store-view.json` present, daemon journal `runner store view materialized`), and the
+view (`store-view.json` present under the state dir, daemon journal `runner store view
+cached; root is shared, not materializing` — it never materializes while the store is
+mounted), and the
 Sessions page shows **no live session on rocky** (every live session's `CLAUDE_CONFIG_DIR`
 is on the mount).
 
@@ -299,9 +326,10 @@ is on the mount).
    path **except** `/home/tony/.claude-accounts`; `VIBERPIT_MOUNT_COHERENT_PATHS=` (empty).
 3. `fusermount -u ~/.claude-accounts`; `mkdir -m 0700 ~/.claude-accounts` if the mountpoint
    dir vanished with the mount; `findmnt -T ~/.claude-accounts` must show the root fs.
-4. `systemctl start viberpit-daemon.service`. Boot materializes the cached view at once (the
-   cache survives the restart), so `accounts.json`, `config.json`, `ledger.json` and `store/`
-   exist before the first RPC.
+4. `systemctl start viberpit-daemon.service`. This first start after the unmount is the first
+   time the root is local, so boot materializes the cached view at once (the cache survives
+   the restart), before the socket binds: `accounts.json`, `config.json`, `ledger.json` and
+   `store/` exist before the first RPC.
 5. Verify: `ls ~/.claude-accounts/store` shows only `*.claude.json`, `claude.shared.json`,
    `mcp.clients.json`; `ls ~/.claude-accounts/cfg/<acct>/` after one launch shows
    `.credentials.json` with `mcpOAuth` and the `projects` symlink into `~/.claude`; a
@@ -309,7 +337,9 @@ is on the mount).
    its usage sample reaches the primary's ledger within 30 s (`ledger_deltas applied host=rocky`
    in the edge log); the Accounts page shows the same usage on both hosts.
 6. Rollback: restore `source.conf`, `systemctl restart viberpit-mounts.service`, start the
-   daemon. The local files are overwritten by the mount, nothing to clean.
+   daemon. The local files are hidden under the mount, nothing to clean; the remount makes
+   `root()` shared again, so the worker goes back to caching only and never writes the
+   primary's files.
 
 The daemon's `require-mounts.conf` drop-in keeps `Requires=viberpit-mounts.service` (the
 `~/.claude` mount is still a hard dependency); only the path list changes, on the host, in
@@ -321,8 +351,9 @@ the drop-in that already names the host's source.
   `ledger_deltas applied host=… n=… skipped=…`, `store view unreadable; pushing envelopes
   only` (WARNING).
 - Worker: `runner store view materialized files=…`, `ledger journal appended n=…`,
-  `ledger journal field refused field=…` (WARNING), `store view stale, launches refused`
-  (WARNING once per lease lapse).
+  `runner store view cached; root is shared, not materializing` (INFO, once per digest),
+  `ledger journal field refused field=…` (WARNING), `runner store view stale age_s=…;
+  launches continue from the cached manifest` (WARNING, once per 5 min).
 - The fleet page's per-host row gains "store view: <age>" beside the existing creds age.
 
 ## Decisions (mine, for the owner to check)
@@ -343,7 +374,8 @@ the drop-in that already names the host's source.
 - Exact digest canonicalization (sorted keys, no whitespace) and where the per-host
   `ledger_acked_seq` lives on the edge.
 - Whether `compose` on a worker should skip `claude.shared.json` when the view never
-  arrived, or refuse to launch; the lease answer (refuse once stale) is the default.
+  arrived, or refuse to launch. (Resolved: the view lease only warns once stale; launches
+  fail closed through the envelope lease.)
 - Test fixtures: a two-root fixture (primary root + worker root) driving `creds_sync`
   end-to-end through `FleetOrchestrator.push_credentials` with a fake router, plus
   mutation tests for every row of the apply table.

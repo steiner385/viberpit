@@ -216,3 +216,46 @@ def test_a_non_list_mcp_drop_is_ignored_not_fatal(home, monkeypatch, junk):
     assert res == {"acks": {"a": 1}}
     assert runner_view().drop_keys() == frozenset()
     assert _mcp(good) == {"k": bundle}
+
+
+def test_needs_auth_cache_is_cleared_for_arrived_and_dropped_servers(home, monkeypatch):
+    _mounts(monkeypatch, LOCAL)
+    _account(home, "a", {})
+    cache = home / "cfg" / "a" / "mcp-needs-auth-cache.json"
+    cache.write_text(json.dumps({"railway|abc": {"ts": 1}, "other|def": {"ts": 2}, "kept|zzz": {"ts": 3}}))
+    app = _app()
+    bundle = {"serverName": "railway", "accessToken": "at", "expiresAt": 9e12}
+    _sync(app, mcp_bundles={"railway|abc": bundle}, mcp_drop=["other|def"])
+    assert json.loads(cache.read_text()) == {"kept|zzz": {"ts": 3}}
+    before = cache.stat().st_mtime_ns
+    cache.write_text(json.dumps({"railway|abc": {"ts": 9}}))  # re-added; an unchanged push must not touch it
+    os.utime(cache, ns=(before, before))
+    _sync(app, mcp_bundles={"railway|abc": bundle}, mcp_drop=["other|def"])
+    assert json.loads(cache.read_text()) == {"railway|abc": {"ts": 9}}
+    assert cache.stat().st_mtime_ns == before
+
+
+def test_needs_auth_clear_failure_does_not_lose_offers_or_other_servers(home, monkeypatch):
+    _mounts(monkeypatch, LOCAL)
+    login = {"accessToken": "d", "refreshToken": "MCP-REFRESH-SECRET", "expiresAt": 9e12}
+    _account(home, "a", {"mine|1": login})
+    cleared = []
+
+    def clear(server):
+        if server.startswith("bad"):
+            raise OSError("read-only")
+        cleared.append(server)
+        return ["a"]
+
+    monkeypatch.setattr("server.mcp_auth.clear_needs_auth_cache", clear)
+    res = _sync(_app(), mcp_bundles={"bad|1": {"accessToken": "x"}, "good|2": {"accessToken": "y"}},
+                mcp_drop=[])
+    assert "mine|1" in res["mcp_offers"]
+    assert cleared == ["good|2"]
+
+
+def test_root_is_local_fails_closed_like_owns_account_dirs(home):
+    """The store-view materialize gate: the same provably-local test, on ``root()``."""
+    assert runner_mcp.root_is_local(mounts=LOCAL) is True
+    assert runner_mcp.root_is_local(mounts=_shared_table(home)) is False
+    assert runner_mcp.root_is_local(mounts=[]) is False

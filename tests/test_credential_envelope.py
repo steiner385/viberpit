@@ -45,6 +45,13 @@ class TestStore(unittest.TestCase):
             self.assertIsNone(s.launch_token("a", now=131))
             self.assertTrue(s.holds("a"))  # never falls back to the mount
 
+    def test_held_generation(self):
+        with temp_env() as d:
+            s = EnvelopeStore(d / "c")
+            s.sync([_env(gen=4)], 60, now=100)
+            self.assertEqual(s.held_generation("a"), 4)
+            self.assertIsNone(s.held_generation("zz"))
+
     def test_awaiting_renewal_only_once_something_was_vended(self):
         with temp_env() as d:
             s = EnvelopeStore(d / "c")

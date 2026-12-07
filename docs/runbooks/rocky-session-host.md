@@ -30,7 +30,7 @@ this doc, not the other way around.
 | `viberpit.service` (edge) | active | not installed |
 | `viberpit-daemon.service` | active as **primary** (`VIBERPIT_DAEMON_ROLE` unset; primary-daemon model since the fleet cutover, #852) | active + enabled as **worker** |
 | Postgres | tailnet address + loopback only — **no LAN listener** | client only (asyncpg over tailnet) |
-| `~/.claude-accounts` (account store, credentials, ledger) | canonical; **the only host that refreshes a Claude OAuth token** (`viberpit.accounts.is_refresh_authority`, #2625 — `flock` does not cross the sshfs mount, so a worker never calls the token endpoint) | sshfs mount from the primary; read, and written only by `sync_back` / the ledger — never a token refresh. Replaced by the credential broker in #2629 |
+| `~/.claude-accounts` (account store, credentials, ledger) | canonical; **the only host that refreshes a Claude OAuth token** (`viberpit.accounts.is_refresh_authority`, #2625 — `flock` does not cross the sshfs mount, so a worker never calls the token endpoint) | local directory materialized from the primary's `creds_sync` push (store view); sshfs only before the cutover (§4.0). A worker never refreshes a token; its ledger writes are journaled back to the primary |
 | `~/.claude` (shared skills/commands/hooks/plugins/projects) | canonical | sshfs mount from the primary |
 
 dobby (`100.102.11.121`) is a worker like rocky (it mounts the same stores from the primary) and is
@@ -54,7 +54,7 @@ other hosts).
   │  viberpit-daemon.service — https://…:9443                     │
   │    claude PTYs, MCP fleet, Xvfb (browser reauth)               │
   │    Postgres client → the primary, over the tailnet             │
-  │  ~/.claude-accounts  ← sshfs from the primary (creds, ledger)  │
+  │  ~/.claude-accounts  ← local dir, pushed store view (§4.0)     │
   │  ~/.claude           ← sshfs from the primary (skills/hooks…)  │
   │  /mnt/hdd-storage    ← sshfs from dobby (archives, optional)   │
   │  ~/.claude.local-preserved — rocky's pre-existing ~/.claude,    │
@@ -129,8 +129,9 @@ edge log.
 
 Verify before unmounting (Principle III): on rocky, `ls ~/.claude-accounts/cfg/<account>/` shows no
 `.credentials.json` rewritten after a turn, and the edge log has no `creds_sync … behind` for the host.
-The ledger and `accounts.json` are still read through the mount until their own RPC lands, so the
-remount recipe below stays until then.
+
+The ledger and `accounts.json` ride the same push as the store view (below), so the mount is no longer
+needed for anything but the `~/.claude` skills.
 
 MCP OAuth grants ride the same push (#3287): every `creds_sync` carries the shared store's public view
 (`mcp_bundles`, no refresh tokens) and the reconcile's purge keys (`mcp_drop`). The runner caches them in
@@ -142,31 +143,116 @@ the unmount, verify one session on rocky connects to an OAuth MCP server (Settin
 Connected for a session on rocky), and that the daemon journal shows `runner mcp view published` after
 the first push.
 
+#### Cutover: unmount `~/.claude-accounts` (runner-local account store)
 
-Rocky depends on sshfs mounts from the primary (thready since 2026-12-03), read continuously by the
-daemon, plus `~/avd-golden` from the primary and the optional archive mount `/mnt/hdd-storage` from
+Design: `docs/superpowers/specs/2026-12-07-runner-local-account-store-design.md`. Every `creds_sync`
+also carries the primary's account store view (`accounts.json`, `config.json`, `ledger.json`, `store/`).
+The worker caches it, materializes it into `~/.claude-accounts` as a plain local directory **only once
+that directory is provably host-local** (never while it is still the primary's sshfs mount), and journals
+its ledger writes back to the primary. Run on rocky first; dobby follows after a soak (the code is host-agnostic:
+the sentinel `~/.claude-accounts/.runner-view` appearing is the "materialized" signal).
+
+Precondition: the daemon on rocky runs this code, has received at least one view (`store-view.json`
+present under `$XDG_STATE_HOME/viberpit/state/claude-creds/`, and the daemon journal shows `runner store
+view cached; root is shared, not materializing` — while the store is mounted the worker only caches), the
+Sessions page shows **no live session on
+rocky** (every live session's `CLAUDE_CONFIG_DIR` is on the mount), and attachments over RPC (a separate
+plan) has shipped, because pasted images still travel through the mount until then.
+
+1. `systemctl stop viberpit-daemon.service` on rocky (drains; nothing to drain by precondition).
+2. Keep copies first, then edit (on rocky):
+
+   ```bash
+   D=/etc/systemd/system/viberpit-mounts.service.d
+   sudo cp $D/source.conf $D/source.conf.pre-cutover
+   sudo cp /etc/viberpit/viberpit.env /etc/viberpit/viberpit.env.pre-cutover
+   ```
+
+   Edit `viberpit-mounts.service.d/source.conf`: `VIBERPIT_MOUNT_PATHS` lists every default path
+   **except** `/home/tony/.claude-accounts`; `VIBERPIT_MOUNT_COHERENT_PATHS=` (empty). Also set
+   `VIBERPIT_ARCHIVE_HOME=<archive dir>` in the worker's daemon env, `/etc/viberpit/viberpit.env` (the value is the symlink target
+   `readlink ~/.claude-accounts/archive` prints on the primary, under `/mnt/hdd-storage`): the local root
+   has no `archive` symlink.
+3. `fusermount -u ~/.claude-accounts`; `mkdir -m 0700 ~/.claude-accounts` if the mountpoint dir vanished
+   with the mount; `findmnt -T ~/.claude-accounts` must show the root fs.
+4. `systemctl start viberpit-daemon.service`. This first start after the unmount is the first time the
+   root is local, so boot materializes the cached view at once (the cache survives the restart), before
+   the daemon binds its socket: `accounts.json`, `config.json`, `ledger.json` and `store/` exist before
+   the first RPC, and the journal shows `daemon boot: runner store view materialized files=N`.
+5. Verify: `ls ~/.claude-accounts/store` shows only `*.claude.json`, `claude.shared.json`,
+   `mcp.clients.json`; `ls ~/.claude-accounts/cfg/<acct>/` after one launch shows `.credentials.json`
+   with `mcpOAuth` and the `projects` symlink into `~/.claude`; a session started on rocky connects to
+   an OAuth MCP server (Settings › MCP Connected); its usage sample reaches the primary's ledger within
+   30 s (`fleet.creds_sync host=rocky ledger_deltas applied=…` in the edge log); the Accounts page shows
+   the same usage on both hosts.
+6. Rollback: stop the daemon, restore both files from the step 2 copies, reload, and let the mounts unit
+   remount the store from the restored drop-in. The local files are hidden under the mount, nothing to
+   clean. The rollback stays safe with the cache and worker role still in place: the remount makes the
+   root shared again, so the daemon goes back to `runner store view cached; root is shared, not
+   materializing` and never writes the primary's files:
+
+   ```bash
+   D=/etc/systemd/system/viberpit-mounts.service.d
+   ssh tony@rocky 'sudo systemctl stop viberpit-daemon.service'
+   ssh tony@rocky "sudo cp $D/source.conf.pre-cutover $D/source.conf; \
+     sudo cp /etc/viberpit/viberpit.env.pre-cutover /etc/viberpit/viberpit.env"
+   # both checks: the store is named again (or the pre-cutover file never named it, so compare with the
+   # copy) and the cutover-only archive line is gone
+   ssh tony@rocky "grep -c claude-accounts $D/source.conf $D/source.conf.pre-cutover; \
+     grep -c ARCHIVE_HOME /etc/viberpit/viberpit.env"   # source.conf counts equal each other; ARCHIVE_HOME 0
+   ssh tony@rocky 'sudo systemctl daemon-reload && sudo systemctl restart viberpit-mounts.service'
+   ssh tony@rocky 'findmnt -t fuse.sshfs'   # ~/.claude-accounts is a mount again
+   ssh tony@rocky 'sudo systemctl start viberpit-daemon.service'
+   ```
+
+The daemon's `require-mounts.conf` drop-in keeps `Requires=viberpit-mounts.service` (`~/.claude` is still
+a hard dependency); only the path list changes, in the host drop-in that already names the source.
+
+Rolling the **edge** back past this release: roll every cut-over worker back first (step 6). An old edge
+knows nothing of the store view: it never sends `ledger_acked_seq`, so a cut-over worker's ledger journal
+is never acked (it grows without bound and its writes never reach the primary), and it never sends a view,
+so the worker's local manifest/config/ledger freeze at the last one it materialized (the worker logs
+`runner store view stale …` every 5 min while it keeps launching from them).
+
+Log lines to look for:
+
+- Edge: `fleet.creds_sync host=<h> store view sent digest=…` (fires when the worker acks the new
+  digest); `fleet.creds_sync host=<h> ledger_deltas applied=… skipped_seq=… ignored_field=…
+  stale_generation=…`; `fleet.creds_sync store view withheld: secret-shaped values or secret-named keys at …` and
+  `store view unreadable; pushing envelopes only` (WARNING, at most once per 5 min: the worker keeps its
+  last view).
+- Worker: `runner store view cached; root is shared, not materializing` (INFO, before the cutover or
+  after a rollback); `runner store view materialized files=N`; `daemon boot: runner store view
+  materialized files=N age_s=…`; `runner store view stale age_s=…; launches continue from the cached
+  manifest` (WARNING, at most once per 5 min: the edge has withheld the view past its lease); `ledger journal appended n=N` (DEBUG); `ledger journal field refused account=…
+  field=…` (WARNING); `runner mcp view cleared needs-auth cache servers=… dirs=N`.
+
+
+Before the cutover (§4.0) rocky depends on sshfs mounts from the primary (thready since 2026-12-03), read
+continuously by the daemon; after it only `~/.claude` is a mount. It also needs `~/avd-golden` from the primary and the optional archive mount `/mnt/hdd-storage` from
 dobby. `viberpit-mounts.service` establishes them; each host's source is set in its
 `viberpit-mounts.service.d/source.conf` drop-in (`VIBERPIT_MOUNT_SOURCE_HOST`,
 `VIBERPIT_MOUNT_PATH_SOURCES`), not by the script's built-in default (`deploy/README.md` § "Remote
-mounts"). The two that matter for sessions:
+mounts"). The ones that matter for sessions:
 
 ```bash
 ssh tony@rocky 'findmnt -t fuse.sshfs'
 ```
 
-Expect at least:
+Expect at least the lines below. The `~/.claude-accounts` line exists **before the cutover only** (§4.0); on a cut-over
+host it is a local directory and must not appear, so do not remount it:
 ```
 TARGET                      SOURCE                                          FSTYPE     OPTIONS
-/home/tony/.claude-accounts tony@100.65.135.111:/home/tony/.claude-accounts fuse.sshfs rw,...
+/home/tony/.claude-accounts tony@100.65.135.111:/home/tony/.claude-accounts fuse.sshfs rw,...   # before the cutover only
 /home/tony/.claude          tony@100.65.135.111:/home/tony/.claude          fuse.sshfs rw,...
 ```
 
-If either is missing from `findmnt`, or a read against it hangs/errors (`ls
-~/.claude-accounts/cfg` on rocky), the mount has dropped:
+If a mount that this host should have is missing from `findmnt`, or a read against it hangs/errors (`ls
+~/.claude-accounts/cfg` on rocky before the cutover), the mount has dropped:
 
 | Mount dropped | What breaks | User-visible symptom |
 |---|---|---|
-| `~/.claude-accounts` | Credentials, ledger, account config unreadable | New sessions fail with `accounts_need_reauth`-style errors even for accounts that are actually fine; existing sessions may error mid-turn if they touch the store |
+| `~/.claude-accounts` (before the cutover only) | Credentials, ledger, account config unreadable | New sessions fail with `accounts_need_reauth`-style errors even for accounts that are actually fine; existing sessions may error mid-turn if they touch the store |
 | `~/.claude` | Shared skills/commands/hooks/plugins gone | Sessions launch but silently run with rocky's stale/empty local skillset instead of the primary's — no error, just wrong behavior (this is the exact bug the mount was added to fix; see `.superpowers/sdd/2026-08-20-rocky-session-host/cross-host-path-audit.md` Finding 1) |
 
 **The `~/.claude` mount caches attributes, so the primary's edits reach rocky late (#3246).** The user memory file
@@ -179,13 +265,10 @@ mount or a cache bypass for this file.
 **Remount:**
 
 ```bash
-ssh tony@rocky 'sudo umount -l ~/.claude-accounts 2>/dev/null; \
-  sshfs -o reconnect,ServerAliveInterval=15,ServerAliveCountMax=3 \
-    tony@100.65.135.111:/home/tony/.claude-accounts ~/.claude-accounts'
 ssh tony@rocky 'sudo umount -l ~/.claude 2>/dev/null; \
   sshfs -o reconnect,ServerAliveInterval=15,ServerAliveCountMax=3 \
     tony@100.65.135.111:/home/tony/.claude ~/.claude'
-ssh tony@rocky 'findmnt -t fuse.sshfs'   # confirm both are back
+ssh tony@rocky 'findmnt -t fuse.sshfs'   # confirm it is back
 ```
 
 (`100.65.135.111` is thready, the primary since 2026-12-03; use whatever the host's

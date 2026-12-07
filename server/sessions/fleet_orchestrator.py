@@ -7,14 +7,16 @@ async behaviour and the @rpc_deadline marker are preserved for free.
 import asyncio
 import logging
 import math
+import socket
 import time
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, AsyncIterator
 
 from viberpit import credential_envelope
 from viberpit.quota import QuotaSnapshot
+from viberpit.store_view import VIEW_WARN_WINDOW_S
 from server.ipc.client import DaemonUnavailable
-from server.obs.logdedupe import LogThrottle, log_event_throttled
+from server.obs.logdedupe import LogThrottle, log_event_throttled, log_throttled
 from server.usage.process_quota import persist_quota_snapshot
 from server.sessions.display_policy import DISPLAY_VIRTUAL
 from server.sessions.facade import _DEADLINE_ATTR
@@ -393,6 +395,15 @@ class FleetOrchestrator:
         self._unreachable_log = LogThrottle()
         # host -> consecutive creds_sync pushes it failed to answer (#2757).
         self._creds_unreachable: dict[str, int] = {}
+        # host -> store-view digest it last answered with: the view rides a push only when it
+        # differs. In memory on purpose — a restarted edge re-sends the view once.
+        self._store_digests: dict[str, str] = {}
+        # A withheld or unreadable store view is a standing condition re-entered every push
+        # tick: WARN once per window, not every 30 s.
+        self._store_view_log = LogThrottle(window_s=VIEW_WARN_WINDOW_S)
+        # host -> highest runner ledger-journal seq applied here; loaded from
+        # ``runner_ledger_seqs`` on the first push (None until then), saved on every change.
+        self._ledger_seqs: dict[str, int] | None = None
         # session_id -> target host of a move saga running in THIS edge (D-17). The
         # edge guard reads it (SessionMoving) and every served record carries it as
         # ``moving_to``. The DB's ``sessions.moving_to`` is the durable twin.
@@ -1525,11 +1536,25 @@ class FleetOrchestrator:
         it held, and an old runner ignores the field. A failed Remote Control mint costs this
         tick that field only (WARNING), never the inference lease. A runner that answers with
         ``rc_acks`` below a pushed generation is a fleet warning.
+
+        The runner-local account store rides the same push. The primary's non-secret store view
+        (``store_view_publish.build_store_view``, read once per tick) goes to a runner as
+        ``store_view`` (with its ``digest``, and ``primary`` = this hostname) only while the
+        ``store_digest`` it last answered differs, and the current digest rides every tick as
+        ``store_digest`` so the runner renews its view lease; a view whose scan finds
+        secret-shaped values or secret-named keys is withheld, and an unreadable store costs
+        this tick the view only (both a WARNING throttled to once per
+        ``VIEW_WARN_WINDOW_S``).
+        A runner answering ``ledger_deltas`` (its worker ledger journal) has them merged into
+        the primary ledger per field (``ledger.apply_runner_deltas``); the highest seq is
+        persisted per host (``runner_ledger_seqs``) and sent back as ``ledger_acked_seq`` so
+        the runner drops them. An old runner answers neither and is left exactly as before.
         """
         from viberpit import accounts as _accounts
         from viberpit import creds
+        from viberpit import store_view
         from server.mcp_health import grants
-        from server.sessions import claude_authority
+        from server.sessions import claude_authority, runner_ledger_seqs, store_view_publish
 
         names = _accounts._anthropic_account_names()
         envs = await asyncio.to_thread(claude_authority.mint_envelopes, names)
@@ -1558,10 +1583,42 @@ class FleetOrchestrator:
                    "mcp_drop": sorted(grants.purge_keys(store))}
         except Exception:  # noqa: BLE001 — the MCP view must never cost a runner its lease
             log.warning("fleet.creds_sync mcp view unreadable; pushing envelopes only", exc_info=True)
+        view: dict | None = None  # the store view, None when unreadable or withheld this tick
+        digest = ""
+        try:
+            built = await asyncio.to_thread(store_view_publish.build_store_view)
+            leaks = store_view_publish.scan_view_for_secrets(built)
+            if leaks:
+                log_throttled(log, self._store_view_log, "withheld", logging.WARNING,
+                              "fleet.creds_sync store view withheld: secret-shaped values or "
+                              "secret-named keys at %s", leaks)
+            else:
+                digest = store_view.digest(built)
+                view = {**built, "digest": digest}
+        except Exception:  # noqa: BLE001 — the store view must never cost a runner its lease
+            log_throttled(log, self._store_view_log, "unreadable", logging.WARNING,
+                          "fleet.creds_sync store view unreadable; pushing envelopes only",
+                          exc_info=True)
+        if self._ledger_seqs is None:
+            self._ledger_seqs = await asyncio.to_thread(runner_ledger_seqs.load)
+        ledger_seqs = self._ledger_seqs
+
+        def _store_kw(name: str) -> dict:
+            kw: dict = {}
+            if view is not None:
+                # Every tick: the runner renews its view lease when this equals the digest
+                # it holds, so an unchanged store never reads as stale there.
+                kw["store_digest"] = digest
+                if self._store_digests.get(name) != digest:
+                    kw.update(store_view=view, primary=socket.gethostname())
+            if name in ledger_seqs:
+                kw["ledger_acked_seq"] = ledger_seqs[name]
+            return kw
 
         async def _one(name: str):
             try:
-                res = await self._router.get(name).creds_sync(wire, lease_s, **mcp, **rc)
+                res = await self._router.get(name).creds_sync(
+                    wire, lease_s, **mcp, **rc, **_store_kw(name))
                 return name, res, None
             except Exception as e:  # noqa: BLE001 — one runner must not block the rest
                 return name, None, e
@@ -1587,7 +1644,54 @@ class FleetOrchestrator:
             offers = res.get("mcp_offers")
             if isinstance(offers, dict) and offers:
                 await self._merge_runner_offers(name, offers)
+            held = res.get("store_digest")
+            if isinstance(held, str) and held != self._store_digests.get(name):
+                self._store_digests[name] = held
+                if held == digest:
+                    log.info("fleet.creds_sync host=%s store view sent digest=%s", name, digest)
+            deltas = res.get("ledger_deltas")
+            if isinstance(deltas, list) and deltas:
+                try:
+                    await asyncio.to_thread(self._apply_runner_deltas, name, deltas)
+                except Exception:  # noqa: BLE001 — a failed merge must not cost the acks
+                    log.warning("fleet.creds_sync host=%s ledger_deltas not applied", name,
+                                exc_info=True)
         return out
+
+    def _apply_runner_deltas(self, host: str, deltas: list) -> None:
+        """Merge *host*'s ledger-journal records into the primary ledger and persist the new
+        watermark. Blocking (the ledger flock + file IO): callers run it in a thread.
+
+        A runner whose journal was reset restarts at seq 1, below the stored watermark; its
+        records would all be skipped as acked, so the apply starts just below the lowest seq
+        instead (the per-field merge makes a re-applied record harmless)."""
+        from viberpit import ledger
+        from server.sessions import claude_authority, runner_ledger_seqs
+
+        if self._ledger_seqs is None:
+            self._ledger_seqs = runner_ledger_seqs.load()
+        acked = self._ledger_seqs.get(host, 0)
+        after = acked
+        seqs = [r["seq"] for r in deltas if isinstance(r, dict)
+                and isinstance(r.get("seq"), int) and not isinstance(r.get("seq"), bool)]
+        if seqs and min(seqs) <= acked:
+            lowest = min(seqs)
+            log.warning("fleet.creds_sync host=%s ledger journal seq restarted (lowest=%d, acked=%d)",
+                        host, lowest, acked)
+            after = lowest - 1
+        names = sorted({r["account"] for r in deltas
+                        if isinstance(r, dict) and isinstance(r.get("account"), str)})
+        generations = claude_authority.current_generations(names)
+        with ledger.locked_ledger() as led:
+            highest, stats = ledger.apply_runner_deltas(
+                led, deltas, current_generations=generations, after_seq=after)
+        log.log(logging.WARNING if stats["ignored_field"] > 0 else logging.INFO,
+                "fleet.creds_sync host=%s ledger_deltas applied=%d skipped_seq=%d "
+                "ignored_field=%d stale_generation=%d", host, stats["applied"],
+                stats["skipped_seq"], stats["ignored_field"], stats["stale_generation"])
+        if self._ledger_seqs.get(host) != highest:
+            self._ledger_seqs[host] = highest
+            runner_ledger_seqs.save(self._ledger_seqs)
 
     @staticmethod
     async def _merge_runner_offers(name: str, offers: dict) -> None:

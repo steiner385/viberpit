@@ -39,7 +39,7 @@ from typing import Any, TypeVar
 
 from viberpit import account_registry
 from viberpit import accounts as _accounts
-from viberpit import credential_envelope, crypto
+from viberpit import credential_envelope, crypto, fleet_role
 from viberpit.creds import read_json
 from viberpit.config import load_config
 from viberpit.env_compat import withheld_env
@@ -86,9 +86,9 @@ NON_OWNING_LAUNCHES = frozenset({LAUNCH_SLOT, LAUNCH_SETUP, LAUNCH_ENVELOPE})
 def oauth_launch_env(account: str) -> tuple[dict[str, str], str]:
     """``(oauth_env_for(account), launch kind)`` — the kind being ``envelope``, ``setup``
     or ``cfg`` (no env token), as ``SessionRecord.launch_credential`` records it."""
-    if _accounts.runner_uses_envelope(account):
-        # Broker runner (#2629): only the primary's envelope authenticates here. A lapsed lease or
-        # a near-expiry access token yields {} (fail closed) rather than falling back to the mount.
+    if fleet_role.is_worker():
+        # Worker: only the primary's envelope authenticates here (#2629). A lapsed lease, a
+        # near-expiry token or no envelope yields {} (fail closed); there is no setup-token file.
         tok = credential_envelope.runner_store().launch_token(
             account, skew_s=load_config().expiry_skew_sec)
         kind = LAUNCH_ENVELOPE

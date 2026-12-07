@@ -9,7 +9,7 @@ from viberpit.mcp_view_store import McpViewStore
 def test_sync_persists_and_reloads(tmp_path):
     store = McpViewStore(tmp_path)
     assert store.bundles() is None
-    assert store.sync({"k1": {"serverName": "aws", "accessToken": "at", "expiresAt": 5}}, ["old"]) is True
+    assert store.sync({"k1": {"serverName": "aws", "accessToken": "at", "expiresAt": 5}}, ["old"]) == frozenset({"k1", "old"})
     assert McpViewStore(tmp_path).bundles() == {"k1": {"serverName": "aws", "accessToken": "at", "expiresAt": 5}}
     assert McpViewStore(tmp_path).drop_keys() == frozenset({"old"})
     assert oct(os.stat(tmp_path / "mcp-view.json").st_mode & 0o777) == "0o600"
@@ -24,8 +24,19 @@ def test_sync_strips_refresh_token(tmp_path):
 
 def test_sync_writes_only_on_change(tmp_path):
     store = McpViewStore(tmp_path)
-    assert store.sync({"k1": {"accessToken": "a"}}) is True
-    assert store.sync({"k1": {"accessToken": "a"}}) is False
+    assert store.sync({"k1": {"accessToken": "a"}})
+    mtime = (tmp_path / "mcp-view.json").stat().st_mtime_ns
+    assert not store.sync({"k1": {"accessToken": "a"}})
+    assert (tmp_path / "mcp-view.json").stat().st_mtime_ns == mtime
+
+
+def test_sync_returns_the_changed_keys(tmp_path):
+    store = McpViewStore(tmp_path)
+    two = {"k1": {"accessToken": "a"}, "k2": {"accessToken": "b"}}
+    assert store.sync(two) == frozenset({"k1", "k2"})
+    assert store.sync(two) == frozenset()
+    assert store.sync({**two, "k2": {"accessToken": "c"}}) == frozenset({"k2"})
+    assert store.sync({**two, "k2": {"accessToken": "c"}}, ["k1"]) == frozenset({"k1"})
 
 
 def test_non_dict_bundles_are_ignored(tmp_path):
@@ -59,7 +70,7 @@ def test_failed_write_leaves_memory_behind_so_the_next_push_retries(tmp_path, mo
         store.sync({"k1": {"accessToken": "b"}})
     assert store.bundles() == {"k1": {"accessToken": "a"}}
     monkeypatch.undo()
-    assert store.sync({"k1": {"accessToken": "b"}}) is True
+    assert store.sync({"k1": {"accessToken": "b"}}) == frozenset({"k1"})
     assert McpViewStore(tmp_path).bundles() == {"k1": {"accessToken": "b"}}
 
 

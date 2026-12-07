@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+from typing import Any
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -260,19 +261,28 @@ async def _make_orch(*, db_url: str, tmp_path, max_active_sessions: int = 5):
 
     orch = SessionOrchestrator(sdk_factory=fake_sdk_factory(), poll_interval=9999.0,
                                usage_fn=_fake_usage, repo_root=str(repo_root))
-    await orch.start()
-    orch._test_patches = [env_patch, compose_patch, trust_patch, select_patch]  # type: ignore[attr-defined]
+    all_patches: list[Any] = [env_patch, compose_patch, trust_patch, select_patch]
+    try:
+        await orch.start()
+    except BaseException:
+        for p in reversed(all_patches):
+            p.stop()
+        raise
+    orch._test_patches = all_patches  # type: ignore[attr-defined]
     return orch
 
 
 async def _stop_orch(orch) -> None:
-    await orch.stop()
-    await dispose_db()
-    for p in getattr(orch, "_test_patches", []):
-        try:
-            p.stop()
-        except RuntimeError:
-            pass
+    try:
+        await orch.stop()
+        await dispose_db()
+    finally:
+        # Unconditional: a raising stop must not leave the orchestrator seams patched.
+        for p in reversed(getattr(orch, "_test_patches", [])):
+            try:
+                p.stop()
+            except RuntimeError:
+                pass
 
 
 def test_assistant_session_is_capacity_exempt_and_hidden(tmp_path):

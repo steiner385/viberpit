@@ -1907,6 +1907,8 @@ class RemoteOrchestrator:
         self, envelopes: list[dict], lease_s: float,
         mcp_bundles: dict | None = None, mcp_drop: list[str] | None = None,
         rc_envelopes: list[dict] | None = None,
+        store_view: dict | None = None, primary: str | None = None,
+        ledger_acked_seq: int | None = None, store_digest: str | None = None,
     ) -> dict:
         """Push the primary's Claude credential envelopes to this runner (#2629), and with
         them the shared MCP store's public view and the grant reconcile's purge keys (#3287).
@@ -1917,6 +1919,14 @@ class RemoteOrchestrator:
 
         ``rc_envelopes`` (the Remote Control envelopes) likewise goes on the wire only when
         not None; a runner that holds any answers ``rc_acks``.
+
+        ``store_view`` (the primary's non-secret account store view, with its ``digest``),
+        ``primary`` (the edge's hostname, for the runner's sentinel) and ``ledger_acked_seq``
+        (the highest runner ledger-journal seq the primary has applied) likewise go on the wire
+        only when not None, as does ``store_digest`` (the edge's current view digest, sent every
+        tick so the runner renews its view lease; an old runner ignores it). A new runner
+        answers ``store_digest`` (the view it holds) and ``ledger_deltas`` (its pending journal
+        records); an old runner answers neither.
         """
         extra: dict = {}
         if rc_envelopes is not None:
@@ -1925,6 +1935,14 @@ class RemoteOrchestrator:
             extra["mcp_bundles"] = mcp_bundles
         if mcp_drop is not None:
             extra["mcp_drop"] = mcp_drop
+        if store_view is not None:
+            extra["store_view"] = store_view
+        if primary is not None:
+            extra["primary"] = primary
+        if ledger_acked_seq is not None:
+            extra["ledger_acked_seq"] = ledger_acked_seq
+        if store_digest is not None:
+            extra["store_digest"] = store_digest
         return await self._client.call("creds_sync", envelopes=envelopes, lease_s=lease_s, **extra)
 
     async def codex_invalidate_credentials(self, account: str) -> dict:

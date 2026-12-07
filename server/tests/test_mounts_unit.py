@@ -362,6 +362,28 @@ def test_per_host_coherent_paths_override_applies_to_dot_claude(tmp_path):
     assert "attr_timeout=0" in _opts_for(tmp_path, dotclaude)
 
 
+def test_mount_script_honours_a_path_list_without_the_account_store(tmp_path):
+    """The cutover (runbook rocky-session-host §4.0) drops the account store from the host
+    drop-in's VIBERPIT_MOUNT_PATHS and empties VIBERPIT_MOUNT_COHERENT_PATHS; the script must
+    then never call sshfs for the store and must not fail the unit."""
+    store = tmp_path / ".claude-accounts"
+    dotclaude, archive = str(tmp_path / ".claude"), str(tmp_path / "hdd-storage")
+    res = _run(tmp_path, fail_times=0, attempts=1, paths=[dotclaude, archive],
+               VIBERPIT_MOUNT_COHERENT_PATHS="")
+    assert res.returncode == 0, f"{res.stdout}\n{res.stderr}"
+    state = tmp_path / "state"
+    assert (state / f"mounted_{dotclaude.replace('/', '_')}").exists()
+    assert (state / f"mounted_{archive.replace('/', '_')}").exists()
+    # The default store path is the one the shipped script would mount; the stub records every
+    # sshfs target as opts_<key>, so its absence proves the script never passed it to sshfs.
+    default_key = "/home/tony/.claude-accounts".replace("/", "_")
+    assert not (state / f"opts_{default_key}").exists(), "sshfs was called for the account store"
+    assert not (state / f"mounted_{default_key}").exists()
+    assert not list(state.glob(f"*{str(store).replace('/', '_')}*"))
+    # An empty coherent list is honoured (`-` not `:-`): .claude takes the long-cache profile.
+    assert "attr_timeout=600" in _opts_for(tmp_path, dotclaude)
+
+
 # The units that existed under the legacy name before the rename — the only ones a host
 # can still have installed under that name, so the only ones that need the legacy alias.
 RENAMED_UNITS = frozenset({

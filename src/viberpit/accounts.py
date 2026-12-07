@@ -133,7 +133,7 @@ class RefreshDeferred(Exception):
     def __init__(self, account: str) -> None:
         super().__init__(
             f"{account}: token refresh is deferred to the primary daemon — this "
-            f"process is a fleet worker ({fleet_role.ROLE_ENV}=worker)")
+            "host is a runner (worker role or runner-view sentinel)")
         self.account = account
 
 
@@ -146,9 +146,8 @@ def is_refresh_authority() -> bool:
     against the live mount in both directions, #2625), so a refresh on each host
     is unserialised against the other and the loser's ``invalid_grant`` falsely
     flips the account to needs-reauth. Until the credential broker lands, exactly
-    one host — the primary — refreshes. A worker reads the slot the primary keeps
-    fresh and recovers a rotation its own live ``claude`` process made through
-    :func:`sync_back` (see :func:`acquire_valid_token`).
+    one host — the primary — refreshes. A worker holds no slot: it launches from
+    the primary's envelope only and never refreshes, fetches usage or syncs back.
     """
     return not fleet_role.is_worker()
 
@@ -156,14 +155,21 @@ def is_refresh_authority() -> bool:
 def runner_uses_envelope(name: str) -> bool:
     """True iff this process is a runner that launches *name* from a broker envelope (#2629).
 
-    Such a runner holds no refresh token: it neither composes a ``claudeAiOauth`` blob nor
-    copies one back into the slot. Until the primary's first ``creds_sync`` delivers an envelope
-    for the account this is False and the pre-broker mount path applies unchanged.
+    Such a runner holds no refresh token and no slot. Until the primary's first ``creds_sync``
+    delivers an envelope for the account this is False, and the worker has no credential to
+    launch with (the launch is refused upstream); it never falls back to a slot.
     """
     return fleet_role.is_worker() and credential_envelope.runner_store().holds(name)
 
 
 def _anthropic_account_names() -> list[str]:
+    if fleet_role.is_worker():
+        # A worker's store/ holds no slots: the manifest snapshot alone defines the account
+        # set (spec §2). load_manifest, not all_entries — that would rediscover a stray slot.
+        return sorted(
+            n for n, e in account_registry.load_manifest().accounts.items()
+            if e.provider == account_registry.PROVIDER_ANTHROPIC
+        )
     d = paths.store_dir()
     if not d.exists():
         return []
@@ -382,13 +388,14 @@ def acquire_valid_token(name: str) -> dict:
     account to needs-reauth. Idle accounts with no fresher copy re-raise, so the
     genuine-dead-token case still surfaces.
 
-    The same recovery serves a WORKER, where the refresh itself is deferred to the
-    primary (RefreshDeferred): the one token a worker can legitimately pick up is
-    the rotation its own live ``claude`` process wrote to the cfg dir.
+    A WORKER's refresh is deferred to the primary (RefreshDeferred): it has no slot and its
+    sync_back is a no-op, so there is nothing to recover and the deferral is re-raised.
     """
     try:
         return ensure_valid_token(name)
-    except (oauth.AuthError, RefreshDeferred):
+    except RefreshDeferred:
+        raise
+    except oauth.AuthError:
         sync_back(name)
         cfg = load_config()
         blob = read_credentials(paths.slot_path(name))
@@ -535,9 +542,8 @@ def usage_for(name: str, *, allow_refresh: bool = True, path: str = "unknown") -
             refreshing and WITHOUT marking needs-reauth (the live SDK owns the
             token family and will refresh on its next request).
 
-    On a fleet WORKER the read-only path is taken regardless of *allow_refresh*
-    (``is_refresh_authority``, #2625): the primary is the only refresher, so a
-    stale slot here is "not rotated yet", never "dead".
+    On a fleet WORKER nothing is fetched at all (spec §6): the last sample the
+    primary's poller recorded is returned whatever its age (an unknown snapshot if none).
     """
     try:
         provider = provider_of(name)
@@ -571,6 +577,15 @@ def usage_for(name: str, *, allow_refresh: bool = True, path: str = "unknown") -
     if name in _dead_accounts:
         log.debug("usage_for(%s): refresh token known-dead (400) — skipping without network I/O", name)
         return None
+    if fleet_role.is_worker():
+        # Spec §6: a worker never fetches; the primary's poller keeps the sample fresh and
+        # the pushed view carries it, so serve it whatever its age. No sample yet is
+        # "unknown", never None: the poller counts None as a failed read, and enough of
+        # those would rotate sessions off an account only the primary can judge.
+        with ledger.locked_ledger() as led:
+            last = ledger.last_recorded_usage(led, name)
+        return last if last is not None else unknown_snapshot(
+            provider, fetched_at=datetime.now(timezone.utc))
     cfg = load_config()
     retry_kw = {"max_retries": cfg.retry_max_retries, "max_total_sec": cfg.retry_max_total_sec}
     now = datetime.now(timezone.utc)
@@ -586,17 +601,15 @@ def usage_for(name: str, *, allow_refresh: bool = True, path: str = "unknown") -
             log.debug("usage_for(%s): fetch-failure cooldown active — skipping", name)
             return None
 
-    if not allow_refresh or not is_refresh_authority():
+    if not allow_refresh:
         # Read-only path: sync_back first so we pick up the SDK's latest
         # rotation, then attempt usage with whatever is in the slot.  If the
         # token is expired we return None without touching needs-reauth — the
-        # process that owns the token (the live SDK, or the primary daemon when
-        # this is a worker) will refresh it.
+        # live SDK that owns the token will refresh it.
         sync_back(name)
         blob = read_credentials(paths.slot_path(name))
         if not _is_fresh(blob, cfg):
-            log.debug("usage_for(%s): token expired, owned by %s — skipping", name,
-                      "a live session" if allow_refresh else "the refresh owner")
+            log.debug("usage_for(%s): token expired, owned by a live session — skipping", name)
             return None
         try:
             u = oauth.fetch_usage(blob["accessToken"], **retry_kw)
@@ -941,10 +954,10 @@ def sync_back(name: str) -> None:
     The config-dir read (split_credentials / read_json) stays OUTSIDE the guard:
     it touches the live cfgdir, not the shared slot, so it does not need
     serialisation and keeping it outside reduces contention.
+
+    A no-op on any worker: it has no slot to write (the slot belongs to the primary).
     """
-    if runner_uses_envelope(name):
-        # Nothing to copy back: an envelope-launched session writes no credentials, and the
-        # slot belongs to the primary (the worker RMW here could clobber a fresh rotation).
+    if fleet_role.is_worker():
         return
     live_path = paths.account_cfg_dir(name) / ".credentials.json"
     if not live_path.exists():

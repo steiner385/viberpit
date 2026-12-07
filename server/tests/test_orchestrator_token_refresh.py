@@ -340,7 +340,7 @@ def test_the_factory_stamps_the_launch_credential(monkeypatch, token, kind):
 
 def test_an_envelope_launch_is_stamped_envelope(monkeypatch):
     orch = _factory_orch(lambda *a, **k: object())
-    with mock.patch("server.sessions.account_auth._accounts.runner_uses_envelope",
+    with mock.patch("server.sessions.account_auth.fleet_role.is_worker",
                     return_value=True), \
             mock.patch("server.sessions.account_auth.credential_envelope") as ce:
         ce.runner_store.return_value.launch_token.return_value = "ENV-TOKEN"

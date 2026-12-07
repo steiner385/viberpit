@@ -8,7 +8,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import paths
+from . import fleet_role, paths
 from .creds import (capture_cfg_mcp, compose_credentials, publish_mcp, publishable_store, pushed_drop_keys,
                     read_credentials, read_json, read_shared_mcp, write_json_secure)
 
@@ -345,9 +345,10 @@ def compose(name: str) -> Path:
     if accounts.provider_or_none(name) != "copilot":
         # read_credentials decrypts the refreshToken in memory so the composed file
         # that claude reads is always plaintext — we must never write ciphertext there.
-        # An envelope-launched runner holds no refresh token (#2629): the launch env carries
-        # the token and a composed claudeAiOauth blob would only be ignored — or rotated.
-        claude_oauth = ({} if accounts.runner_uses_envelope(name)
+        # A worker holds no slot and no refresh token (#2629): the launch env carries the
+        # envelope token (the only credential its sessions get) and a composed claudeAiOauth
+        # blob would only be ignored — or rotated. It never reads a slot, envelope or not.
+        claude_oauth = ({} if fleet_role.is_worker()
                         else read_credentials(paths.slot_path(name)))
         # MCP OAuth: the same capture + publish as sync_cfg_mcp_oauth (spec 2026-10-13).
         # Capture first, so a bundle a CLI rotated in this dir is never rolled back; then

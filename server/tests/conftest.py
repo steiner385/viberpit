@@ -6,6 +6,7 @@ their (function-local) ``creds.write_json_secure`` imports.
 """
 import functools
 import importlib
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -218,6 +219,12 @@ _redirect_state_off_production()
 # itself (monkeypatch/patch.dict, scoped to that test), same as isolated_db    #
 # does for VIBERPIT_DB_URL, so this eager pop never needs a module-prefix      #
 # exemption list the way _no_ambient_session_daemon does.                     #
+#                                                                              #
+# This scrub runs once, at import. Its per-test twin is _reset_runner_role     #
+# (below): fleet_role.is_worker() now also gates account discovery (a worker   #
+# reads accounts from the manifest only), so a role or .runner-view sentinel  #
+# leaking out of one test turns a later test's slot-seeded account into "not  #
+# in the account manifest".                                                   #
 # --------------------------------------------------------------------------- #
 _SESSIOND_VAR_SUFFIXES = (
     "SESSIOND_ENDPOINT", "SESSIOND_SOCKET", "SESSIOND_HOST", "SESSIOND_PORT",
@@ -494,6 +501,99 @@ def _gh_unreachable_blip_gate_off(monkeypatch):
     host_failures._note_reachable()
     yield
     host_failures._note_reachable()
+
+
+def _clear_runner_role_state():
+    """Drop every worker-role signal and runner singleton a test may have left behind."""
+    from viberpit.env_compat import LEGACY_PREFIX, NEW_PREFIX
+    for prefix in (NEW_PREFIX, LEGACY_PREFIX):
+        os.environ.pop(prefix + "DAEMON_ROLE", None)
+    try:
+        from viberpit import credential_envelope, fleet_role, ledger_journal, store_view
+    except ImportError:
+        return
+    try:
+        fleet_role.sentinel_path().unlink()
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    store_view.reset_runner_store_view()
+    ledger_journal.reset_runner_journal()
+    credential_envelope.reset_runner_store()
+
+
+@pytest.fixture(autouse=True)
+def _reset_runner_role():
+    # Sixth instance of the same hazard, and the per-test twin of the import-time
+    # _no_ambient_remote_daemon_config scrub: fleet_role.is_worker() (VIBERPIT_DAEMON_ROLE
+    # =worker OR a .runner-view sentinel under paths.root()) now makes
+    # accounts._anthropic_account_names() read the manifest only, so a role or sentinel a
+    # test leaks makes a LATER test's slot-seeded account "not in the account manifest"
+    # (test_api.py, order-dependent). Cleared before and after each test, so neither an
+    # earlier test's leftovers nor this test's own reach another test. The runner
+    # singletons (store view, ledger journal, envelope stores) are dropped with it.
+    _clear_runner_role_state()
+    yield
+    _clear_runner_role_state()
+
+
+# --- orchestrator-seam leak guard ----------------------------------------------- #
+# A fixture that ``patch(...).start()``s ``server.sessions.orchestrator.select_account``
+# / ``compose`` / ``configdir.trust_project`` and only ``stop()``s after an awaited
+# teardown leaks the MagicMock for the rest of the xdist worker when that teardown
+# raises; later tests then get account "alpha" from a stub (HTTP 500 "not in the
+# account manifest"). The fixtures are fixed, this guard repairs and NAMES any future
+# leaker so the red points at the culprit instead of the victim.
+_SEAM_ORIGINALS: dict[str, object] = {}
+_PREVIOUS_TEST_NODEID = "<no previous test>"
+_seam_log = logging.getLogger(__name__)
+# (seam label, nodeid of the test that leaked it) for every repair this process made.
+SEAM_REPAIRS: list[tuple[str, str]] = []
+
+
+def _orchestrator_seams():
+    """(label, owner module, attribute, getter for the real original) per guarded seam."""
+    import sys
+    orch = sys.modules.get("server.sessions.orchestrator")
+    selection = sys.modules.get("server.sessions.selection")
+    configdir = sys.modules.get("viberpit.configdir")
+    if orch is None:
+        return []
+    seams = []
+    if selection is not None:
+        seams.append(("select_account", orch, "select_account", selection.select_account))
+    if configdir is not None:
+        seams.append(("compose", orch, "compose", configdir.compose))
+        seams.append(("configdir.trust_project", configdir, "trust_project", None))
+    return seams
+
+
+def _is_mock(obj) -> bool:
+    from unittest import mock
+    return isinstance(obj, mock.NonCallableMock)
+
+
+def _repair_leaked_orchestrator_seams() -> None:
+    for label, owner, attr, real in _orchestrator_seams():
+        current = getattr(owner, attr)
+        if not _is_mock(current):
+            _SEAM_ORIGINALS.setdefault(label, current)
+            continue
+        original = real if real is not None else _SEAM_ORIGINALS.get(label)
+        _seam_log.warning(
+            "conftest: repaired a leaked patch on server.sessions.orchestrator.%s "
+            "left by %s%s", label, _PREVIOUS_TEST_NODEID,
+            "" if original is not None else " (original unknown; not restored)")
+        SEAM_REPAIRS.append((label, _PREVIOUS_TEST_NODEID))
+        if original is not None:
+            setattr(owner, attr, original)
+
+
+@pytest.fixture(autouse=True)
+def _guard_orchestrator_seams(request):
+    global _PREVIOUS_TEST_NODEID
+    _repair_leaked_orchestrator_seams()
+    yield
+    _PREVIOUS_TEST_NODEID = request.node.nodeid
 
 
 @pytest.fixture(autouse=True)

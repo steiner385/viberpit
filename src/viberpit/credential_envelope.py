@@ -150,6 +150,12 @@ class EnvelopeStore:
         with self._lock:
             return account in self._held
 
+    def held_generation(self, account: str) -> int | None:
+        """The generation of the envelope held for *account*, or ``None`` if none is held."""
+        with self._lock:
+            env = self._held.get(account)
+            return env.generation if env is not None else None
+
     def lease_valid(self, now: float | None = None) -> bool:
         now = time.time() if now is None else now
         with self._lock:

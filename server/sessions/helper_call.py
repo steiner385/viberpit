@@ -168,20 +168,23 @@ def is_account_helper_ready(name: str) -> bool:
 
 
 def _envelope_launchable(name: str) -> bool:
-    """False while a broker-runner account has no launchable credential (#2758).
+    """False while a worker holds no launchable credential for *name* (#2758).
 
-    An envelope-held account (``runner_uses_envelope``) authenticates ONLY via the
-    primary's leased envelope. After a worker-daemon restart the cached lease is
-    already lapsed until the edge's first ``creds_sync``, so ``oauth_env_for``
-    yields ``{}`` and the CLI answers "Not logged in". Routing through
-    ``oauth_env_for`` keeps one definition of "can launch"; the caller degrades
-    quietly and the next tick retries once the lease is refreshed. Accounts that
-    don't use the envelope are unaffected (their auth may be browser-OAuth with no
-    setup-token, so an empty token env is not a failure for them).
+    On the primary every account is launchable here (its auth may be browser-OAuth with
+    no setup-token, so an empty token env is not a failure). A worker launches ONLY from
+    the primary's leased envelope: with no envelope held for the account (never vended,
+    or dropped by the edge) it has no credential at all, and after a worker-daemon
+    restart the cached lease is already lapsed until the edge's first ``creds_sync``, so
+    ``oauth_env_for`` yields ``{}`` and the CLI answers "Not logged in". Routing through
+    ``oauth_env_for`` keeps one definition of "can launch"; the caller skips the account
+    quietly and the next tick retries once the lease is refreshed.
     """
     from viberpit import accounts as _accts
-    if not _accts.runner_uses_envelope(name):
+    from viberpit import fleet_role
+    if not fleet_role.is_worker():
         return True
+    if not _accts.runner_uses_envelope(name):
+        return False
     from .account_auth import oauth_env_for
     return bool(oauth_env_for(name))
 

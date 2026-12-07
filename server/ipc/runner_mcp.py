@@ -15,11 +15,18 @@ shared tree, and two writers of one dir over a network mount is the race this ph
 retire. :func:`owns_account_dirs` therefore requires ``cfg_root()`` to be *provably* local
 (:func:`server.obs.logdir.is_shared_dir` fails closed on an unreadable mount table).
 
+The same "provably local" test gates the runner-local account store: :func:`materialize_store_view`
+(the creds_sync handler and the daemon boot both call it) writes the cached primary store view
+into ``root()`` only when :func:`root_is_local`. A worker that still mounts the primary's store
+caches the view and writes nothing — materializing there would rewrite the PRIMARY's
+``accounts.json``/``ledger.json`` and plant ``.runner-view`` on it.
+
 Everything here blocks on dir and mount-table IO; the RPC handler threads it (#2852).
 """
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 
 from server.fsmounts import Mounts
 from server.obs.logdir import is_shared_dir
@@ -36,7 +43,40 @@ def owns_account_dirs(*, mounts: Mounts | None = None) -> bool:
     return fleet_role.is_worker() and not is_shared_dir(paths.cfg_root(), mounts=mounts)
 
 
-def sync_local_dirs(*, mounts: Mounts | None = None) -> dict:
+def root_is_local(*, mounts: Mounts | None = None) -> bool:
+    """True when ``paths.root()`` is provably on a host-local filesystem (fails closed)."""
+    return not is_shared_dir(paths.root(), mounts=mounts)
+
+
+# The digest last reported as "cached, not materialized", so the INFO fires once per change.
+_shared_noted: str | None = None
+
+
+def materialize_store_view(*, mounts: Mounts | None = None) -> list[str]:
+    """Write the cached runner store view into ``root()``; return the files written.
+
+    ``[]`` without writing when no view is held or when ``root()`` is not provably local
+    (still the sshfs mount of the primary's store, or an unreadable mount table): then the
+    view stays cached only, logged at INFO once per digest. The pending ledger journal is
+    replayed over the pushed ledger. Callers decide the role (worker only)."""
+    global _shared_noted
+    from viberpit.ledger_journal import runner_journal
+    from viberpit.store_view import runner_store_view
+
+    store = runner_store_view()
+    held = store.held_digest()
+    if held is None:
+        return []
+    if not root_is_local(mounts=mounts):
+        if _shared_noted != held:
+            _shared_noted = held
+            log.info("runner store view cached; root is shared, not materializing")
+        return []
+    _shared_noted = None
+    return store.materialize(replay=runner_journal().replay)
+
+
+def sync_local_dirs(*, mounts: Mounts | None = None, changed_keys: Iterable[str] = ()) -> dict:
     """Publish the pushed view into every local account dir; return the dirs' offers.
 
     ``{}`` without touching the filesystem (beyond the mount table) when the view has never
@@ -45,7 +85,9 @@ def sync_local_dirs(*, mounts: Mounts | None = None) -> dict:
     are read *before* the publish, folded with :func:`creds.merge_mcp_bundles`, then
     :func:`creds.sync_cfg_mcp_oauth` lands the view — minus the keys the dir is still ahead of
     (:func:`creds.publishable_store`), so a login is stripped only once a pushed view holds it. A dir that fails is skipped (DEBUG with traceback) so one torn file never holds the
-    others back. Never logs token values: counts only."""
+    others back. For every server named by ``changed_keys`` (bundles that arrived, changed or were
+    dropped) its ``mcp-needs-auth-cache.json`` entry is cleared in the local dirs, as the edge does
+    after a login in its own tree. Never logs token values: counts only."""
     view = runner_view()
     store = view.bundles()
     if store is None or not owns_account_dirs(mounts=mounts):
@@ -68,6 +110,18 @@ def sync_local_dirs(*, mounts: Mounts | None = None) -> dict:
                 written += 1
         except Exception:
             log.debug("runner mcp view: skipping account dir %s", cfg_dir.name, exc_info=True)
+    if changed_keys:
+        from server.mcp_auth import clear_needs_auth_cache, short_name
+
+        servers = sorted({short_name(k) for k in changed_keys})
+        cleared: set[str] = set()
+        for server in servers:
+            try:
+                cleared.update(clear_needs_auth_cache(server))
+            except Exception:
+                log.debug("runner mcp view: needs-auth clear failed server=%s", server, exc_info=True)
+        if cleared:
+            log.info("runner mcp view cleared needs-auth cache servers=%s dirs=%d", servers, len(cleared))
     if written or offers:
         log.info("runner mcp view published dirs=%d offered=%d", written, len(offers))
     return offers

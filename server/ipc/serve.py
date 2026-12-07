@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import ssl
+import time
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -150,6 +151,35 @@ def build_daemon(orchestrator=None):
     return app, orchestrator
 
 
+def boot_materialize_store_view() -> int:
+    """On a worker, write the cached primary store view into the local account store.
+
+    Called from :func:`daemon_lifespan` BEFORE it yields — before uvicorn binds the socket,
+    so before the first ``creds_sync`` can run its own materialize — so ``accounts.json`` /
+    ``config.json`` / ``ledger.json`` / ``store/`` exist before any RPC or session resume,
+    even if no push has landed since the restart. Only into a provably host-local ``root()``
+    (:func:`server.ipc.runner_mcp.materialize_store_view`): a worker still mounting the
+    primary's store only keeps the cache. Returns the number of files written; a primary, a
+    missing cache, a shared root, or a failure is 0 — boot is never blocked by it.
+    """
+    if not fleet_role.is_worker():
+        return 0
+    try:
+        from server.ipc import runner_mcp
+        from viberpit.store_view import runner_store_view
+        synced = runner_store_view().synced_at()
+        written = runner_mcp.materialize_store_view()
+        if written:
+            age = max(0.0, time.time() - synced) if synced is not None else 0.0
+            log.info("daemon boot: runner store view materialized files=%d age_s=%.0f",
+                     len(written), age)
+        return len(written)
+    except Exception:
+        log.warning("daemon boot: materializing the cached runner store view failed",
+                    exc_info=True)
+        return 0
+
+
 async def _await_creds_lease(timeout_s: float, poll_s: float) -> None:
     """On a broker worker, wait (bounded) for the edge to renew the envelope lease.
 
@@ -208,6 +238,9 @@ async def daemon_lifespan(app, orchestrator):
 
     db_url = os.environ.get("VIBERPIT_DB_URL", "sqlite+aiosqlite:///:memory:")
     await init_db(db_url=db_url)
+    # Before the yield (so before the socket binds and any creds_sync can materialize too),
+    # and before anything below reads accounts.json / config.json / ledger.json.
+    await asyncio.to_thread(boot_materialize_store_view)
 
     from server.obs.errsink import get_error_sink
     error_sink = get_error_sink()
