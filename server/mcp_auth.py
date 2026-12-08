@@ -112,6 +112,9 @@ class LoginSession(Protocol):
 
     async def read_auth_url(self, timeout: float) -> str: ...
     async def complete(self, redirect_url: str, timeout: float) -> None: ...
+    async def watch_abandoned(self) -> str | None:
+        """Block until the CLI gives up on the attempt; return why (None = it exited cleanly)."""
+        ...
     def terminate(self) -> None: ...
 
 
@@ -139,6 +142,7 @@ class McpAuthManager:
         self._lock = asyncio.Lock()
         self._on_success = on_success
         self._success_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
+        self._watch_task: asyncio.Task | None = None  # type: ignore[type-arg]
 
     def status(self, server: str) -> McpAuthState:
         s = self._state
@@ -167,6 +171,7 @@ class McpAuthManager:
                 if self._state.state == "starting" and self._state.server == server:
                     self._state.state = "awaiting_redirect"
                     self._state.auth_url = url
+                    self._watch_task = asyncio.create_task(self._watch(server))
         except McpAuthError as exc:
             # Surface the CLI's own message (e.g. stdio "doesn't support OAuth
             # login") verbatim — this is the graceful-degradation path.
@@ -184,6 +189,28 @@ class McpAuthManager:
                     self._state.state = "error"
                     self._state.message = "Could not obtain an authorization URL."
 
+    async def _watch(self, server: str) -> None:
+        """Flip a dead attempt to error: its PKCE verifier/state died with the CLI listener,
+        so a pasted redirect can never be redeemed — offer a fresh start, not the paste box."""
+        session = self._session
+        assert session is not None
+        reason = await session.watch_abandoned()
+        if reason is None:
+            return
+        log.info("mcp auth: attempt for %r abandoned by the CLI: %s", server, reason)
+        async with self._lock:
+            if (self._state.server == server and self._state.state == "awaiting_redirect"
+                    and self._session is session):
+                self._terminate_session()
+                self._state.state = "error"
+                self._state.message = reason
+                self._state.auth_url = None
+
+    async def _stop_watch(self) -> None:
+        task, self._watch_task = self._watch_task, None
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            await cancel_and_reap(task, phase="mcp-auth.watch", timeout=3.0)
+
     async def submit_redirect(self, server: str, redirect_url: str) -> McpAuthState:
         async with self._lock:
             if self._state.state != "awaiting_redirect" or self._state.server != server:
@@ -191,6 +218,7 @@ class McpAuthManager:
             self._state.state = "exchanging"
             session = self._session
         assert session is not None
+        await self._stop_watch()
         try:
             await session.complete(redirect_url, self._complete_timeout)
             n_merged = merge_mcp_oauth_from_cfg(session.cfg_dir, server=server)
@@ -223,6 +251,7 @@ class McpAuthManager:
                 return self.status(server)
             task = self._task
         self._terminate_session()
+        await self._stop_watch()
         if task is not None and not task.done():
             await cancel_and_reap(task, phase="mcp-auth.runner", timeout=3.0)
         async with self._lock:
@@ -303,6 +332,9 @@ def default_account_picker(server: str, preferred: list[str]) -> tuple[str, Path
     raise McpAuthError("No authenticated account is available to authorize with.")
 
 
+_ATTEMPT_ABANDONED = "Sign-in timed out — that attempt can no longer be completed. Start again."
+
+
 class PtyLoginSession:
     """Runs `claude mcp login <full-key> --no-browser` under a PTY (required —
     a pipe stdin makes claude self-terminate as non-interactive)."""
@@ -366,6 +398,16 @@ class PtyLoginSession:
                 msg = _clean(self._buf) or "Authentication is not supported for this server."
                 raise McpAuthError(msg)
         raise McpAuthError("Timed out waiting for the authorization URL.")
+
+    async def watch_abandoned(self) -> str | None:
+        while True:
+            chunk = await self._read_chunk(1.0)
+            if chunk:
+                self._buf += chunk
+                if "authentication timeout" in _clean(self._buf).lower():
+                    return _ATTEMPT_ABANDONED
+            elif (code := self._reap()) is not None:
+                return _ATTEMPT_ABANDONED if code != 0 else None
 
     async def complete(self, redirect_url: str, timeout: float) -> None:
         assert self._fd is not None

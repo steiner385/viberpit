@@ -10,12 +10,17 @@ class FakeSession:
         self._url, self._fail = url, fail
         self.terminated = False
         self.submitted = None
+        self.abandoned = asyncio.Event()
+        self.abandon_reason = "Sign-in timed out — start again."
     async def read_auth_url(self, timeout):
         return self._url
     async def complete(self, redirect_url, timeout):
         self.submitted = redirect_url
         if self._fail:
             raise McpAuthError(self._fail)
+    async def watch_abandoned(self):
+        await self.abandoned.wait()
+        return self.abandon_reason
     def terminate(self):
         self.terminated = True
 
@@ -119,6 +124,7 @@ async def test_read_url_error_surfaces_cli_message(monkeypatch, tmp_path):
         async def read_auth_url(self, timeout):
             raise mcp_auth.McpAuthError('"aws-mcp" doesn\'t support OAuth login')
         async def complete(self, u, t): ...
+        async def watch_abandoned(self): return None
         def terminate(self): pass
     mgr = McpAuthManager(session_factory=lambda s, a, d, k: ErrSession(),
                          account_picker=lambda s, p: ("alice", cfg))
@@ -193,3 +199,27 @@ async def test_shutdown_reaps_pending_on_success_task(monkeypatch, tmp_path):
     await asyncio.wait_for(started.wait(), 2)
     await mgr.shutdown()
     assert not mgr._success_tasks
+
+
+@pytest.mark.asyncio
+async def test_abandoned_attempt_flips_to_error_without_paste(monkeypatch, tmp_path):
+    # The CLI's listener timed out: the attempt's PKCE state is dead, so a pasted
+    # redirect can never be redeemed. The state must leave awaiting_redirect.
+    mgr, sess = make_manager(monkeypatch, tmp_path)
+    await mgr.start("notion")
+    for _ in range(50):
+        if mgr.status("notion").state == "awaiting_redirect":
+            break
+        await asyncio.sleep(0.01)
+    assert mgr.status("notion").state == "awaiting_redirect"
+    sess.abandoned.set()
+    for _ in range(50):
+        if mgr.status("notion").state == "error":
+            break
+        await asyncio.sleep(0.01)
+    s = mgr.status("notion")
+    assert s.state == "error"
+    assert s.message == sess.abandon_reason
+    assert s.auth_url is None
+    assert sess.terminated
+    await mgr.shutdown()
