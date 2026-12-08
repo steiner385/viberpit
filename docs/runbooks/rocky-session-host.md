@@ -156,8 +156,12 @@ Precondition: the daemon on rocky runs this code, has received at least one view
 present under `$XDG_STATE_HOME/viberpit/state/claude-creds/`, and the daemon journal shows `runner store
 view cached; root is shared, not materializing` — while the store is mounted the worker only caches), the
 Sessions page shows **no live session on
-rocky** (every live session's `CLAUDE_CONFIG_DIR` is on the mount), and attachments over RPC (a separate
-plan) has shipped, because pasted images still travel through the mount until then.
+rocky** (every live session's `CLAUDE_CONFIG_DIR` is on the mount), and the deployed daemon includes
+attachments over RPC (landed in PR #<PR>, design `docs/superpowers/specs/2026-12-08-attachments-over-rpc-design.md`):
+the edge pushes a prompt's pasted images to the session's host before the send and pulls a worker's shared
+artifacts on first view, so no attachment bytes travel through the mount. A worker's `attachments/`
+directory is a cache the daemon sweeps hourly (reference-aware against the shared DB, 24 h grace), so an
+operator never has to copy attachment files to a worker or clean them up there.
 
 1. `systemctl stop viberpit-daemon.service` on rocky (drains; nothing to drain by precondition).
 2. Keep copies first, then edit (on rocky):
@@ -226,6 +230,20 @@ Log lines to look for:
   materialized files=N age_s=…`; `runner store view stale age_s=…; launches continue from the cached
   manifest` (WARNING, at most once per 5 min: the edge has withheld the view past its lease); `ledger journal appended n=N` (DEBUG); `ledger journal field refused account=…
   field=…` (WARNING); `runner mcp view cleared needs-auth cache servers=… dirs=N`.
+- Edge, attachments: `attachments.pushed host=<h> id=… bytes=…` (one per attachment per host per 24 h);
+  `attachments.push_failed host=<h> id=… reason=<no_local_file|unsupported_daemon|put_refused:<code>|transport>`
+  (WARNING, throttled — the prompt was refused, the browser shows "attachment <file> could not reach the
+  session host <h>" and the HTTP routes answer 409 `attachment_unreachable`); `attachments.push_unsupported
+  host=<h>` (WARNING, throttled: an old daemon without the RPC, expected only mid-rollout);
+  `fleet.queue_drain host=<h> attachments not pushed (<reason>) — nudge skipped` (WARNING, throttled: the
+  queued entry stays queued); `attachments.pulled id=… bytes=…` (a worker-held artifact cached on first
+  view); `attachments.pull_failed id=… reason=not_found` (no host holds the file; the browser gets the 404);
+  `attachments.pull_refused id=… code=…` (INFO, 502 `attachment_corrupt`: the pulled bytes failed
+  verification).
+- Worker, attachments: `attachments.put refused sha=… code=…` (INFO: a pushed blob failed size, type or sha
+  verification); `attachments.sweep removed=N dir=…` (INFO, hourly, when the sweep removed anything);
+  `session_queue.attachments_unserved id=…` (DEBUG: the worker left a queued entry whose files are not local
+  for the edge's push-then-nudge).
 
 
 Before the cutover (§4.0) rocky depends on sshfs mounts from the primary (thready since 2026-12-03), read
