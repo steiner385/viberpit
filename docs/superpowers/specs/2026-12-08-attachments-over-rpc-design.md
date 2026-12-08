@@ -1,6 +1,6 @@
 # Attachments over the daemon RPC
 
-**Status:** implemented in PR #<PR> (2026-12-08); design approved by the owner in conversation
+**Status:** implemented in PR #3709 (2026-12-08); design approved by the owner in conversation
 (with worker-side cleanup included). Follow-up to `2026-12-07-runner-local-account-store-design.md` §6a; the rocky cutover
 (runbook §4.0) is gated on this landing.
 

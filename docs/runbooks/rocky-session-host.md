@@ -157,7 +157,7 @@ present under `$XDG_STATE_HOME/viberpit/state/claude-creds/`, and the daemon jou
 view cached; root is shared, not materializing` — while the store is mounted the worker only caches), the
 Sessions page shows **no live session on
 rocky** (every live session's `CLAUDE_CONFIG_DIR` is on the mount), and the deployed daemon includes
-attachments over RPC (landed in PR #<PR>, design `docs/superpowers/specs/2026-12-08-attachments-over-rpc-design.md`):
+attachments over RPC (landed in PR #3709, design `docs/superpowers/specs/2026-12-08-attachments-over-rpc-design.md`):
 the edge pushes a prompt's pasted images to the session's host before the send and pulls a worker's shared
 artifacts on first view, so no attachment bytes travel through the mount. A worker's `attachments/`
 directory is a cache the daemon sweeps hourly (reference-aware against the shared DB, 24 h grace), so an
