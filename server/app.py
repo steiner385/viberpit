@@ -1018,6 +1018,17 @@ def create_app(
             "code": _exc.code, "message": f"This session is moving to {_exc.target}.",
             "movingTo": _exc.target}})
 
+    from server.sessions.attachment_transport import AttachmentUnreachable
+
+    @app.exception_handler(AttachmentUnreachable)
+    async def _attachment_unreachable_handler(_request, _exc):  # noqa: ANN001
+        # Attachments-over-rpc: a prompt or create whose attachment could not be pushed
+        # to the session's host. Nothing was sent or launched; the one HTTP shape for
+        # that refusal (the quick-resume prompt route and the create route both reach
+        # it). The message names the file and host only — never the id or hash.
+        return JSONResponse(status_code=409, content={"detail": {
+            "code": _exc.code, "message": str(_exc), "reason": _exc.reason}})
+
     from server.pm.product_repos import RepoRetired
 
     @app.exception_handler(RepoRetired)

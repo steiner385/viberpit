@@ -4,8 +4,9 @@
  * (`panels/SandboxHoldActions`) and Settings › Sessions.
  *
  * The codes are the server's (`server/sessions/session_actions.py:sandbox_action_error`,
- * plus the person-only guard, `SESSION_MOVING` and `daemon_outdated`). A code missing
- * here falls back to the server's own message, then to the action's fallback.
+ * plus the person-only guard, `SESSION_MOVING`, `daemon_outdated` and the prompt path's
+ * `ATTACHMENT_UNREACHABLE`, which `ws/client.ts` reads for a refused prompt). A code
+ * missing here falls back to the server's own message, then to the action's fallback.
  */
 import { ApiRequestError, apiErrorCode } from '@/api/client'
 import { sessionMovingMessage } from '@/api/sessionMove'
@@ -76,6 +77,9 @@ export const SANDBOX_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   SANDBOX_SESSION_ENDED: 'This session has ended, so its sandbox cannot change',
   SESSION_MOVING: 'The session is moving to another host — try again once it has landed',
   daemon_outdated: 'The session runner needs an update before it can do this — try after the next rollout',
+  // A prompt's attachment could not be pushed to the session's host (attachments over
+  // RPC). Not retried for the user: the file will not appear there on its own.
+  ATTACHMENT_UNREACHABLE: "An attachment could not reach the session's host — try sending again",
 }
 
 /** `{detail: {code, message, reason?}}` off a failed toggle, in the table's words.

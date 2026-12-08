@@ -9,6 +9,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { SessionSocket } from './client'
 import { QK } from '@/api/hooks'
 import type { Session } from '@/api/types'
+import { SANDBOX_ERROR_MESSAGES } from '@/features/sessions/sandboxCopy'
 import { clientLogger } from '@/obs/logger'
 
 // ── WebSocket mock ────────────────────────────────────────────────────────────
@@ -465,6 +466,44 @@ describe('SessionSocket update-pending queue', () => {
       expect.not.objectContaining({ interrupt: expect.anything() }),
     ])
     expect(retried[1]).toMatchObject({ sessionId: 's2', text: 'plain' })
+  })
+
+  // Attachments-over-rpc: the edge refused the prompt because its attachment could not
+  // be pushed to the session's host. Not a hold — the files will not turn up on their
+  // own — so the prompt is NOT re-queued: the user sees why and sends again by hand.
+  it('surfaces an ATTACHMENT_UNREACHABLE rejection and drops the prompt instead of retrying it', () => {
+    const sock = new SessionSocket('/ws')
+    sock.connect()
+    const ws = lastSock()
+    ws.simulateOpen()
+    const onError = vi.fn()
+    const onAck = vi.fn()
+    const onHeld = vi.fn()
+    const onPending = vi.fn()
+    sock.on('error', onError)
+    sock.on('promptAck', onAck)
+    sock.on('promptHeld', onHeld)
+    sock.on('updatePendingChange', onPending)
+
+    sock.prompt('s1', 'look at this', ['a1'])
+    ws.sent.length = 0
+    ws.simulateMessage({ type: 'promptRejected', sessionId: 's1', text: 'look at this', attachmentIds: ['a1'],
+      reason: 'ATTACHMENT_UNREACHABLE', attachmentReason: 'unsupported_daemon',
+      message: 'attachment shot.png could not reach the session host rocky' })
+
+    // The user hears the copy-table sentence, scoped to the session…
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'error', code: 'ATTACHMENT_UNREACHABLE', sessionId: 's1',
+      message: SANDBOX_ERROR_MESSAGES.ATTACHMENT_UNREACHABLE,
+    }))
+    // …and the bubble goes terminal (the text comes back to the composer), not "held".
+    expect(onAck).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', stage: 'failed' }))
+    expect(onHeld).not.toHaveBeenCalled()
+    expect(onPending).not.toHaveBeenCalled()
+    expect(sock.updatePendingState).toEqual({ active: false, count: 0 })
+    // Nothing retries it, on the held backoff or ever.
+    vi.advanceTimersByTime(SessionSocket.HELD_RETRY_MAX_MS * 2)
+    expect(ws.sent.some((s) => s.includes('"type":"prompt"'))).toBe(false)
   })
 
   it('preserves suggested provenance when buffered before sending', () => {
