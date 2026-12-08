@@ -65,7 +65,13 @@ def _make_engine(db_url: str, *, poolclass=None):
         # The PRAGMA busy_timeout event below is belt-and-suspenders; the
         # connect_args path is the one that actually lands on every connection.
         connect_args["timeout"] = 30
-    engine_kwargs = {"connect_args": connect_args, "echo": False}
+    engine_kwargs: dict[str, object] = {"connect_args": connect_args, "echo": False}
+    if not db_url.startswith("sqlite"):
+        # A network DB drops pooled sockets out from under long-lived processes
+        # (a Postgres restart, an idle tailnet path): without a checkout ping the
+        # next query raises asyncpg "connection is closed" — which failed a deploy
+        # at its runners phase and the edge's queue-drain tick on 2026-12-08.
+        engine_kwargs["pool_pre_ping"] = True
     # `poolclass` lets a caller pin the pool strategy (the test harness pins
     # NullPool for its file-backed stand-in for an in-memory DB, so there is no
     # single shared wedge-able connection to hang teardown — issue #890).
