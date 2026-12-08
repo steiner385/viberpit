@@ -10,7 +10,6 @@ import type { QueryClient } from '@tanstack/react-query'
 import type { AccountUsage, Session } from '@/api/types'
 import { QK } from '@/api/hooks'
 import { SESSION_MOVING } from '@/api/sessionMove'
-import { SANDBOX_ERROR_MESSAGES } from '@/features/sessions/sandboxCopy'
 import type { SessionEvent, PromptContext } from '@/session/events'
 import { SESSION_EVENT_TYPES } from '@/session/events'
 import type { PromptStage } from '@/session/promptStage'
@@ -37,6 +36,10 @@ export interface WsUpdateCancelledMsg { type: 'updateCancelled' }
 /** `message` / `attachmentReason` ride only an `ATTACHMENT_UNREACHABLE` refusal (the
  *  user-facing sentence and the push's reason — server/bridge/ws.py). */
 export interface WsPromptRejectedMsg   { type: 'promptRejected'; sessionId: string; text: string; attachmentIds?: string[]; reason?: string; replySource?: 'suggested'; interrupt?: boolean; message?: string; attachmentReason?: string }
+/** The fallback sentence for an `ATTACHMENT_UNREACHABLE` refusal without a server
+ *  `message`. Kept here, not in the sandbox copy table: this module ships in the entry
+ *  bundle, and importing that table would drag it onto the critical path. */
+export const ATTACHMENT_UNREACHABLE_MESSAGE = "An attachment could not reach the session's host — try sending again"
 /** Positive receipt for a prompt frame — the counterpart to promptRejected. See
  *  server/bridge/ws.py; `stage` is the PromptStage vocabulary (session/promptStage.ts). */
 export interface WsPromptAckMsg { type: 'promptAck'; sessionId: string; stage: PromptStage }
@@ -965,11 +968,10 @@ export class SessionSocket {
           // the bubble on the same terminal `failed` stage a refused app command or a
           // failed wake ends on — the text goes back to the composer for a manual retry.
           // The server's sentence names the file and the host (never the id); lead with
-          // it and add the retry instruction. The copy table alone is the fallback for a
-          // frame without one.
+          // it and add the retry instruction; a frame without one gets the fallback.
           const message = msg.message
             ? `${msg.message} — try sending again`
-            : SANDBOX_ERROR_MESSAGES[msg.reason] ?? msg.reason
+            : ATTACHMENT_UNREACHABLE_MESSAGE
           this._emit('error', { type: 'error', code: msg.reason, sessionId: msg.sessionId, message })
           this._ackStage(msg.sessionId, 'failed')
           break

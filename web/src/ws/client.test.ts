@@ -6,10 +6,9 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
-import { SessionSocket } from './client'
+import { ATTACHMENT_UNREACHABLE_MESSAGE, SessionSocket } from './client'
 import { QK } from '@/api/hooks'
 import type { Session } from '@/api/types'
-import { SANDBOX_ERROR_MESSAGES } from '@/features/sessions/sandboxCopy'
 import { clientLogger } from '@/obs/logger'
 
 // ── WebSocket mock ────────────────────────────────────────────────────────────
@@ -511,7 +510,11 @@ describe('SessionSocket update-pending queue', () => {
     expect(ws.sent.some((s) => s.includes('"type":"prompt"'))).toBe(false)
   })
 
-  it('falls back to the copy-table sentence when an ATTACHMENT_UNREACHABLE frame has no message', () => {
+  it('falls back to the retry-by-hand sentence when an ATTACHMENT_UNREACHABLE frame has no message', () => {
+    // The files will not appear on the host by themselves, so the copy asks for a
+    // manual re-send, never an automatic retry.
+    expect(ATTACHMENT_UNREACHABLE_MESSAGE)
+      .toBe("An attachment could not reach the session's host — try sending again")
     const sock = new SessionSocket('/ws')
     sock.connect()
     const ws = lastSock()
@@ -520,7 +523,7 @@ describe('SessionSocket update-pending queue', () => {
     sock.on('error', onError)
     ws.simulateMessage({ type: 'promptRejected', sessionId: 's1', text: 'look', reason: 'ATTACHMENT_UNREACHABLE' })
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({
-      code: 'ATTACHMENT_UNREACHABLE', message: SANDBOX_ERROR_MESSAGES.ATTACHMENT_UNREACHABLE,
+      code: 'ATTACHMENT_UNREACHABLE', message: ATTACHMENT_UNREACHABLE_MESSAGE,
     }))
   })
 
