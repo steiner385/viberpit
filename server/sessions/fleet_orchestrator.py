@@ -700,7 +700,12 @@ class FleetOrchestrator:
         await reconcile_loop(self)
 
     async def create_session(self, *, prefer: str | None = None,
-                             platform: str | None = None, **kwargs):
+                             platform: str | None = None, strict_host: bool = False,
+                             **kwargs):
+        """Place and start a session. *prefer* reorders the ranked hosts and keeps the
+        rest as failover; *strict_host* pins it there instead: that host or a typed
+        refusal (``UnknownHost`` / ``PinnedHostUnavailable``), never another host and
+        never the capacity queue, whose entries any host with room may adopt."""
         engine: AgentEngine | None = None
         if platform is not None:
             # Sent only when set: an ungated request stays byte-identical for a
@@ -725,6 +730,7 @@ class FleetOrchestrator:
         assistant = is_assistant_kind(kwargs.get("kind"))
         if assistant:
             prefer = self._primary
+            strict_host = False  # the assistant has its own primary-only rule below
         # A client sitting at a fleet host's own desktop should land there, or "route
         # to the native display" can never hold. An explicit host still wins, and an
         # explicit "virtual" request has no reason to move.
@@ -752,16 +758,19 @@ class FleetOrchestrator:
         try:
             order = await self._router.pick(
                 prefer=prefer, engine=engine, platform=platform,
-                expected_contract_sha256=sha, ignore_capacity=assistant)
+                expected_contract_sha256=sha, ignore_capacity=assistant,
+                **({"strict": True} if strict_host else {}))
         except NoEngineHostAvailable:
             # "Install the Codex binary" stays the answer: a queued session would
             # wait forever for a runner that does not exist.
             raise
         except NoHostAvailable as refusal:
-            if assistant:
+            if assistant or strict_host:
                 # Capacity was already ignored for it, so this refusal is a health
                 # problem — and an assistant parked in a queue is a drawer that
-                # never opens.
+                # never opens. A pinned session is not queued either: the queue has
+                # no host affinity (any host with a free slot adopts an entry), so a
+                # queued pin would start wherever room opened first.
                 raise
             # Every host is enabled, healthy and FULL (dobby 5/4, rocky 8/6). That is
             # a queueing condition, not a refusal: the daemon already persists a

@@ -101,6 +101,7 @@ class InProcessOrchestratorAdapter:
         # not apply here. Pop it before forwarding so the underlying orchestrator
         # (which does not accept prefer=) never sees it. (Ruling D)
         k.pop("prefer", None)
+        k.pop("strict_host", None)  # the same hint, pinned: there is one host to pin to
         if "engine" in k:
             engine = parse_agent_engine(k["engine"])
             k["engine"] = engine

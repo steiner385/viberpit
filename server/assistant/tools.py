@@ -1341,7 +1341,8 @@ def build_tools(api: AssistantApi, *, operator: bool = False) -> list[SdkMcpTool
     async def list_accounts(args: dict[str, Any]) -> Any:
         return await api.get("/api/accounts")
 
-    @spec_tool("list_hosts", "Fleet hosts: reachability, running commit, heartbeat age.", {})
+    @spec_tool("list_hosts", "Fleet hosts: reachability, running commit, heartbeat age. "
+               "Each host's name is a valid create_session host.", {})
     @guarded
     async def list_hosts(args: dict[str, Any]) -> Any:
         return await api.get("/api/fleet/hosts")
@@ -1958,18 +1959,28 @@ def build_tools(api: AssistantApi, *, operator: bool = False) -> list[SdkMcpTool
                "send_prompt instead. preset and permission_profile ids can be discovered via "
                "list_presets / list_permission_profiles. A permission_profile's patterns "
                "auto-allow matching tool calls in the new session (like always-allow rules); "
-               "they never restrict which tools it can use.",
+               "they never restrict which tools it can use. host pins the session to one "
+               "fleet host by name (list_hosts gives the names) — use it only when the user "
+               "names a machine (e.g. a browser or display task on 'dobby'); omit it for "
+               "automatic placement. A pinned session runs on that host or is refused: an "
+               "unknown, disabled, unhealthy or full host returns an error listing the "
+               "hosts that can take it, and it is never moved elsewhere or queued.",
                _schema(("prompt",), prompt=str, repo=str, model=str, permission_mode=str,
-                       account=str, branch=str, preset=str, permission_profile=str))
+                       account=str, branch=str, preset=str, permission_profile=str, host=str))
     @guarded
     async def create_session(args: dict[str, Any]) -> Any:
-        rec = await api.post("/api/sessions", {
+        body: dict[str, Any] = {
             "name": None, "initialPrompt": args["prompt"], "repo": args.get("repo"),
             "model": args.get("model"), "permissionMode": args.get("permission_mode"),
             "account": args.get("account"), "branch": args.get("branch"),
-            "presetId": args.get("preset"), "permissionProfileId": args.get("permission_profile")})
+            "presetId": args.get("preset"), "permissionProfileId": args.get("permission_profile")}
+        if args.get("host"):
+            body.update(host=args["host"], hostStrict=True)
+        rec = await api.post("/api/sessions", body)
         result: dict[str, Any] = {
             "id": rec["id"], "url": f"/sessions/{rec['id']}", "status": rec.get("status")}
+        if args.get("host"):
+            result["host"] = rec.get("host")
         if rec.get("status") == "queued" and rec.get("queuePosition") is not None:
             result["queuePosition"] = rec["queuePosition"]
         return result
