@@ -1764,6 +1764,15 @@ class RemoteOrchestrator:
         pre-existing 404 — rather than as a truthy object."""
         return bool(await self._client.call("has_transcript", session_id=session_id))
 
+    async def attachment_put(self, session_id, *, sha256: str, media_type: str, data_b64: str) -> dict:
+        """Push one attachment's bytes to this daemon; ``session_id`` only routes the call through the fleet layer and is never sent."""
+        return await self._client.call(
+            "attachment_put", sha256=sha256, media_type=media_type, data_b64=data_b64)
+
+    async def attachment_bytes(self, session_id, *, sha256: str, media_type: str) -> dict | None:
+        """Fetch one attachment's bytes from this daemon; ``session_id`` only routes the call through the fleet layer and is never sent."""
+        return await self._client.call("attachment_bytes", sha256=sha256, media_type=media_type)
+
     async def transcript_window(self, session_id, *, before=None, limit=None, timeout_s=None):
         """Windowed transcript replay via the daemon's transcript_window RPC.
 

@@ -273,6 +273,13 @@ def reconstruct_create_session_error(exc: DaemonError) -> Exception:
         data = exc.data or {}
         if data.get("code") in SANDBOX_CODES:
             return SandboxError(data["code"], data.get("reason"))
+    if exc.err_type == "AttachmentRefused":
+        # An attachment_put the daemon refused after verifying size/type/hash; the
+        # stable wire code rides in data["code"]. Lazy import: attachments pulls server.db.
+        from server.sessions.attachments import AttachmentRefused
+        data = exc.data or {}
+        if data.get("code"):
+            return AttachmentRefused(str(data["code"]), exc.message)
     return exc
 
 
