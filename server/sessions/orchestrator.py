@@ -594,6 +594,20 @@ class RelaunchAsIs(Exception):
     it when a turn reached the transcript while the client was stopping."""
 
 
+@dataclass(frozen=True, slots=True)
+class ClassifyIngestOutcome:
+    """What one classify harvest did with a session's rows (#3706)."""
+    parsed: int = 0
+    written: int = 0
+    already_proposed: int = 0
+
+    @property
+    def all_already_proposed(self) -> bool:
+        """Every parsed row already had a pending proposal — the session's work is
+        on record even though this harvest wrote nothing."""
+        return self.parsed > 0 and self.already_proposed == self.parsed
+
+
 @dataclass
 class _RewindReset:
     """What ``_rewind_reset`` got to do (D-9): ``reached`` its hook with the client
@@ -2057,6 +2071,9 @@ class SessionOrchestrator:
         #: ``__new__``, which never runs this constructor.
         self._materialize_unreadable_slugs: set[str] = set()
         self._materialize_deduped_keys: set[str] = set()
+        #: ``(kind, session_id)`` pairs this process has chained a one-shot
+        #: harvest onto — see ``_claim_harvest_chain`` (#3706). Lazy as well.
+        self._harvest_chained: set[tuple[str, str]] = set()
         #: Slugs already warned about a tasks.md that does not parse (#2417) —
         #: same once-per-slug shape as the two sets above.
         self._materialize_tasks_unreadable: set[str] = set()
@@ -16045,7 +16062,7 @@ class SessionOrchestrator:
             f"synthesise the feature map for {slug} from {repo} "
             f"({open_count} open / {closed_count} closed items)")
         detail.update(choice.detail)
-        rec, created = await self._pm_onboard_ctx.spawn_or_join_session(
+        rec, _created = await self._pm_onboard_ctx.spawn_or_join_session(
             origin_ref=origin_ref,
             dedupe_key=origin_ref,
             repo=repo, cwd=cwd, account=account, engine=engine,
@@ -16059,11 +16076,13 @@ class SessionOrchestrator:
                 if proj is not None:
                     proj.onboarding_state = "map_proposed"
                     await db.commit()
-            # Only THIS spawn's caller chains its critic — a re-tap while the
-            # session is still live hands back the same dedupe hit (created=False)
-            # every re-tap, and re-chaining a second critic poller onto it each
-            # time is the same double-ingest shape as the classify chain (#2235).
-            if created:
+            # Chain the critic once per map session per process. A re-tap while
+            # the session is live hands back the same dedupe hit (created=False);
+            # a second critic poller on it is the classify chain's double-ingest
+            # shape (#2235). But a join is not proof of a chain: an outcome-unknown
+            # create or a daemon restart leaves a map session nobody is watching,
+            # so a join this process has not chained claims it (#3706).
+            if self._claim_harvest_chain("pm-map-critic", rec.id):
                 from server.pm.classification import map_branch_name
                 self._spawn(
                     self._pm_onboard_chain_critic(slug, repo, map_branch_name(slug)),
@@ -16345,22 +16364,34 @@ class SessionOrchestrator:
         # the session while this seam raised before reaching the chain, and a
         # daemon restart drops every in-flight chain. Gating on `created` alone
         # left both kinds unharvested for good: `done` → "Your turn" in Active.
-        chained = self._pm_classify_chained_ids()
-        if rec.id not in chained:
-            chained.add(rec.id)
+        if self._claim_harvest_chain("pm-classify", rec.id):
             self._spawn(self._pm_classify_chain_ingest(rec.id, slug),
                         name=f"pm-classify-ingest-{slug}")
         # Only a new spawn counts against the triage loop's daily cap (#2235).
         return len(chunk) if created else 0
 
-    def _pm_classify_chained_ids(self) -> set[str]:
-        """Session ids this process has chained a classify harvest onto. Lazy:
-        test doubles build the orchestrator via ``__new__``, skipping ``__init__``."""
-        ids: set[str] | None = getattr(self, "_pm_classify_chained", None)
-        if ids is None:
-            ids = set()
-            self._pm_classify_chained = ids
-        return ids
+    def _claim_harvest_chain(self, kind: str, session_id: str) -> bool:
+        """True exactly once per ``(kind, session_id)`` in this process: the
+        caller may chain its one-shot harvest onto that session.
+
+        The ONE rule every chained-harvest spawn seam (classify ingest, map
+        critic, materialize ingest) gates its chain on (#3706). Gating on
+        "this call created the session" orphans two kinds of session for good:
+        a create whose edge call failed outcome-unknown (the session exists,
+        the seam raised before chaining) and any session whose chain died with
+        the previous daemon process. A later dedupe join claims those, while a
+        join on a session THIS process already chained stays a no-op (#2235).
+        Lazy: test doubles build the orchestrator via ``__new__``."""
+        claimed: set[tuple[str, str]] | None = getattr(
+            self, "_harvest_chained", None)
+        if claimed is None:
+            claimed = set()
+            self._harvest_chained = claimed
+        key = (kind, session_id)
+        if key in claimed:
+            return False
+        claimed.add(key)
+        return True
 
     # Statuses meaning "the turn has finished and its final message exists" —
     # includes settled-but-live states (idle/done), not just terminal ones,
@@ -16509,14 +16540,20 @@ class SessionOrchestrator:
                                                  interval_s=delay):
             return 0
         text = await self._chained_session_output_text(session_id)
-        written = await self._pm_classify_ingest(session_id, slug, text)
-        log.info("pm_classify.chain_ingest: session=%s slug=%s wrote=%d",
-                 session_id, slug, written)
-        # Proposals landed → the objective is met, so say so. Only on written > 0: a
-        # parse failure or an output matching no work item is precisely the run a
-        # human should see, and leaving it at `done` (which lifts it into Active) is
-        # how they find it. See _certify_harvested_complete.
-        if written:
+        outcome = await self._pm_classify_ingest_outcome(session_id, slug, text)
+        written = outcome.written
+        log.info("pm_classify.chain_ingest: session=%s slug=%s wrote=%d "
+                 "already_proposed=%d parsed=%d", session_id, slug, written,
+                 outcome.already_proposed, outcome.parsed)
+        # Proposals landed → the objective is met, so say so. Likewise when EVERY
+        # parsed row already has a pending proposal: a duplicate classify of the
+        # same chunk (two creates racing an edge restart, #3706) or a re-harvest
+        # after a restart of a session whose rows landed before it. Its work is
+        # on record either way. A parse failure, or any row that matched no work
+        # item, is precisely the run a human should see, and leaving it at `done`
+        # (which lifts it into Active) is how they find it.
+        # See _certify_harvested_complete.
+        if written or outcome.all_already_proposed:
             await self._certify_harvested_complete(session_id)
         return written
 
@@ -16802,10 +16839,17 @@ class SessionOrchestrator:
 
     async def _pm_classify_ingest(
             self, session_id: str, project_slug: str, output_text: str) -> int:
+        """Rows written by ``_pm_classify_ingest_outcome`` (see there)."""
+        return (await self._pm_classify_ingest_outcome(
+            session_id, project_slug, output_text)).written
+
+    async def _pm_classify_ingest_outcome(
+            self, session_id: str, project_slug: str,
+            output_text: str) -> ClassifyIngestOutcome:
         """Turn a classify session's output into TriageProposal rows. Resolves
         each feature_slug to a Feature.id within the project; skips a row whose
         work item is missing or already has a pending proposal (idempotent
-        re-ingest). Returns rows written.
+        re-ingest). Returns rows parsed / written / skipped as already proposed.
 
         For each written row, sets ``WorkItem.triage_state = "proposed"`` as a
         scheduling marker (mirrors the fact that a proposal now exists). NEVER
@@ -16827,19 +16871,20 @@ class SessionOrchestrator:
             # already logged by ``_chained_session_output_text``.
             log.info("pm_classify.no_output session=%s — empty harvest, "
                      "nothing to ingest", session_id)
-            return 0
+            return ClassifyIngestOutcome()
         try:
             rows = parse_classification_output(output_text)
         except ClassificationParseError:
             log.warning("pm_classify.parse_failed session=%s", session_id,
                         exc_info=True)
-            return 0
+            return ClassifyIngestOutcome()
         written = 0
+        already_proposed = 0
         async with db_session() as db:
             proj = (await db.execute(select(Project).where(
                 Project.slug == project_slug))).scalar_one_or_none()
             if proj is None:
-                return 0
+                return ClassifyIngestOutcome(parsed=len(rows))
             repo_rows = (await db.execute(select(
                 ProjectRepo.repo, ProjectRepo.retired_at).where(
                     ProjectRepo.project_id == proj.id))).all()
@@ -16875,6 +16920,7 @@ class SessionOrchestrator:
                 # Existence only: nothing constrains a work item to one pending
                 # proposal, so scalar_one_or_none() raised MultipleResultsFound (#3048).
                 if dup is not None:
+                    already_proposed += 1
                     continue
                 db.add(TriageProposal(
                     work_item_id=wi.id,
@@ -16889,7 +16935,8 @@ class SessionOrchestrator:
                 written += 1
             if written:
                 await db.commit()
-        return written
+        return ClassifyIngestOutcome(parsed=len(rows), written=written,
+                                     already_proposed=already_proposed)
 
     async def pm_onboarding_counts(self, project_id: str) -> ProjectOnboardingView:
         """Build the onboarding engine's view for a project in one grouped read
@@ -17587,7 +17634,9 @@ class SessionOrchestrator:
         Returns None — spawning nothing — when a decompose session for this plan
         is already live. ``spawn_session`` would hand back that SAME session on
         the dedupe key, and the caller would then chain a SECOND ingest onto it
-        and re-emit; asking first makes a tick during the decompose a no-op.
+        and re-emit; asking first makes a tick during the decompose a no-op —
+        except that a session no ingest in THIS process is chained to gets one
+        (``_claim_harvest_chain``, #3706).
 
         The key is per ATTEMPT (``<slug>:materialize:<n>``, n = proposals so far,
         any status) — C4-R15. With one key per initiative, a REJECTED proposal's
@@ -17616,14 +17665,22 @@ class SessionOrchestrator:
         prior = await self._sdlc_dedupe_session_for(origin_ref)
         if prior is not None:
             prior_id, prior_status = prior
+            # The session is THIS attempt's (the key carries the attempt number),
+            # but nothing proves its ingest is chained: an outcome-unknown create
+            # made it while this seam raised, or a daemon restart dropped the
+            # chain. Claim it once per process and harvest it — live or finished —
+            # or it sits `done` in Active and the plan is never decomposed (#3706).
+            if self._claim_harvest_chain("sdlc-materialize", prior_id):
+                self._spawn(self._sdlc_materialize_chain_ingest(prior_id, slug),
+                            name=f"sdlc-materialize-ingest-{slug}")
+                return None
             from server.pm.desired_state import LIVE_SESSION_STATUSES
             if prior_status in LIVE_SESSION_STATUSES:
                 return None  # still decomposing (C4-R14) — a silent no-op
-            # Finished, but still what spawn_session's dedupe would hand back, and
-            # the attempt number has not moved (its ingest never wrote a proposal).
-            # Chaining onto it would re-harvest a transcript this tick did not
-            # produce (C4-R15). Latched: the condition holds until the attempt
-            # moves, so an unlatched emit would repeat on every tick forever.
+            # Finished, harvested by THIS process, and the attempt number has not
+            # moved: its ingest wrote no proposal. Re-harvesting would only repeat
+            # that (C4-R15), so say so instead. Latched: the condition holds until
+            # the attempt moves, so an unlatched emit would repeat every tick.
             seen: set[str] | None = getattr(self, "_materialize_deduped_keys", None)
             if seen is None:
                 seen = self._materialize_deduped_keys = set()
@@ -17718,14 +17775,15 @@ class SessionOrchestrator:
         )
         if rec is None:
             return None
-        # No post-spawn identity guard: ``_sdlc_dedupe_session_for`` above runs the
-        # SAME query ``spawn_session``'s find-or-create does (origin + key + not
-        # ended), so reaching this line means the dedupe found nothing and ``rec``
-        # is this call's own session. A second check here would be dead code.
+        # ``_sdlc_dedupe_session_for`` above runs the SAME query
+        # ``spawn_session``'s find-or-create does (origin + key + not ended), so
+        # ``rec`` is normally this call's own session; the claim still records it
+        # so a later tick's dedupe join does not chain a second ingest.
         # Harvest wiring: without the chain the session finishes and its JSON is
         # never read (the bug the classify chain was added for).
-        self._spawn(self._sdlc_materialize_chain_ingest(rec.id, slug),
-                    name=f"sdlc-materialize-ingest-{slug}")
+        if self._claim_harvest_chain("sdlc-materialize", rec.id):
+            self._spawn(self._sdlc_materialize_chain_ingest(rec.id, slug),
+                        name=f"sdlc-materialize-ingest-{slug}")
         return rec
 
     async def _sdlc_materialize_from_tasks_file(

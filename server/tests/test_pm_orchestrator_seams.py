@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 from server.db import db_session, init_db
 from server.tests.fakes.fake_automation_ctx import FakeAutomationContext
+from server.sessions.orchestrator import ClassifyIngestOutcome
 from server.db.models import (
     Feature, Project, ProjectRepo, TriageProposal, WorkItem)
 
@@ -334,7 +335,7 @@ async def test_classify_run_never_rechains_a_deduped_session(db_env):
     orch = _bare_orch()
     existing = SimpleNamespace(id="already-chained", status="working")
     orch._pm_classify_ctx = FakeAutomationContext(existing=existing)
-    orch._pm_classify_chained = {"already-chained"}  # this process chained it
+    orch._harvest_chained = {("pm-classify", "already-chained")}  # this process chained it
     orch._backlog_healthy_account = _mk_async("acct1")
     orch._effective_repo_root = _mk_async("/tmp/root")
     scheduled = []
@@ -762,8 +763,9 @@ async def test_classify_chain_ingest_waits_for_settled_then_ingests_once(db_env,
     orch._chained_session_output_text = _mk_async('```json\n[{"number": 1}]\n```')
     ingested = []
     async def fake_ingest(session_id, project_slug, output_text):
-        ingested.append((session_id, project_slug, output_text)); return 1
-    orch._pm_classify_ingest = fake_ingest
+        ingested.append((session_id, project_slug, output_text))
+        return ClassifyIngestOutcome(parsed=1, written=1)
+    orch._pm_classify_ingest_outcome = fake_ingest
     import asyncio as _a
     monkeypatch.setattr(_a, "sleep", _mk_async(None))
     written = await orch._pm_classify_chain_ingest("sess-1", "viberpit",
@@ -795,9 +797,9 @@ async def test_classify_chain_ingest_waits_out_a_queued_session(
 
     async def fake_ingest(*a):
         ingested.append(a)
-        return 0
+        return ClassifyIngestOutcome()
 
-    orch._pm_classify_ingest = fake_ingest
+    orch._pm_classify_ingest_outcome = fake_ingest
     import asyncio as _a
     monkeypatch.setattr(_a, "sleep", _mk_async(None))
     # attempts=3 < 5 queued polls: before the fix this gave up while still queued.
@@ -892,9 +894,9 @@ async def test_classify_chain_ingest_never_harvests_a_session_that_never_ran(
 
     async def fake_ingest(*a):
         ingested.append(a)
-        return 0
+        return ClassifyIngestOutcome()
 
-    orch._pm_classify_ingest = fake_ingest
+    orch._pm_classify_ingest_outcome = fake_ingest
     import asyncio as _a
     monkeypatch.setattr(_a, "sleep", _mk_async(None))
     assert await orch._pm_classify_chain_ingest("sess-1", "viberpit",
@@ -936,8 +938,8 @@ async def test_classify_chain_ingest_stops_when_session_vanishes(db_env, monkeyp
     orch._session_settle_signal = _mk_async(None)
     ingested = []
     async def fake_ingest(*a):
-        ingested.append(a); return 1
-    orch._pm_classify_ingest = fake_ingest
+        ingested.append(a); return ClassifyIngestOutcome(parsed=1, written=1)
+    orch._pm_classify_ingest_outcome = fake_ingest
     import asyncio as _a
     monkeypatch.setattr(_a, "sleep", _mk_async(None))
     written = await orch._pm_classify_chain_ingest("gone", "viberpit",
@@ -959,7 +961,7 @@ async def test_classify_chain_ingest_certifies_completion_after_harvest(db_env, 
     orch = _bare_orch()
     orch._session_settle_signal = _mk_async(_rec("done"))
     orch._chained_session_output_text = _mk_async('```json\n[{"number": 1}]\n```')
-    orch._pm_classify_ingest = _mk_async(1)
+    orch._pm_classify_ingest_outcome = _mk_async(ClassifyIngestOutcome(parsed=1, written=1))
     certified = []
     async def fake_certify(session_id):
         certified.append(session_id)
@@ -980,7 +982,7 @@ async def test_classify_chain_ingest_leaves_unharvested_session_for_a_human(db_e
     orch = _bare_orch()
     orch._session_settle_signal = _mk_async(_rec("done"))
     orch._chained_session_output_text = _mk_async("sorry, I could not classify these")
-    orch._pm_classify_ingest = _mk_async(0)
+    orch._pm_classify_ingest_outcome = _mk_async(ClassifyIngestOutcome(parsed=1))
     certified = []
     async def fake_certify(session_id):
         certified.append(session_id)
@@ -990,6 +992,65 @@ async def test_classify_chain_ingest_leaves_unharvested_session_for_a_human(db_e
     assert await orch._pm_classify_chain_ingest("sess-1", "viberpit",
                                                 attempts=2, delay=0.0) == 0
     assert certified == []
+
+
+@pytest.mark.asyncio
+async def test_classify_chain_ingest_certifies_a_session_whose_rows_are_all_proposed(
+        db_env, monkeypatch):
+    """#3706 residual: two creates for the SAME chunk can both succeed across an
+    edge restart, and a re-harvest after a daemon restart re-reads rows that
+    already landed. Either way every parsed row already has a pending proposal,
+    so the ingest writes 0 — but the session's work is on record, and leaving it
+    `done` parks it in Active forever."""
+    orch = _bare_orch()
+    orch._session_settle_signal = _mk_async(_rec("done"))
+    orch._chained_session_output_text = _mk_async("[...]")
+    orch._pm_classify_ingest_outcome = _mk_async(
+        ClassifyIngestOutcome(parsed=2, already_proposed=2))
+    certified = []
+    async def fake_certify(session_id):
+        certified.append(session_id)
+    orch._certify_harvested_complete = fake_certify
+    import asyncio as _a
+    monkeypatch.setattr(_a, "sleep", _mk_async(None))
+    assert await orch._pm_classify_chain_ingest("dup", "viberpit",
+                                                attempts=2, delay=0.0) == 0
+    assert certified == ["dup"]
+
+
+@pytest.mark.asyncio
+async def test_classify_chain_ingest_leaves_a_partly_unmatched_duplicate(db_env, monkeypatch):
+    """A row that matched no work item is a human's problem even when the rest
+    were already proposed — only an ALL-proposed harvest certifies."""
+    orch = _bare_orch()
+    orch._session_settle_signal = _mk_async(_rec("done"))
+    orch._chained_session_output_text = _mk_async("[...]")
+    orch._pm_classify_ingest_outcome = _mk_async(
+        ClassifyIngestOutcome(parsed=2, already_proposed=1))
+    certified = []
+    async def fake_certify(session_id):
+        certified.append(session_id)
+    orch._certify_harvested_complete = fake_certify
+    import asyncio as _a
+    monkeypatch.setattr(_a, "sleep", _mk_async(None))
+    await orch._pm_classify_chain_ingest("dup", "viberpit", attempts=2, delay=0.0)
+    assert certified == []
+
+
+@pytest.mark.asyncio
+async def test_classify_ingest_outcome_counts_already_proposed_rows(db_env):
+    await _seed(db_env)
+    orch = _bare_orch()
+    output = """```json
+    [{"number": 100, "kind": "issue", "feature_slug": "sessions",
+      "reach": 3, "impact": 2, "effort": 1, "confidence": 2,
+      "rationale": "session work", "confidence_level": "high"}]
+    ```"""
+    first = await orch._pm_classify_ingest_outcome("sess-1", "viberpit", output)
+    second = await orch._pm_classify_ingest_outcome("sess-2", "viberpit", output)
+    assert (first.parsed, first.written, first.already_proposed) == (1, 1, 0)
+    assert (second.parsed, second.written, second.already_proposed) == (1, 0, 1)
+    assert second.all_already_proposed and not first.all_already_proposed
 
 
 async def _seed_session(status: str = "done") -> str:
@@ -1657,12 +1718,39 @@ async def test_initial_map_spawn_never_rechains_critic_on_a_dedupe_hit(db_env):
     orch._sdlc_default_branch = _mk_async("master")
     existing = SimpleNamespace(id="live-map-session", status="working")
     orch._pm_onboard_ctx = FakeAutomationContext(existing=existing)
+    orch._harvest_chained = {("pm-map-critic", "live-map-session")}  # chained here
     scheduled = []
     orch._spawn = lambda coro, name=None: scheduled.append(coro)
     with patch(_ENSURE_CLONE, return_value="/tmp/clone"):
         rec = await orch.pm_onboard_spawn_map("viberpit", scope="initial")
     assert rec is existing   # the caller still gets the session back
     assert scheduled == []   # ...but no second critic chain
+
+
+@pytest.mark.asyncio
+async def test_initial_map_spawn_chains_critic_onto_a_joined_orphan_once(db_env):
+    """#3706: a map session made by an outcome-unknown create, or whose critic
+    chain died with the previous daemon, is joined (created=False) by the next
+    re-tap. Nothing in this process is watching it, so the join chains the
+    critic — once."""
+    await _seed_project_for_map(db_env)
+    orch = _bare_orch()
+    orch._backlog_healthy_account = _mk_async("acct1")
+    orch._effective_repo_root = _mk_async("/tmp/root")
+    orch._sdlc_default_branch = _mk_async("master")
+    orphan = SimpleNamespace(id="orphan-map-session", status="working")
+    orch._pm_onboard_ctx = FakeAutomationContext(existing=orphan)
+    scheduled = []
+
+    def _spawn(coro, name=None):
+        scheduled.append(name)
+        coro.close()
+
+    orch._spawn = _spawn
+    with patch(_ENSURE_CLONE, return_value="/tmp/clone"):
+        assert await orch.pm_onboard_spawn_map("viberpit", scope="initial") is orphan
+        assert await orch.pm_onboard_spawn_map("viberpit", scope="initial") is orphan
+    assert scheduled == ["pm-critic-chain-viberpit"]
 
 
 @pytest.mark.asyncio
@@ -2864,9 +2952,10 @@ async def test_spawn_materialize_skips_a_live_decompose_session(db_env):
     caller would then chain a second ingest onto it and re-emit. Asking first
     makes a tick during the decompose session a no-op (C4-R13a)."""
     await _seed_initiative(db_env)
-    await _seed_materialize_session("in_progress")
+    sid = await _seed_materialize_session("in_progress")
     ctx = FakeAutomationContext()
     orch = _spawn_materialize_orch(ctx)
+    orch._harvest_chained = {("sdlc-materialize", sid)}  # this process chained it
     with patch(_ENSURE_CLONE, return_value="/tmp/clone"):
         assert await orch._sdlc_spawn_materialize(_MAT_INI) is None
     assert ctx.calls == []
@@ -2900,16 +2989,18 @@ async def test_spawn_materialize_after_a_reject_starts_a_new_attempt(db_env):
 
 
 @pytest.mark.asyncio
-async def test_spawn_materialize_never_chains_a_deduped_session(db_env):
+async def test_spawn_materialize_never_rechains_a_deduped_session(db_env):
     """A finished session on the CURRENT attempt key (its ingest never wrote a
     proposal, so the attempt never moved) is what spawn_session's dedupe would
-    hand back. Chaining onto it would re-harvest somebody else's transcript — and
-    the refusal must cost nothing: no launch plan, no account probe, no clone."""
+    hand back. Once THIS process has harvested it, re-chaining would only repeat
+    that empty harvest (C4-R15) — and the refusal must cost nothing: no launch
+    plan, no account probe, no clone."""
     ini_id = await _seed_initiative(db_env)
     old = await _seed_materialize_session("complete", attempt=0)
     ctx = FakeAutomationContext(existing=SimpleNamespace(
         id=old, origin_ref="dark-mode:materialize:0", status="complete"))
     orch = _spawn_materialize_orch(ctx)
+    orch._harvest_chained = {("sdlc-materialize", old)}  # already harvested here
     ini = dict(_MAT_INI, id=ini_id)  # no proposals yet → still attempt 0
     with patch(_ENSURE_CLONE, return_value="/tmp/clone"):
         assert await orch._sdlc_spawn_materialize(ini) is None
@@ -2924,12 +3015,34 @@ async def test_spawn_materialize_never_chains_a_deduped_session(db_env):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["in_progress", "done"])
+async def test_spawn_materialize_harvests_an_orphaned_decompose_session_once(db_env, status):
+    """#3706: a decompose session made by an outcome-unknown create, or whose
+    ingest chain died with the previous daemon, has no harvest in this process.
+    The next tick chains its ingest — live or finished — exactly once, and still
+    pays for no launch plan or clone."""
+    ini_id = await _seed_initiative(db_env)
+    sid = await _seed_materialize_session(status, attempt=0)
+    ctx = FakeAutomationContext()
+    orch = _spawn_materialize_orch(ctx)
+    ini = dict(_MAT_INI, id=ini_id)
+    with patch(_ENSURE_CLONE, return_value="/tmp/clone"):
+        assert await orch._sdlc_spawn_materialize(ini) is None
+        assert await orch._sdlc_spawn_materialize(ini) is None
+    assert len(orch.scheduled) == 1
+    await orch.scheduled[0]
+    assert orch.chained == [(sid, "dark-mode")]
+    assert ctx.calls == [] and ctx.plans == []
+
+
+@pytest.mark.asyncio
 async def test_spawn_materialize_waits_on_a_session_that_needs_a_human(db_env):
     """A decompose session parked on a question still holds the plan."""
     await _seed_initiative(db_env)
-    await _seed_materialize_session("waiting_question")
+    sid = await _seed_materialize_session("waiting_question")
     ctx = FakeAutomationContext()
     orch = _spawn_materialize_orch(ctx)
+    orch._harvest_chained = {("sdlc-materialize", sid)}  # its ingest is chained
     with patch(_ENSURE_CLONE, return_value="/tmp/clone"):
         assert await orch._sdlc_spawn_materialize(_MAT_INI) is None
     assert ctx.plans == []
