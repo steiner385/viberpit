@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse
 from server.sessions.fleet_router import (
     NoEngineHostAvailable,
     NoHostAvailable,
+    PinnedHostUnavailable,
     UnknownHost,
 )
 
@@ -44,6 +45,21 @@ def fleet_refusal_response(exc: UnknownHost | NoHostAvailable) -> JSONResponse:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content={"error": {"code": "unknown_host", "message": str(exc)}},
+        )
+    if isinstance(exc, PinnedHostUnavailable):
+        # Also a NoHostAvailable subclass, so checked before it: the caller pinned a
+        # real host, and `validHosts` is what to retry with.
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "error": {
+                    "code": "pinned_host_unavailable",
+                    "message": str(exc),
+                    "host": exc.host,
+                    "reason": exc.reason,
+                    "validHosts": exc.valid_hosts,
+                },
+            },
         )
     if isinstance(exc, NoEngineHostAvailable):
         # Checked BEFORE NoHostAvailable, which it subclasses. The fleet is

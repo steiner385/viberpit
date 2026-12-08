@@ -56,6 +56,14 @@ workers (the primary is the sole refresher to avoid racing shared token files).
   time. The orchestrator's `_owns_record` gates recovery/rotation: a worker owns only rows stamped
   with its own host; the primary owns unstamped legacy rows, its own, the UDS default, and orphaned
   rows whose stamp has left the registry (PR #856).
+- **A preferred host fails over; a pinned host refuses**: `POST /api/sessions` `host` is a
+  preference (`FleetRouter.pick(prefer=)` moves it first and keeps the rest as failover).
+  `hostStrict: true` makes it a pin (`pick(strict=True)` → `[host]` or a refusal): an unknown host
+  is the `unknown_host` 400, a disabled / unhealthy / full / engine-incompatible one the
+  `pinned_host_unavailable` 409 with `reason` and `validHosts`. A pinned create never cascades to
+  another host and is **never queued** — the queue has no host affinity (a host with room adopts
+  any entry, below), so a queued pin would start wherever a slot opened first. The assistant's
+  `create_session` tool sends every `host` it is given as a pin.
 - **A full fleet queues, it never refuses**: when every enabled, healthy host is at its
   `max_sessions`, `FleetRouter.pick` still raises `NoHostAvailable` (the split-brain guard — the
   edge never runs a session in-process), but `FleetOrchestrator.create_session` turns a

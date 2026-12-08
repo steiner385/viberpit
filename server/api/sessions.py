@@ -127,6 +127,10 @@ class CreateSessionRequest(BaseModel):
     # Optional runner preference. None → auto-rank; a name → that host first, still
     # failing over. Forwarded to FleetOrchestrator.create_session as prefer=.
     host: str | None = None
+    # True → `host` is a pin, not a preference: the session runs on that host or the
+    # request is refused (unknown / disabled / unhealthy / at its cap), naming the hosts
+    # that could take it. Never fails over, never queues. Requires `host`.
+    hostStrict: bool | None = None
     # Where the session's GUI renders. None/"auto" → decided from the requesting
     # client's locality (native when the browser is on the runner host); "native" /
     # "virtual" force it. Only the resolved mode is persisted (Session.displayMode).
@@ -991,6 +995,12 @@ async def create_session(
                 },
             },
         )
+    if body.hostStrict and not body.host:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": {"code": "host_required",
+                               "message": "hostStrict needs a host to pin to"}},
+        )
     # When the user supplies no name, the session is auto-named (Claude title / first
     # prompt) and stays auto until a manual rename. A supplied name is pinned manual.
     name_is_auto = not (body.name and body.name.strip())
@@ -1133,6 +1143,9 @@ async def create_session(
     # agent token (`via` set) or an unattested local process is not a person.
     if app_only_command(body.initialPrompt) is not None and human_sender(request):
         _toggle_kwargs["initial_prompt_human"] = True
+    # A pin, sent only when asked for (the same byte-identical posture as the toggles).
+    if body.hostStrict:
+        _toggle_kwargs["strict_host"] = True
 
     try:
         record = await orch.create_session(

@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 DEFAULT_HOST_NAME = "local"
 
 __all__ = ["FleetRouter", "UnknownHost", "NoHostAvailable", "NoEngineHostAvailable",
-           "ensure_default_host", "DEFAULT_HOST_NAME"]
+           "PinnedHostUnavailable", "ensure_default_host", "DEFAULT_HOST_NAME"]
 
 
 class UnknownHost(Exception):
@@ -55,6 +55,49 @@ class NoEngineHostAvailable(NoHostAvailable):
         super().__init__(
             f"no healthy host can run engine {engine.value}"
             + (f" ({detail})" if detail else ""))
+
+
+class PinnedHostUnavailable(NoHostAvailable):
+    """A strictly pinned host exists but cannot take the session right now.
+
+    A subclass so every ``except NoHostAvailable`` still catches it, but it carries
+    the pinned host, why it was refused (disabled, unhealthy, at its cap, missing
+    the engine) and the hosts that COULD take the session, so the caller can pick
+    one instead of being moved to it silently.
+    """
+
+    def __init__(self, host: str, reason: str, valid_hosts: list[str]) -> None:
+        self.host = host
+        self.reason = reason
+        self.valid_hosts = list(valid_hosts)
+        super().__init__(
+            f"host {host!r} {reason}; a pinned session is never placed on another host "
+            f"or queued. Hosts that can take it now: {_host_list(valid_hosts)}")
+
+
+def _host_list(names: list[str]) -> str:
+    return ", ".join(names) if names else "none"
+
+
+def _pin_refusal(c: HostCandidate | None, *, engine: AgentEngine | None,
+                 platform: str | None, expected_contract_sha256: str | None) -> str:
+    """Why the candidate *c* is not in ``rank_hosts``' answer, in the order the ranker
+    applies its legs. A missing registry row leads: the router holds a client for the
+    host, but the ranker has nothing to rank it on."""
+    if c is None:
+        return "has no fleet registry row"
+    if not c.enabled:
+        return "is disabled"
+    if c.healthy is not True:
+        return "is unhealthy" if c.healthy is False else "has not passed a health probe yet"
+    if engine is not None and (why := engine_rejection(
+            c, engine, expected_contract_sha256=expected_contract_sha256)) is not None:
+        return f"cannot run engine {engine.value} ({why})"
+    if platform is not None and (why := platform_rejection(c, platform)) is not None:
+        return f"cannot serve this session ({why})"
+    if c.max_sessions is not None and c.active_sessions >= c.max_sessions:
+        return f"is at its session cap ({c.active_sessions}/{c.max_sessions})"
+    return "is not dispatchable"
 
 
 class FleetRouter:
@@ -162,6 +205,7 @@ class FleetRouter:
         platform: str | None = None,
         expected_contract_sha256: str | None = None,
         ignore_capacity: bool = False,
+        strict: bool = False,
     ) -> list[str]:
         """Return hosts to try, best first.
 
@@ -171,17 +215,36 @@ class FleetRouter:
         is filtered out with the rest rather than promoted into a dispatch that
         would fail at the daemon. The same holds for *platform*.
 
+        *strict* makes *prefer* a pin: the answer is ``[prefer]`` alone, or a
+        refusal naming why and which hosts could take the session instead —
+        ``UnknownHost`` for a name the router does not hold, ``PinnedHostUnavailable``
+        for a disabled, unhealthy, full or engine/platform-incompatible one.
+
         *ignore_capacity* is for a session that occupies no slot (the assistant);
         see ``rank_hosts``. Every other refusal leg still applies, and still
         arrives here as NoHostAvailable.
         """
-        if prefer and prefer not in self._orchs:
+        if strict and not prefer:
+            raise ValueError("strict placement needs a host to pin to")
+        if prefer and prefer not in self._orchs and not strict:
             raise UnknownHost(
                 f"no orchestrator for host {prefer!r}; known hosts: {self.names()}")
         candidates = await self.candidates()
         order = rank_hosts(
             candidates, engine=engine, platform=platform,
             expected_contract_sha256=expected_contract_sha256, ignore_capacity=ignore_capacity)
+        if strict:
+            if prefer in order:
+                return [prefer]
+            if prefer not in self._orchs:
+                raise UnknownHost(
+                    f"unknown host {prefer!r}; fleet hosts: {_host_list(self.names())}; "
+                    f"hosts that can take it now: {_host_list(order)}")
+            reason = _pin_refusal(
+                next((c for c in candidates if c.name == prefer), None),
+                engine=engine, platform=platform,
+                expected_contract_sha256=expected_contract_sha256)
+            raise PinnedHostUnavailable(prefer, reason, order)
         if prefer and prefer in order:
             order = [prefer] + [h for h in order if h != prefer]
         elif prefer:
