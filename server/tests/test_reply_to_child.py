@@ -19,8 +19,17 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-async def _settle():
-    for _ in range(30):          # notices are spawned tasks
+async def _settle(orch):
+    """Let spawned notice work finish: first await every in-flight
+    ``child-notify`` task *orch* spawned (a notice, or the escalation it ends in):
+    a fixed sleep alone lost that race on a loaded runner (#3719)."""
+    deadline = asyncio.get_running_loop().time() + 10
+    while pending := [t for t in getattr(orch, "_bg_tasks", ())
+                      if t.get_name() == "child-notify" and not t.done()]:
+        remaining = deadline - asyncio.get_running_loop().time()
+        assert remaining > 0, f"child-notify tasks still running: {pending}"
+        await asyncio.wait(pending, timeout=remaining)
+    for _ in range(30):          # anything those tasks spawned in turn
         await asyncio.sleep(0.01)
 
 
@@ -125,7 +134,7 @@ async def _family(orch, tmp_path):
         assert loop.time() < deadline, (child.status, child.parent_notified_status,
                                         orch._records[parent.id].status)
         await asyncio.sleep(0.01)
-    await _settle()
+    await _settle(orch)
     return parent, child
 
 
@@ -195,13 +204,13 @@ def test_a_drained_notice_is_redelivered_at_boot(tmp_path):
                     patch("server.sessions.orchestrator.push_mod.notify_event",
                           new=AsyncMock()) as push:
                 await orch._persist_status(child.id, "handed_back")
-                await _settle()
+                await _settle(orch)
                 assert sent == [] and child.parent_notified_status is None
                 # A drain is retried, not escalated (the child's own needs-you push
                 # still fires, as for any hand-back).
                 assert not [c for c in push.await_args_list if "answer it directly" in c.args[2]]
                 assert await orch.redeliver_child_notices() == 1
-                await _settle()
+                await _settle(orch)
                 assert [s for s, _ in sent] == [parent.id]
                 assert "<status>handed_back</status>" in sent[0][1]
                 assert "reply_to_child" in sent[0][1]
@@ -225,7 +234,7 @@ def test_a_hand_back_to_a_finished_parent_escalates_to_the_human(tmp_path):
                     patch("server.sessions.orchestrator.push_mod.notify_event",
                           new=AsyncMock()) as push:
                 await orch._persist_status(child.id, "handed_back")
-                await _settle()
+                await _settle(orch)
             orch.send_prompt.assert_not_awaited()
             escalations = [c for c in push.await_args_list
                            if "parent session has finished" in c.args[2]]
@@ -255,7 +264,7 @@ def test_a_stranded_child_tells_its_parent_or_waits_for_an_interrupted_one(tmp_p
                 # The parent was itself cut off: queued for its next turn, not woken.
                 prec.interrupted_by_restart = True
                 assert await orch.redeliver_child_notices() == 1
-                await _settle()
+                await _settle(orch)
                 assert sent == []
                 queued = orch._pending_prompt_preambles[parent.id]
                 assert len(queued) == 1 and cs.INTERRUPTED_NOTICE_STATUS in queued[0]
@@ -263,7 +272,7 @@ def test_a_stranded_child_tells_its_parent_or_waits_for_an_interrupted_one(tmp_p
                 # A live, idle parent is woken with the resume hint.
                 prec.interrupted_by_restart = False
                 assert await orch.redeliver_child_notices() == 1
-                await _settle()
+                await _settle(orch)
             assert [s for s, _ in sent] == [parent.id]
             assert f"<status>{cs.INTERRUPTED_NOTICE_STATUS}</status>" in sent[0][1]
             assert f'reply_to_child(child_session_id="{child.id}"' in sent[0][1]
