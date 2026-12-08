@@ -491,11 +491,16 @@ describe('SessionSocket update-pending queue', () => {
       reason: 'ATTACHMENT_UNREACHABLE', attachmentReason: 'unsupported_daemon',
       message: 'attachment shot.png could not reach the session host rocky' })
 
-    // The user hears the copy-table sentence, scoped to the session…
+    // The user hears which file and which host (the server's sentence) plus the retry
+    // instruction, scoped to the session — never the attachment id.
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({
       type: 'error', code: 'ATTACHMENT_UNREACHABLE', sessionId: 's1',
-      message: SANDBOX_ERROR_MESSAGES.ATTACHMENT_UNREACHABLE,
     }))
+    const shown = (onError.mock.calls[0][0] as { message: string }).message
+    expect(shown).toContain('shot.png')
+    expect(shown).toContain('rocky')
+    expect(shown).toContain('try sending again')
+    expect(shown).not.toContain('a1')
     // …and the bubble goes terminal (the text comes back to the composer), not "held".
     expect(onAck).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', stage: 'failed' }))
     expect(onHeld).not.toHaveBeenCalled()
@@ -504,6 +509,19 @@ describe('SessionSocket update-pending queue', () => {
     // Nothing retries it, on the held backoff or ever.
     vi.advanceTimersByTime(SessionSocket.HELD_RETRY_MAX_MS * 2)
     expect(ws.sent.some((s) => s.includes('"type":"prompt"'))).toBe(false)
+  })
+
+  it('falls back to the copy-table sentence when an ATTACHMENT_UNREACHABLE frame has no message', () => {
+    const sock = new SessionSocket('/ws')
+    sock.connect()
+    const ws = lastSock()
+    ws.simulateOpen()
+    const onError = vi.fn()
+    sock.on('error', onError)
+    ws.simulateMessage({ type: 'promptRejected', sessionId: 's1', text: 'look', reason: 'ATTACHMENT_UNREACHABLE' })
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'ATTACHMENT_UNREACHABLE', message: SANDBOX_ERROR_MESSAGES.ATTACHMENT_UNREACHABLE,
+    }))
   })
 
   it('preserves suggested provenance when buffered before sending', () => {

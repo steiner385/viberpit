@@ -964,8 +964,13 @@ export class SessionSocket {
           // own, so re-sending the same frame could only fail again. Say why, and end
           // the bubble on the same terminal `failed` stage a refused app command or a
           // failed wake ends on — the text goes back to the composer for a manual retry.
-          this._emit('error', { type: 'error', code: msg.reason, sessionId: msg.sessionId,
-            message: SANDBOX_ERROR_MESSAGES[msg.reason] ?? msg.message ?? msg.reason })
+          // The server's sentence names the file and the host (never the id); lead with
+          // it and add the retry instruction. The copy table alone is the fallback for a
+          // frame without one.
+          const message = msg.message
+            ? `${msg.message} — try sending again`
+            : SANDBOX_ERROR_MESSAGES[msg.reason] ?? msg.reason
+          this._emit('error', { type: 'error', code: msg.reason, sessionId: msg.sessionId, message })
           this._ackStage(msg.sessionId, 'failed')
           break
         }
