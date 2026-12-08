@@ -11,10 +11,19 @@ The DB row ``id`` (UUID) is the public API handle; on disk the bytes live at
 ``attachments_dir()/{sha256}.{ext}``. Because multiple rows can share one sha file
 (dedup), every unlink path is reference-aware: a file is only removed once no
 remaining ``Attachment`` row references its sha.
+
+Cross-host transport: bytes that arrive over the daemon RPC are untrusted. They go
+through ``verify_blob`` (size, declared type vs magic bytes, sha256) before any file
+is written under a name derived from them. A worker's local attachment files are only
+a cache of the edge's rows, so ``sweep_unreferenced_files`` removes aged files that no
+``Attachment`` row references.
 """
 from __future__ import annotations
 
 import hashlib
+import logging
+import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -22,6 +31,8 @@ from sqlalchemy import select
 
 from viberpit import paths
 from server.db.models import Attachment
+
+log = logging.getLogger(__name__)
 
 # Per-message limits (confirmed product decision): 10 MB / 5 attachments per message.
 MAX_BYTES = 10 * 1024 * 1024
@@ -63,6 +74,37 @@ def sniff_media_type(head: bytes) -> str | None:
     if head.startswith(b"PK\x03\x04"):
         return "application/zip"
     return None
+
+
+class AttachmentRefused(Exception):
+    """Received attachment bytes failed verification. ``code`` is a stable wire code;
+    ``error_data`` is what the daemon RPC layer puts on the error envelope."""
+
+    def __init__(self, code: str, message: str | None = None) -> None:
+        super().__init__(message or code)
+        self.code = code
+        self.message = message or code
+        self.error_data = {"code": code}
+
+
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def is_sha256(value: str) -> bool:
+    """True for exactly 64 lowercase hex characters."""
+    return isinstance(value, str) and _SHA256_RE.fullmatch(value) is not None
+
+
+def verify_blob(data: bytes, media_type: str, sha256: str) -> None:
+    """Refuse (``AttachmentRefused``) bytes whose size, type or hash do not check out."""
+    if len(data) > MAX_BYTES:
+        raise AttachmentRefused("attachment_too_large")
+    if media_type not in _EXT or not is_sha256(sha256):
+        raise AttachmentRefused("attachment_bad_name")
+    if media_type not in _DECLARED_ONLY and sniff_media_type(data[:16]) != media_type:
+        raise AttachmentRefused("attachment_type_mismatch")
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise AttachmentRefused("attachment_sha_mismatch")
 
 
 def ext_for(media_type: str) -> str:
@@ -204,3 +246,46 @@ async def delete_for_session(db, session_id) -> int:
         await db.flush()
         await _unlink_if_unreferenced(db, sha, mt)
     return len(rows)
+
+
+async def sweep_unreferenced_files(db, *, older_than_seconds: int = 86400,
+                                   now: float | None = None) -> int:
+    """Unlink content-addressed files older than the cutoff that no row references.
+
+    Only ``<sha256>.<ext>`` names with a known extension are considered; anything else
+    in the directory is left alone. Returns the number of files removed.
+    """
+    d = paths.attachments_dir()
+    if not d.is_dir():
+        return 0
+    cutoff = (time.time() if now is None else now) - older_than_seconds
+    exts = set(_EXT.values())
+    candidates: dict[str, list[Path]] = {}
+    for p in d.iterdir():
+        sha, _, ext = p.name.partition(".")
+        if ext not in exts or not is_sha256(sha):
+            continue
+        try:
+            if p.stat().st_mtime > cutoff:
+                continue
+        except OSError:
+            continue
+        candidates.setdefault(sha, []).append(p)
+    shas = list(candidates)
+    referenced: set[str] = set()
+    for i in range(0, len(shas), 500):
+        chunk = shas[i:i + 500]
+        referenced.update((await db.execute(
+            select(Attachment.sha256).where(Attachment.sha256.in_(chunk))
+        )).scalars().all())
+    removed = 0
+    for sha, files in candidates.items():
+        if sha in referenced:
+            continue
+        for p in files:
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                log.debug("attachment sweep: could not unlink %s", p.name)
+    return removed
