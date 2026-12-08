@@ -275,15 +275,18 @@ hosts over the daemon RPC, never a shared filesystem (design:
 `docs/superpowers/specs/2026-12-08-attachments-over-rpc-design.md`). The DB row is shared; only the
 file is host-local. **Push before send:** when a prompt or create carrying `attachment_ids` is
 routed to a worker, `FleetOrchestrator` first pushes each file with `attachment_put` (the daemon
-re-verifies size, sniffed type and sha256 before writing), remembered per `(host, sha)` for 24 h so
-a blob travels once; a queued create gets the same push right before its host is nudged. **A
-failed push refuses the prompt** before anything reaches the model: the WebSocket `promptRejected`
-carries reason `ATTACHMENT_UNREACHABLE` and the message "attachment <file> could not reach the
-session host <host>" (never the id), the HTTP routes answer 409 `attachment_unreachable`, and the
-browser hands the text back to the composer for a manual retry rather than re-sending. **Pull on
-serve:** when `GET /api/attachments/{id}` finds no local file, the edge asks the session's host,
-then every other worker once, verifies the bytes (502 `attachment_corrupt` on a mismatch), caches
-them with the atomic `write_content`, and serves locally from then on. **Cache, not store:** every
+re-verifies size, sniffed type and sha256 before writing), pushed only when the host reports it
+does not have the file (`attachment_has`) so a blob travels once and a file the worker unlinked
+travels again; a queued create gets the same push right before its host is nudged, and a row that
+cannot be pushed is left for the next tick without blocking the nudge. **A failed push refuses the
+prompt** before anything reaches the model: the WebSocket `promptRejected` carries reason
+`ATTACHMENT_UNREACHABLE` and the message "attachment <file> could not reach the session host
+<host>" (never the id), the HTTP routes answer 409 `attachment_unreachable`, and the browser hands
+the text back to the composer for a manual retry rather than re-sending. **Pull on serve:** when
+`GET /api/attachments/{id}` finds no local file, the edge asks the session's host, then every other
+worker once, verifies each copy (a corrupt one is rejected and the next host tried; 404 when no
+host has a good copy), caches it with the atomic `write_content`, and serves locally from then on.
+**Cache, not store:** every
 daemon sweeps its `attachments/` hourly for files older than 24 h whose sha no `Attachment` row
 references (plus stale staging files); the edge runs the same sweep once at boot. A single-host
 deployment and the primary's own daemon share the edge's directory and never push or pull.

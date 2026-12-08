@@ -884,13 +884,36 @@ def test_drain_leaves_entry_whose_attachments_are_not_on_this_host(tmp_path, cap
             with caplog.at_level(logging.DEBUG, logger="server.sessions.orchestrator"):
                 await orch.close_session(a.id)
                 await asyncio.sleep(0)
-                started = await orch._maybe_start_queued()
+                # Seen from a WORKER daemon: the edge's push-then-nudge will bring the
+                # files, so the guard is a DEBUG line, not a complaint.
+                with patch.dict(os.environ, {"VIBERPIT_DAEMON_ROLE": "worker",
+                                             "VIBERPIT_HOST_NAME": "rocky"}):
+                    started = await orch._maybe_start_queued()
 
             assert started == 0
             assert b.id not in spawned
             assert (await sq.positions()) == {b.id: 1}, "entry must stay queued"
             assert await _row_status(b.id) == "queued"
-            assert "session_queue.attachments_unserved id=" in caplog.text
+            # close_session also fires a drain in the background, so one or two guard
+            # lines land here; every one of them is DEBUG and nothing warned.
+            unserved = [r for r in caplog.records
+                        if "session_queue.attachments_unserved id=" in r.getMessage()]
+            assert unserved and {r.levelno for r in unserved} == {logging.DEBUG}
+            assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+            # Seen from the PRIMARY: the fleet never pushes here, so a missing file is a
+            # standing fault nothing will fix — one WARNING (the auto-error fingerprint
+            # dedupes repeats), and the entry still stays queued.
+            caplog.clear()
+            with caplog.at_level(logging.DEBUG, logger="server.sessions.orchestrator"):
+                assert await orch._maybe_start_queued() == 0
+            assert (await sq.positions()) == {b.id: 1}
+            missing = [r for r in caplog.records
+                       if f"session_queue.attachments_missing id={b.id}" in r.getMessage()]
+            assert missing and {r.levelno for r in missing} == {logging.WARNING}
+            assert "attachment file gone on the primary" in missing[0].getMessage()
+            assert not [r for r in caplog.records
+                        if "session_queue.attachments_unserved" in r.getMessage()]
 
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(png)

@@ -1780,6 +1780,10 @@ class RemoteOrchestrator:
         """Fetch one attachment's bytes from this daemon; ``session_id`` only routes the call through the fleet layer and is never sent."""
         return await self._client.call("attachment_bytes", sha256=sha256, media_type=media_type)
 
+    async def attachment_has(self, session_id, *, sha256: str, media_type: str) -> dict:
+        """Ask whether this daemon holds the blob on disk; ``session_id`` only routes the call through the fleet layer and is never sent."""
+        return await self._client.call("attachment_has", sha256=sha256, media_type=media_type)
+
     async def transcript_window(self, session_id, *, before=None, limit=None, timeout_s=None):
         """Windowed transcript replay via the daemon's transcript_window RPC.
 

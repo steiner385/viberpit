@@ -6410,12 +6410,18 @@ class SessionOrchestrator:
                 # And for attachments: a worker drains on its own local events, with no
                 # edge push first. Start only when every attached file is on this disk;
                 # otherwise leave the entry for the fleet tick, which pushes the files
-                # and then nudges. The primary always has them (the edge wrote them).
+                # and then nudges. The primary shares the edge's directory, so the fleet
+                # never pushes to it: a file missing HERE is a standing fault nothing will
+                # repair — say so once (the auto-error fingerprint dedupes the repeats).
                 if params.get("attachment_ids") and not await self._attachments_on_disk(
                         params["attachment_ids"]):
                     foreign.add(sid)
-                    log.debug("session_queue.attachments_unserved id=%s — left for a "
-                              "host that has them", sid)
+                    if is_worker():
+                        log.debug("session_queue.attachments_unserved id=%s — left for a "
+                                  "host that has them", sid)
+                    else:
+                        log.warning("session_queue.attachments_missing id=%s — attachment "
+                                    "file gone on the primary; entry cannot start", sid)
                     continue
                 # Ownership (#852 rule, same as every other acting loop): a worker
                 # drains only its own stamp; the primary drains NULL/own stamps and

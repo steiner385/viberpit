@@ -6,8 +6,10 @@ async behaviour and the @rpc_deadline marker are preserved for free.
 
 Attachments: a prompt's uploads live on the edge, so before any daemon call that needs
 them on a worker (``send_prompt``, ``create_session``, the queue-drain nudge) the fleet
-pushes them over the ``attachment_put`` RPC; ``attachment_bytes`` reads them back
-(``pull_attachment_bytes``). A failed push refuses the call — nothing is sent.
+pushes over the ``attachment_put`` RPC every blob the host reports it lacks
+(``attachment_has``); ``attachment_bytes`` reads them back (``pull_attachment_bytes``). A
+failed push refuses the prompt or create — nothing is sent; at the queue-drain nudge it
+leaves that row for the next tick and the host is nudged anyway.
 """
 import asyncio
 import logging
@@ -35,7 +37,6 @@ from server.sessions.fleet_router import (
 from server.sessions.host_engines import expected_contract_sha256
 from server.sessions.attachment_transport import (
     AttachmentUnreachable,
-    PushLedger,
     pull_attachment,
     push_attachments,
 )
@@ -307,7 +308,7 @@ _PER_SESSION: frozenset[str] = frozenset({
     "reload_session", "rotate_to_best", "set_account_pin",
     # Attachment blobs (content-addressed, not session-bound): the transport addresses a
     # host explicitly and passes ""; listed so the facade routes them like the rest.
-    "attachment_put", "attachment_bytes",
+    "attachment_put", "attachment_bytes", "attachment_has",
 })
 
 
@@ -422,9 +423,8 @@ class FleetOrchestrator:
         # A withheld or unreadable store view is a standing condition re-entered every push
         # tick: WARN once per window, not every 30 s.
         self._store_view_log = LogThrottle(window_s=VIEW_WARN_WINDOW_S)
-        # (host, sha) pairs already pushed to a worker's disk, so a busy session does not
-        # re-send the same image every turn; forgotten when a host stops answering.
-        self._push_ledger = PushLedger()
+        # A failed attachment push is a standing condition re-entered every drain tick (and
+        # every prompt the user retries): WARN once per window, not every time.
         self._attachment_log = LogThrottle(window_s=300.0)
         # host -> highest runner ledger-journal seq applied here; loaded from
         # ``runner_ledger_seqs`` on the first push (None until then), saved on every change.
@@ -946,6 +946,10 @@ class FleetOrchestrator:
                  hosts[0])
         try:
             rec = await self._dispatch(hosts, {**kwargs, "queue_only": True})
+        except AttachmentUnreachable:
+            # The queued row's files could not reach the host that would hold it: that is
+            # the attachment 409 the caller must see, not a capacity verdict.
+            raise
         except DaemonUnavailable as e:
             if e.outcome_unknown:
                 raise
@@ -988,8 +992,8 @@ class FleetOrchestrator:
         queued = await self._queued_attachments()
         asked: list[str] = []
         for host in hosts:
-            if queued and host != self._primary and not await self._push_queued(host, queued):
-                continue
+            if queued and host != self._primary:
+                await self._push_queued(host, queued)
             try:
                 started = await self._router.get(host).maybe_start_queued()
             except Exception as e:  # noqa: BLE001 — a dead host must not stop the rest
@@ -1020,23 +1024,23 @@ class FleetOrchestrator:
                 out.append((sid, ids))
         return out
 
-    async def _push_queued(self, host: str, queued: list[tuple[str, list[str]]]) -> bool:
-        """Push every queued row's attachments to *host*; False when any row failed, so
-        the host is not nudged into starting a session whose files it lacks."""
+    async def _push_queued(self, host: str, queued: list[tuple[str, list[str]]]) -> None:
+        """Push every queued row's attachments to *host*, one row's failure never stopping
+        the next's. The host is nudged regardless: its ``attachments_unserved`` guard leaves
+        a row whose files are still missing queued, while the rows that did land may start.
+        The transport already logged the one WARNING; this line is INFO."""
         for sid, ids in queued:
             try:
                 await self._push_to(self._router.get(host), host, ids)
             except AttachmentUnreachable as e:
                 log_throttled(log, self._attachment_log, f"queue_drain:{host}:{sid}",
-                              logging.WARNING, "fleet.queue_drain host=%s attachments not "
-                              "pushed (%s) — nudge skipped", host, e.reason)
-                return False
-        return True
+                              logging.INFO, "fleet.queue_drain host=%s session=%s attachments "
+                              "not pushed (%s) — left for the next tick", host, sid, e.reason)
 
     async def _push_to(self, target, host: str, ids: list[str]) -> None:
         """Push *ids* to *host*'s disk; raises AttachmentUnreachable."""
-        await push_attachments(target, host, ids, ledger=self._push_ledger,
-                               primary=self._primary, log_throttle=self._attachment_log)
+        await push_attachments(target, host, ids, primary=self._primary,
+                               log_throttle=self._attachment_log)
 
     async def send_prompt(self, session_id, text, images=None, **kw):
         """Push the prompt's attachments to the owning worker, then forward the prompt.
@@ -1830,8 +1834,6 @@ class FleetOrchestrator:
             return
         run = self._creds_unreachable.get(name, 0) + 1
         self._creds_unreachable[name] = run
-        # A host that stopped answering may come back with a wiped disk: re-push.
-        self._push_ledger.forget_host(name)
         quiet = (run < CREDS_UNREACHABLE_ESCALATE_AFTER
                  or await host_upgrade.restart_expected(name))
         log.log(logging.INFO if quiet else logging.WARNING,

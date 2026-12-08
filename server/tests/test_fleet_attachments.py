@@ -49,10 +49,16 @@ class _Router:
 class _Runner:
     """A daemon stand-in: every call is appended to the shared *log* as ``(host, method)``."""
 
-    def __init__(self, name, log, *, put_exc=None, blob=None, send_exc=None):
+    def __init__(self, name, log, *, put_exc=None, has_exc=None, blob=None, send_exc=None):
         self.name, self.log, self.put_exc, self.blob = name, log, put_exc, blob
-        self.send_exc = send_exc
-        self.shas: list[str] = []
+        self.has_exc, self.send_exc = has_exc, send_exc
+        self.shas: list[str] = []   # the host's "disk": a successful put lands here
+
+    async def attachment_has(self, session_id, *, sha256, media_type):
+        self.log.append((self.name, "attachment_has"))
+        if self.has_exc is not None:
+            raise self.has_exc
+        return {"present": sha256 in self.shas}
 
     async def attachment_put(self, session_id, *, sha256, media_type, data_b64):
         self.log.append((self.name, "attachment_put"))
@@ -86,11 +92,12 @@ def home(isolated_db, tmp_path, monkeypatch):
     return tmp_path
 
 
-def _attachment(data: bytes = PNG) -> str:
+def _attachment(data: bytes = PNG, *, write: bool = True) -> str:
     sha = hashlib.sha256(data).hexdigest()
-    p = A.storage_path(sha, "image/png")
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(data)
+    if write:
+        p = A.storage_path(sha, "image/png")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
 
     async def go():
         async with db_session() as db:
@@ -115,8 +122,13 @@ def test_send_prompt_pushes_to_the_owning_worker_then_forwards(home):
     fleet = _fleet(log)
     fleet._host_cache["s1"] = "rocky"
     res = asyncio.run(fleet.send_prompt("s1", "look", [aid]))
-    assert log == [("rocky", "attachment_put"), ("rocky", "send_prompt")]
+    assert log == [("rocky", "attachment_has"), ("rocky", "attachment_put"),
+                   ("rocky", "send_prompt")]
     assert res["images"] == [aid]
+    # The next prompt with the same bytes asks the host and, finding them, pushes nothing.
+    log.clear()
+    asyncio.run(fleet.send_prompt("s1", "again", [aid]))
+    assert log == [("rocky", "attachment_has"), ("rocky", "send_prompt")]
 
 
 def test_send_prompt_to_the_primary_pushes_nothing(home):
@@ -132,24 +144,27 @@ def test_send_prompt_pushes_to_the_sessions_current_host_after_a_move(home):
     fleet = _fleet(log)
     fleet._host_cache["s1"] = "thready"  # moved off rocky
     asyncio.run(fleet.send_prompt("s1", "look", [aid]))
-    assert log == [("thready", "attachment_put"), ("thready", "send_prompt")]
+    assert log == [("thready", "attachment_has"), ("thready", "attachment_put"),
+                   ("thready", "send_prompt")]
 
 
 def test_send_prompt_refuses_on_an_old_daemon_without_sending(home):
     aid, log = _attachment(), []
-    fleet = _fleet(log, rocky={"put_exc": DaemonError("UnknownMethod", "attachment_put")})
+    # An old daemon lacks both RPCs; the existence check is the first one it fails.
+    fleet = _fleet(log, rocky={"has_exc": DaemonError("UnknownMethod", "attachment_has")})
     fleet._host_cache["s1"] = "rocky"
     with pytest.raises(AttachmentUnreachable) as ei:
         asyncio.run(fleet.send_prompt("s1", "look", [aid]))
     assert ei.value.reason == "unsupported_daemon"
-    assert log == [("rocky", "attachment_put")]
+    assert log == [("rocky", "attachment_has")]
 
 
 def test_create_session_pushes_before_the_daemon_create_on_a_worker(home):
     aid, log = _attachment(), []
     fleet = _fleet(log)
     rec = asyncio.run(fleet._dispatch(["rocky"], {"attachment_ids": [aid], "prompt": "hi"}))
-    assert log == [("rocky", "attachment_put"), ("rocky", "create_session")]
+    assert log == [("rocky", "attachment_has"), ("rocky", "attachment_put"),
+                   ("rocky", "create_session")]
     assert rec.host == "rocky"
 
 
@@ -158,7 +173,22 @@ def test_create_session_attachment_failure_is_not_swallowed_by_host_cascade(home
     fleet = _fleet(log, rocky={"put_exc": DaemonUnavailable("connection refused")})
     with pytest.raises(AttachmentUnreachable):
         asyncio.run(fleet._dispatch(["rocky", PRIMARY], {"attachment_ids": [aid]}))
-    assert log == [("rocky", "attachment_put")]
+    assert log == [("rocky", "attachment_has"), ("rocky", "attachment_put")]
+
+
+def test_queue_for_capacity_surfaces_a_failed_push_not_no_host(home):
+    """Persisting a queued row on a worker pushes first; a refused push must reach the API
+    as the attachment 409, not be folded into the capacity NoHostAvailable."""
+    from server.sessions.fleet_router import NoHostAvailable
+
+    aid, log = _attachment(), []
+    fleet = _fleet(log, names=("rocky",),
+                   rocky={"put_exc": DaemonUnavailable("connection refused")})
+    with pytest.raises(AttachmentUnreachable):
+        asyncio.run(fleet._queue_for_capacity(
+            NoHostAvailable("full"), engine=None, platform=None, sha=None,
+            kwargs={"attachment_ids": [aid], "prompt": "hi"}))
+    assert ("rocky", "create_session") not in log
 
 
 def _queue_row(aid: str | list[str], sid: str = "q1", priority: int = 1) -> None:
@@ -183,22 +213,43 @@ def test_drain_queue_pushes_queued_attachments_before_the_nudge(home):
     assert asked == [PRIMARY, "rocky", "thready"]
     assert log == [
         (PRIMARY, "maybe_start_queued"),
-        ("rocky", "attachment_put"), ("rocky", "maybe_start_queued"),
-        ("thready", "attachment_put"), ("thready", "maybe_start_queued"),
+        ("rocky", "attachment_has"), ("rocky", "attachment_put"), ("rocky", "maybe_start_queued"),
+        ("thready", "attachment_has"), ("thready", "attachment_put"),
+        ("thready", "maybe_start_queued"),
     ]
 
 
-def test_drain_queue_skips_a_host_whose_push_failed(home, caplog):
+def test_drain_queue_still_nudges_a_host_whose_push_failed(home, caplog):
+    """A row whose files cannot reach the host is left for the next tick (the worker's
+    attachments_unserved guard keeps it queued) — it must not stop the nudge, which other
+    queued sessions on that host are waiting for."""
     aid, log = _attachment(), []
     _queue_row(aid)
     fleet = _fleet(log, rocky={"put_exc": DaemonUnavailable("connection refused")})
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         asked = asyncio.run(fleet.drain_queue_once())
-    assert asked == [PRIMARY, "thready"]
-    assert ("rocky", "maybe_start_queued") not in log
+    assert asked == [PRIMARY, "rocky", "thready"]
+    assert ("rocky", "maybe_start_queued") in log
     assert ("thready", "maybe_start_queued") in log
-    assert any("fleet.queue_drain host=rocky attachments not pushed" in r.getMessage()
-               for r in caplog.records)
+    drain = [r for r in caplog.records
+             if "fleet.queue_drain host=rocky session=q1 attachments not pushed" in r.getMessage()]
+    assert len(drain) == 1 and drain[0].levelno == logging.INFO
+    assert "left for the next tick" in drain[0].getMessage()
+
+
+def test_drain_queue_pushes_the_remaining_rows_after_a_bad_one(home):
+    """One un-pushable row (its edge-local file is gone) must not keep the other queued rows'
+    files off the host, nor the host un-nudged."""
+    bad = _attachment(PNG + b"\x01", write=False)
+    good = _attachment(PNG + b"\x02")
+    _queue_row([bad], sid="q1", priority=1)
+    _queue_row([good], sid="q2", priority=2)
+    log: list = []
+    fleet = _fleet(log, names=(PRIMARY, "rocky"))
+    asked = asyncio.run(fleet.drain_queue_once())
+    assert asked == [PRIMARY, "rocky"]
+    assert fleet._router.get("rocky").shas == [hashlib.sha256(PNG + b"\x02").hexdigest()]
+    assert log[-1] == ("rocky", "maybe_start_queued")
 
 
 def test_pull_attachment_bytes_tries_session_host_then_others(home):
@@ -229,8 +280,10 @@ def test_send_prompt_pushes_to_the_healed_host_before_resending(home):
     fleet._host_cache["s1"] = "rocky"  # stale route
     res = asyncio.run(fleet.send_prompt("s1", "look", [aid]))
     assert res["images"] == [aid]
-    assert log == [("rocky", "attachment_put"), ("rocky", "send_prompt"),
-                   ("thready", "attachment_put"), ("thready", "send_prompt")]
+    assert log == [("rocky", "attachment_has"), ("rocky", "attachment_put"),
+                   ("rocky", "send_prompt"),
+                   ("thready", "attachment_has"), ("thready", "attachment_put"),
+                   ("thready", "send_prompt")]
 
 
 def test_send_prompt_to_a_moving_session_refuses_before_any_push(home):
@@ -262,12 +315,17 @@ def test_drain_queue_failure_warnings_are_throttled_across_ticks(home, caplog):
     log: list = []
     fleet = _fleet(log, names=(PRIMARY, "rocky"),
                    rocky={"put_exc": DaemonUnavailable("connection refused")})
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.DEBUG):
         asyncio.run(fleet.drain_queue_once())
         asyncio.run(fleet.drain_queue_once())
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert sum("attachments.push_failed" in m for m in warnings) == 1
-    assert sum("fleet.queue_drain host=rocky" in m for m in warnings) == 1
+    # One standing failure → exactly ONE WARNING (push_failed) across both ticks; the
+    # queue-drain line is INFO and nothing else under server.sessions warns.
+    warnings = [r.getMessage() for r in caplog.records
+                if r.levelno >= logging.WARNING and r.name.startswith("server.sessions")]
+    assert len(warnings) == 1 and "attachments.push_failed host=rocky" in warnings[0]
+    drain = [r for r in caplog.records
+             if "fleet.queue_drain host=rocky session=q1 attachments not pushed" in r.getMessage()]
+    assert [r.levelno for r in drain] == [logging.INFO, logging.DEBUG]
 
 
 def test_pull_attachment_bytes_skips_a_session_host_that_left_the_registry(home):

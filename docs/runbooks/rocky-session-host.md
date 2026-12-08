@@ -230,20 +230,27 @@ Log lines to look for:
   materialized files=N age_s=…`; `runner store view stale age_s=…; launches continue from the cached
   manifest` (WARNING, at most once per 5 min: the edge has withheld the view past its lease); `ledger journal appended n=N` (DEBUG); `ledger journal field refused account=…
   field=…` (WARNING); `runner mcp view cleared needs-auth cache servers=… dirs=N`.
-- Edge, attachments: `attachments.pushed host=<h> id=… bytes=…` (one per attachment per host per 24 h);
+- Edge, attachments: `attachments.pushed host=<h> id=… bytes=…` (pushed only when the host reports it does
+  not have the file (`attachment_has`), so a file the worker unlinked is sent again);
   `attachments.push_failed host=<h> id=… reason=<no_local_file|unsupported_daemon|put_refused:<code>|transport>`
-  (WARNING, throttled — the prompt was refused, the browser shows "attachment <file> could not reach the
-  session host <h>" and the HTTP routes answer 409 `attachment_unreachable`); `attachments.push_unsupported
-  host=<h>` (WARNING, throttled: an old daemon without the RPC, expected only mid-rollout);
-  `fleet.queue_drain host=<h> attachments not pushed (<reason>) — nudge skipped` (WARNING, throttled: the
-  queued entry stays queued); `attachments.pulled id=… bytes=…` (a worker-held artifact cached on first
-  view); `attachments.pull_failed id=… reason=not_found` (no host holds the file; the browser gets the 404);
-  `attachments.pull_refused id=… code=…` (INFO, 502 `attachment_corrupt`: the pulled bytes failed
-  verification).
+  (the ONE WARNING per standing failure, throttled — the prompt was refused, the browser shows "attachment
+  <file> could not reach the session host <h>" and the HTTP routes answer 409 `attachment_unreachable`);
+  `attachments.push_unsupported host=<h>` (INFO, throttled: an old daemon without the RPCs, expected only
+  mid-rollout); `fleet.queue_drain host=<h> session=<id> attachments not pushed (<reason>) — left for the
+  next tick` (INFO, throttled: the host is still nudged for its other queued rows; the worker's
+  `attachments_unserved` guard keeps this one queued); `attachments.pulled id=… bytes=…` (a worker-held
+  artifact cached on first view); `attachments.pull_failed host=<h> sha=… reason=corrupt` (WARNING: that
+  host's copy failed verification; the pull tries the next host); `attachments.pull_failed id=…
+  reason=not_found` (no host holds a good copy; the browser gets the 404); `attachments.pull_refused id=…
+  code=…` (INFO, 502 `attachment_corrupt`: defence in depth only — the transport already rejects a corrupt
+  copy, so this is reachable only with a bypassed transport).
 - Worker, attachments: `attachments.put refused sha=… code=…` (INFO: a pushed blob failed size, type or sha
   verification); `attachments.sweep removed=N dir=…` (INFO, hourly, when the sweep removed anything);
   `session_queue.attachments_unserved id=…` (DEBUG: the worker left a queued entry whose files are not local
   for the edge's push-then-nudge).
+- Primary, attachments: `session_queue.attachments_missing id=… — attachment file gone on the primary; entry
+  cannot start` (WARNING: the fleet never pushes to the primary, so nothing will repair this; the entry
+  stays queued until the file is restored or the session is closed).
 
 
 Before the cutover (§4.0) rocky depends on sshfs mounts from the primary (thready since 2026-12-03), read

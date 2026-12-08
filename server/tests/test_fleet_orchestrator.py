@@ -638,6 +638,14 @@ async def test_remote_orchestrator_resume_interrupted_rpc():
         {"session_id": "s1", "identity": "system", "timeout": SPAWN_RPC_TIMEOUT})
 
 
+def test_attachment_rpcs_are_per_session():
+    """The three content-addressed blob RPCs are host-addressed by the transport (it passes
+    ``""``) but listed per-session so the facade routes them like the rest; an unlisted one
+    would fall to the primary via __getattr__ and ask the wrong disk."""
+    from server.sessions.fleet_orchestrator import _PER_SESSION
+    assert {"attachment_put", "attachment_bytes", "attachment_has"} <= _PER_SESSION
+
+
 def test_every_remote_method_is_classified():
     import inspect
     from server.sessions.remote import RemoteOrchestrator

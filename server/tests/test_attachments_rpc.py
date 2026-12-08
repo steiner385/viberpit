@@ -47,3 +47,27 @@ def test_bytes_never_builds_a_path_from_a_non_sha(app):
         asyncio.run(get({"sha256": "../../etc/passwd", "media_type": "image/png"}))
     with pytest.raises(A.AttachmentRefused):
         asyncio.run(get({"sha256": SHA, "media_type": "../x"}))
+
+def test_has_reports_whether_the_local_file_exists(app):
+    has = app.state.rpc["attachment_has"]
+    assert asyncio.run(has({"sha256": SHA, "media_type": "image/png"})) == {"present": False}
+    A.write_content(PNG, "image/png", sha256=SHA)
+    assert asyncio.run(has({"sha256": SHA, "media_type": "image/png"})) == {"present": True}
+    A.storage_path(SHA, "image/png").unlink()   # the sweep or delete_for_session ran
+    assert asyncio.run(has({"sha256": SHA, "media_type": "image/png"})) == {"present": False}
+
+@pytest.mark.parametrize("p", [
+    {"sha256": "../../etc/passwd", "media_type": "image/png"},
+    {"sha256": SHA, "media_type": "../x"},
+    {"sha256": 12, "media_type": "image/png"},
+    {"media_type": "image/png"},
+])
+def test_has_rejects_bad_input_before_any_path_is_built(app, monkeypatch, p):
+    has = app.state.rpc["attachment_has"]
+
+    def no_path(*_a, **_k):
+        raise AssertionError("storage_path must not be reached with unvalidated input")
+    monkeypatch.setattr(A, "storage_path", no_path)
+    with pytest.raises(A.AttachmentRefused) as ei:
+        asyncio.run(has(p))
+    assert ei.value.code == "attachment_bad_name"

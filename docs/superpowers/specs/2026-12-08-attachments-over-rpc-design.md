@@ -114,7 +114,7 @@ already holds to every daemon, so neither direction depends on a shared filesyst
 
 ## Design
 
-### 1. Two daemon RPCs (`server/ipc/attachments_rpc.py`, registered from `serve.py`)
+### 1. Three daemon RPCs (`server/ipc/attachments_rpc.py`, registered from `serve.py`)
 
 - `attachment_put(sha256: str, media_type: str, data_b64: str) -> {"stored": bool}`. The
   handler decodes, refuses anything over `MAX_BYTES`, requires `sniff_media_type(head)` (or
@@ -128,11 +128,18 @@ already holds to every daemon, so neither direction depends on a shared filesyst
   `None`. The handler validates `sha256` is 64 hex chars and `media_type` is a known key of
   `_EXT` before touching the filesystem, so a path can never be built from wire input that is
   not a sha.
+- `attachment_has(sha256: str, media_type: str) -> {"present": bool}`. Whether
+  `storage_path(sha, media_type)` exists on this host right now — the push's skip test. Same
+  validation as `attachment_bytes`, before any path is built. An existence check rather than an
+  edge-side memory, because the worker legitimately unlinks files inside any remembered window
+  (`delete_for_session` when no row references the sha; the cutover swapping in an empty local
+  `attachments/`), and a skipped push then kills the turn on the daemon's `open(im["path"])`.
 
-Client side: `RemoteOrchestrator.attachment_put(session_id, *, sha256, media_type, data_b64)`
-and `RemoteOrchestrator.attachment_bytes(session_id, *, sha256, media_type)`; the `session_id`
+Client side: `RemoteOrchestrator.attachment_put(session_id, *, sha256, media_type, data_b64)`,
+`RemoteOrchestrator.attachment_bytes(session_id, *, sha256, media_type)` and
+`RemoteOrchestrator.attachment_has(session_id, *, sha256, media_type)`; the `session_id`
 exists only so `FleetOrchestrator._make_per_session` can route to the owning host (the handlers
-ignore it). Both are added to the per-session method list in `FleetOrchestrator`.
+ignore it). All three are added to the per-session method list in `FleetOrchestrator`.
 
 ### 2. Push before send (edge, `FleetOrchestrator`)
 
@@ -142,10 +149,12 @@ ignore it). Both are added to the per-session method list in `FleetOrchestrator`
 - Skipped when `host == self._primary` (same filesystem), when `ids` is empty, or when the
   session is being moved (the move saga re-sends).
 - For each id (capped at `MAX_PER_MESSAGE`): load the `Attachment` row; skip ids without a row
-  (today's behaviour: `resolve_and_bind` ignores unknown ids); if `(host, sha)` is in
-  `self._pushed` and not expired, skip; else read the edge's local `storage_path(sha,
-  media_type)`, base64 it, call `attachment_put` through the per-session route, and on success
-  record `(host, sha, now)` in `self._pushed`.
+  (today's behaviour: `resolve_and_bind` ignores unknown ids); ask the host `attachment_has`
+  and skip when it reports `present`; else read the edge's local `storage_path(sha,
+  media_type)`, base64 it and call `attachment_put` through the per-session route. The blob is
+  pushed only when the host reports it does not have the file — no edge-side ledger: the
+  daemon's answer about its own disk is the single source of truth, so a sweep, a delete or a
+  wiped disk is simply observed on the next prompt.
 - **Owner decision 2026-12-08: a push that fails refuses the prompt.** The edge's own file
   missing, a daemon that does not know the RPC (`DaemonError.err_type == "UnknownMethod"`), a
   refused put, or a transport failure all raise a typed `PromptRejected(code="attachment_unreachable",
@@ -155,15 +164,15 @@ ignore it). Both are added to the per-session method list in `FleetOrchestrator`
   neither tolerates a missing file, and making them do so would change single-host behaviour
   too). The WebSocket bridge and the HTTP send route surface it to the composer the way they
   surface other typed refusals, with the attachment's filename and the host in the message.
-  Each refusal logs a WARNING `attachments.push_failed host=%s id=%s reason=%s` (reason ∈
-  `no_local_file`, `unsupported_daemon`, `put_refused:<code>`, `transport`); the
-  `unsupported_daemon` case is additionally throttled per host so an old daemon does not fill the
-  log during a rolling deploy. For a queued entry (§2a) a failed push at nudge time is logged the
-  same way and the nudge is skipped for that host this tick; the entry stays queued.
-- `self._pushed` is in-memory; a daemon restart on the worker does not lose files, and an edge
-  restart re-pushes once (idempotent). The set is bounded: entries for a host are dropped when
-  that host becomes unreachable in the fleet probe, and the whole map is capped at a few thousand
-  shas (oldest dropped).
+  Each refusal logs `attachments.push_failed host=%s id=%s reason=%s` (reason ∈
+  `no_local_file`, `unsupported_daemon`, `put_refused:<code>`, `transport`) — the ONE WARNING
+  per standing failure, throttled per `(host, id)` so a queued row re-pushed every drain tick
+  warns once per window. Every other line on the path is INFO or below: `attachments.push_unsupported
+  host=%s` (INFO, throttled per host: an old daemon lacks both RPCs, so `attachment_has` is the
+  one it fails) and, for a queued entry (§2a), `fleet.queue_drain host=%s session=%s attachments
+  not pushed (%s) — left for the next tick` (INFO, throttled). A failed push never blocks the
+  host's nudge: the other queued rows' files are still pushed, the host is nudged for them, and
+  the worker's `attachments_unserved` guard keeps the un-pushed row queued.
 
 ### 2a. Queued sessions (builder check, designer's call)
 
@@ -172,7 +181,7 @@ A `create_session` with attachment ids on a full fleet is parked by
 frees a slot* starts it and sends the first prompt daemon-locally — the edge's `create_session`
 pre-step never runs for it. Rule: the edge pushes the entry's attachments to a host **right
 before it nudges that host** with `maybe_start_queued` (`drain_queue_once` knows the candidate),
-deduplicated by `self._pushed`. A host that does not take the entry has done one bounded,
+skipping blobs the host already reports present. A host that does not take the entry has done one bounded,
 idempotent write; that is a deliberate, narrow exception to the "no eager replication" non-goal,
 limited to queued entries that carry attachments. Entries queued before this deploy follow the
 same path on their next nudge.
@@ -181,18 +190,23 @@ same path on their next nudge.
 
 At `create_session` no row-to-host binding exists yet; the push happens inside the fleet
 dispatch once the host is chosen (`_dispatch`, before the daemon call), not via `_host_for`.
-The per-host `_pushed` entries carry a timestamp and expire after the sweep grace (24 h) so a
-sha the worker's sweep removed is pushed again instead of skipped.
+A create parked by `_queue_for_capacity` takes the same path when its queued row is persisted
+on a worker; a failed push there surfaces as the attachment refusal (409
+`attachment_unreachable`), never as the capacity verdict `NoHostAvailable`.
 
 ### 3. Pull on serve (edge, `server/api/attachments.py::serve_attachment`)
 
 When the local file is missing: if the row has a `session_id` and the app runs the fleet
 orchestrator, call `sessions.attachment_bytes(row.session_id, sha256=row.sha256,
-media_type=row.media_type)`; on bytes, verify size ≤ `MAX_BYTES`, recompute the sha (refuse a
-mismatch with 502 `attachment_corrupt`), `write_content` locally, then serve as today. `None`,
+media_type=row.media_type)`; on bytes, `write_content` locally, then serve as today. The
+transport (`pull_attachment`) verifies each host's copy — size ≤ `MAX_BYTES`, sniffed type,
+recomputed sha — and on a mismatch logs the WARNING `attachments.pull_failed host=%s sha=%s
+reason=corrupt`, tries the next host, and returns `None` when no host has a good copy. `None`,
 an unknown-method error, an unreachable host or a session whose host is unknown → the existing
-404 `attachment file missing` (INFO log with id and host). The pull is one `await` in the
-request path; the file is written once and later requests serve locally.
+404 `attachment file missing` (INFO log with id). The route re-verifies once more before
+writing and answers 502 `attachment_corrupt` on a mismatch, but that is defence in depth only:
+the transport's verification makes it unreachable without a bypassed transport. The pull is one
+`await` in the request path; the file is written once and later requests serve locally.
 
 **Moved sessions (builder check, designer's call):** the move saga carries no attachment bytes
 and `Attachment` has no host column, so an artifact shared on host A before a move to B is not
@@ -227,18 +241,28 @@ anything: `attachments.sweep removed=%d dir=%s`.
 
 ### 5. Wire compatibility and the primary
 
-- New edge, old daemon: `attachment_put`/`attachment_bytes` fail with an unknown-method RPC
-  error; the edge logs once per host and behaves as before this change.
+- New edge, old daemon: `attachment_has`/`attachment_put`/`attachment_bytes` fail with an
+  unknown-method RPC error. On the push side that is the `unsupported_daemon` refusal of §2
+  (the prompt or create is refused, 409 `attachment_unreachable`; a queued row is left for the
+  next tick), logged `attachments.push_unsupported host=%s` once per host per window at INFO
+  under the one `push_failed` WARNING. On the pull side the host is skipped like one that
+  answered `None`.
 - Old edge, new daemon: unused RPCs; nothing changes.
 - The primary's daemon shares the edge's `attachments_dir()`: no push, and the pull finds the
   file locally first.
 
 ### 6. Observability
 
-Edge: `attachments.pushed host=%s id=%s bytes=%d`, `attachments.push_skipped …`,
-`attachments.push_unsupported host=%s` (throttled), `attachments.pulled host=%s id=%s bytes=%d`,
-`attachments.pull_failed host=%s id=%s reason=%s`. Daemon: `attachments.put refused sha=%s
-code=%s`, `attachments.sweep removed=%d`.
+Edge: `attachments.pushed host=%s id=%s bytes=%d` (only for a blob the host lacked),
+`attachments.push_failed host=%s id=%s reason=%s` (the one WARNING, throttled),
+`attachments.push_unsupported host=%s` (INFO, throttled), `fleet.queue_drain host=%s session=%s
+attachments not pushed (%s) — left for the next tick` (INFO, throttled), `attachments.pulled
+host=%s sha=%s bytes=%d`, `attachments.pull_failed host=%s sha=%s reason=%s` (WARNING only for
+`corrupt`), and from the serve route `attachments.pulled id=%s bytes=%d` / `attachments.pull_failed
+id=%s reason=not_found`. Daemon: `attachments.put refused sha=%s code=%s`, `attachments.sweep
+removed=%d dir=%s`, `session_queue.attachments_unserved id=%s` (DEBUG, worker) and
+`session_queue.attachments_missing id=%s` (WARNING, primary: the fleet never pushes there, so a
+missing file is a standing fault).
 
 ## Decisions
 
@@ -254,7 +278,8 @@ Mine, for the owner to check:
   bounded exception to "no eager replication").
 - The pull is host-addressed: the session's current host first, then every other reachable
   non-primary host once (moves carry no attachment bytes).
-- The sweep grace is 24 h, the daemon cadence 1 h, and `_pushed` entries expire with the grace.
+- The sweep grace is 24 h, the daemon cadence 1 h; the push has no edge-side memory — it asks
+  the host (`attachment_has`) every time (whole-branch review, Important 1).
 - The push keeps per-session routing; the pull does not.
 
 ## Left to the builder

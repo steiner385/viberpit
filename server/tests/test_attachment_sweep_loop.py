@@ -111,6 +111,7 @@ async def test_sweep_loop_survives_a_raising_pass(monkeypatch, caplog):
 async def test_orchestrator_start_registers_and_stop_reaps_the_loop(tmp_path, monkeypatch):
     """Harness mirrors test_orchestrator_stop_completeness: real start()/stop() against
     a scratch DB; the loop is pinned by NAME and by the attribute stop() clears."""
+    monkeypatch.setenv("VIBERPIT_HOME", str(tmp_path))  # a real start(): never the shared root
     calls, fired = _install_fake_sweep(monkeypatch, [0])
     await init_db(f"sqlite+aiosqlite:///{tmp_path / 'c.db'}")
     try:
@@ -135,6 +136,7 @@ def test_edge_startup_sweeps_once(tmp_path, monkeypatch, caplog):
     lifespan. The in-process orchestrator's own loop ALSO fires a first pass (that is
     the daemon half of this feature), so the edge's pass is told apart by the task it
     runs in and by its own startup log line."""
+    monkeypatch.setenv("VIBERPIT_HOME", str(tmp_path))  # a real lifespan: never the shared root
     seen: list[str] = []
 
     async def fake_sweep(db, **_kw):

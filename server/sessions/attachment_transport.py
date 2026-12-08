@@ -1,9 +1,12 @@
 """Edge-side attachment transport to and from session-host daemons.
 
 The edge owns the uploaded bytes; a session on another host needs them on that
-host's disk before the turn is sent. ``push_attachments`` copies each over the
-daemon RPC (once per host per TTL), ``pull_attachment`` fetches bytes back from
-whichever daemon has them, verified against the content hash. Neither logs content.
+host's disk before the turn is sent. ``push_attachments`` asks the daemon whether it
+already holds each blob (``attachment_has``) and copies over the RPC only the ones it
+lacks — an existence check, not a time-based memory, so a file the worker's sweep or a
+delete unlinked is pushed again instead of skipped. ``pull_attachment`` fetches bytes
+back from whichever daemon has them, verified against the content hash. Neither logs
+content.
 """
 from __future__ import annotations
 
@@ -11,7 +14,6 @@ import asyncio
 import base64
 import binascii
 import logging
-import time
 
 from sqlalchemy import select
 
@@ -28,9 +30,6 @@ from server.sessions.attachments import (
 
 log = logging.getLogger(__name__)
 
-PUSH_TTL_S = 86400.0
-PUSH_CACHE_MAX = 4096
-
 
 class AttachmentUnreachable(Exception):
     """An attachment could not be delivered to the session host."""
@@ -45,33 +44,6 @@ class AttachmentUnreachable(Exception):
         self.filename = filename
 
 
-class PushLedger:
-    """Remembers which (host, sha) pairs were pushed recently; TTL plus size cap."""
-
-    def __init__(self) -> None:
-        # dict preserves insertion order, so the first key is the oldest mark.
-        self._marks: dict[tuple[str, str], float] = {}
-
-    def seen(self, host: str, sha: str, now: float) -> bool:
-        at = self._marks.get((host, sha))
-        if at is None:
-            return False
-        if now - at >= PUSH_TTL_S:
-            del self._marks[(host, sha)]
-            return False
-        return True
-
-    def mark(self, host: str, sha: str, now: float) -> None:
-        self._marks.pop((host, sha), None)
-        self._marks[(host, sha)] = now
-        while len(self._marks) > PUSH_CACHE_MAX:
-            del self._marks[next(iter(self._marks))]
-
-    def forget_host(self, host: str) -> None:
-        for key in [k for k in self._marks if k[0] == host]:
-            del self._marks[key]
-
-
 def _read_b64(path) -> tuple[int, str] | None:
     """(byte count, base64 text) of the file, or None when it cannot be read."""
     try:
@@ -82,26 +54,45 @@ def _read_b64(path) -> tuple[int, str] | None:
 
 
 async def push_attachments(
-    target, host: str, ids: list[str], *, ledger: PushLedger, primary: str,
-    log_throttle: LogThrottle,
+    target, host: str, ids: list[str], *, primary: str, log_throttle: LogThrottle,
 ) -> None:
-    """Ensure each attachment in ``ids`` is on ``host``'s disk, or raise AttachmentUnreachable."""
+    """Ensure each attachment in ``ids`` is on ``host``'s disk, or raise AttachmentUnreachable.
+
+    Per blob: ``attachment_has`` → present means skip; absent means ``attachment_put``.
+    The daemon's answer is the truth about its disk, so a worker that unlinked the file
+    (``delete_for_session`` with no other row on the sha, the sweep, a cutover that swapped
+    in an empty ``attachments/``) gets the bytes again on the next prompt that needs them.
+    """
     if host == primary or not ids:
         return
     async with db_session() as db:
         rows = list((await db.execute(
             select(Attachment).where(Attachment.id.in_(ids[:MAX_PER_MESSAGE])))).scalars())
     for row in rows:
-        if ledger.seen(host, row.sha256, time.monotonic()):
-            continue
-
         def fail(reason: str, row=row) -> AttachmentUnreachable:
-            # A standing failure (a queued row re-pushed every drain tick) is one condition:
-            # WARN once per window, DEBUG for the repeats.
+            # A standing failure (a queued row re-pushed every drain tick) is one condition
+            # and this is its ONE WARNING: once per window, DEBUG for the repeats. Every
+            # other line on this path is INFO or below.
             log_throttled(log, log_throttle, f"push_failed:{host}:{row.id}", logging.WARNING,
                           "attachments.push_failed host=%s id=%s reason=%s", host, row.id, reason)
             return AttachmentUnreachable(
                 reason=reason, attachment_id=row.id, host=host, filename=row.filename)
+
+        def unsupported() -> AttachmentUnreachable:
+            log_throttled(log, log_throttle, f"push_unsupported:{host}", logging.INFO,
+                          "attachments.push_unsupported host=%s", host)
+            return fail("unsupported_daemon")
+
+        try:
+            has = await target.attachment_has("", sha256=row.sha256, media_type=row.media_type)
+        except DaemonError as exc:
+            if exc.err_type == "UnknownMethod":  # an old daemon lacks both RPCs
+                raise unsupported() from exc
+            raise fail("transport") from exc
+        except Exception as exc:  # DaemonUnavailable or anything untyped: never escape raw
+            raise fail("transport") from exc
+        if isinstance(has, dict) and has.get("present") is True:
+            continue
 
         loaded = await asyncio.to_thread(_read_b64, storage_path(row.sha256, row.media_type))
         if loaded is None:
@@ -114,13 +105,10 @@ async def push_attachments(
             raise fail(f"put_refused:{exc.code}") from exc
         except DaemonError as exc:
             if exc.err_type == "UnknownMethod":
-                log_throttled(log, log_throttle, f"push_unsupported:{host}", logging.WARNING,
-                              "attachments.push_unsupported host=%s", host)
-                raise fail("unsupported_daemon") from exc
+                raise unsupported() from exc
             raise fail("transport") from exc
         except Exception as exc:  # DaemonUnavailable or anything untyped: never escape raw
             raise fail("transport") from exc
-        ledger.mark(host, row.sha256, time.monotonic())
         log.info("attachments.pushed host=%s id=%s bytes=%d", host, row.id, size)
 
 
