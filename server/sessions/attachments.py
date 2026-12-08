@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -130,7 +132,18 @@ def write_content(data: bytes, media_type: str, *, sha256: str | None = None) ->
     path = storage_path(sha, media_type)
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        # Write-then-rename: the serve route checks ``path.exists()`` and streams the
+        # file, and the fleet pull lands a copy on a host that may be serving the same
+        # sha concurrently — an in-place write would let a reader see a truncated
+        # file. rename() is atomic within the directory; a loser of the race just
+        # replaces identical bytes.
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, path)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
     return sha, path
 
 
@@ -261,14 +274,24 @@ async def sweep_unreferenced_files(db, *, older_than_seconds: int = 86400,
     cutoff = (time.time() if now is None else now) - older_than_seconds
     exts = set(_EXT.values())
     candidates: dict[str, list[Path]] = {}
+    removed = 0
     for p in d.iterdir():
-        sha, _, ext = p.name.partition(".")
-        if ext not in exts or not is_sha256(sha):
-            continue
         try:
             if p.stat().st_mtime > cutoff:
                 continue
         except OSError:
+            continue
+        if p.name.startswith(".") and p.name.endswith(".tmp"):
+            # A write_content staging file orphaned by a crash mid-write: nothing
+            # references it by name, so a stale one is simply removed.
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                log.debug("attachment sweep: could not unlink %s", p.name)
+            continue
+        sha, _, ext = p.name.partition(".")
+        if ext not in exts or not is_sha256(sha):
             continue
         candidates.setdefault(sha, []).append(p)
     shas = list(candidates)
@@ -278,7 +301,6 @@ async def sweep_unreferenced_files(db, *, older_than_seconds: int = 86400,
         referenced.update((await db.execute(
             select(Attachment.sha256).where(Attachment.sha256.in_(chunk))
         )).scalars().all())
-    removed = 0
     for sha, files in candidates.items():
         if sha in referenced:
             continue

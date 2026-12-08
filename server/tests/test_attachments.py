@@ -269,6 +269,33 @@ def test_sweep_removes_only_old_unreferenced_files(isolated_db, tmp_path, monkey
     assert ref.exists() and young.exists() and stray.exists() and not orphan.exists()
 
 
+def test_sweep_removes_stale_staging_files_only(isolated_db, tmp_path, monkeypatch):
+    """write_content stages through `.<name>.<pid>.<hex>.tmp` and renames; a crash
+    mid-write orphans the staging file. A stale one is swept, a fresh one is left."""
+    monkeypatch.setenv("VIBERPIT_HOME", str(tmp_path))
+    d = A.paths.attachments_dir()
+    old = time.time() - 2 * 86400
+    stale = d / f".{_sha(b'a')}.png.123.deadbeef.tmp"
+    stale.write_bytes(b"partial")
+    os.utime(stale, (old, old))
+    fresh = d / f".{_sha(b'b')}.png.456.cafef00d.tmp"
+    fresh.write_bytes(b"partial")
+
+    async def run():
+        async with db_session() as db:
+            return await A.sweep_unreferenced_files(db)
+
+    assert asyncio.run(run()) == 1
+    assert fresh.exists() and not stale.exists()
+
+
+def test_write_content_is_atomic_and_leaves_no_staging_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBERPIT_HOME", str(tmp_path))
+    sha, path = A.write_content(b"\x89PNG-ish", "image/png")
+    assert path.read_bytes() == b"\x89PNG-ish"
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
+
+
 def test_sweep_missing_dir_returns_zero(isolated_db, tmp_path, monkeypatch):
     gone = tmp_path / "nope"
     monkeypatch.setattr(A.paths, "attachments_dir", lambda: gone)

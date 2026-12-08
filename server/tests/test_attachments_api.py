@@ -276,19 +276,28 @@ def test_serve_404s_when_no_host_has_the_bytes(tmp_path, monkeypatch):
         assert not path.exists()
 
 
-def test_serve_refuses_a_pulled_blob_whose_sha_does_not_match(tmp_path, monkeypatch):
+def test_serve_refuses_a_pulled_blob_whose_sha_does_not_match(tmp_path, monkeypatch, caplog):
+    import logging
+
     client = _client(tmp_path, monkeypatch)
     with client:
         url, path = _upload_png_then_drop_file(client)
         fake = _FakeFleetSessions(b"tampered")
         client.app.state.sessions = fake
 
-        g = client.get(url, headers=IDENT)
+        with caplog.at_level(logging.INFO, logger="server.api.attachments"):
+            g = client.get(url, headers=IDENT)
         assert g.status_code == 502, g.text
         assert g.json()["detail"]["code"] == "attachment_corrupt"
         assert len(fake.calls) == 1
         # Nothing is written for a blob that failed verification.
         assert not path.exists()
+    # The transport already logged the one WARNING for a corrupt copy; the serve path
+    # must not add a second WARNING site (auto-error double-filing).
+    refused = [r for r in caplog.records if "attachments.pull_refused" in r.getMessage()]
+    assert len(refused) == 1 and refused[0].levelno == logging.INFO
+    assert not [r for r in caplog.records
+                if r.name == "server.api.attachments" and r.levelno >= logging.WARNING]
 
 
 def test_serve_single_host_is_unchanged(tmp_path, monkeypatch):

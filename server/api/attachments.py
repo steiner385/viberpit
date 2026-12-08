@@ -169,7 +169,10 @@ async def serve_attachment(
         try:
             verify_blob(data, row.media_type, row.sha256)
         except AttachmentRefused as exc:
-            log.warning("attachments.pull_refused id=%s code=%s", row.id, exc.code)
+            # INFO, not WARNING: pull_attachment already verified the blob and logged
+            # the one WARNING for a corrupt copy, so this is reachable only with a
+            # bypassed transport — a second WARNING site would double-file the issue.
+            log.info("attachments.pull_refused id=%s code=%s", row.id, exc.code)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail={"code": "attachment_corrupt",
