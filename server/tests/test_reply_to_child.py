@@ -114,8 +114,19 @@ async def _family(orch, tmp_path):
     parent = await orch.create_session(name="P", cwd=str(tmp_path), identity="u@x")
     out = await orch.dispatch_child_session(parent.id, name="child", prompt="x", model=None,
                                             permission_mode=None, identity="u@x")
+    child = orch._records[out["id"]]
+    # The child's first turn ends `done`, which spawns a notice to the parent, whose
+    # own turn then ends `done`. Wait for that whole chain: a fixed settle lost the
+    # race on a loaded runner, and the late notice hit the caller's send_prompt mock.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 10
+    while not (child.parent_notified_status == "done"
+               and orch._records[parent.id].status == "done"):
+        assert loop.time() < deadline, (child.status, child.parent_notified_status,
+                                        orch._records[parent.id].status)
+        await asyncio.sleep(0.01)
     await _settle()
-    return parent, orch._records[out["id"]]
+    return parent, child
 
 
 def test_reply_delivers_to_the_child_and_audits(tmp_path):
