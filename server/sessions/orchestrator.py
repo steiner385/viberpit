@@ -16333,21 +16333,34 @@ class SessionOrchestrator:
                     "map_merged", "map_proposed"):
                 proj.onboarding_state = "classifying"
                 await db.commit()
-        if not created:
-            # A busy triage tick can re-call this seam for the same chunk before
-            # its first harvest lands — the dedupe key is the chunk's identity, so
-            # `spawn_or_join_session` hands back the ALREADY-CHAINED session
-            # instead of a new one. Chaining a second ingest onto it produces N
-            # settle-polls/harvests per session, and reporting `len(chunk)` back
-            # to the triage loop would burn its daily spawn cap on a call that
-            # spawned nothing (#2235).
-            return 0
         # Harvest wiring (dogfood bug: sessions completed but _pm_classify_ingest
         # had no caller, so 0 proposals ever landed). Chained daemon-side like the
         # map-critic chain; tracked via _spawn so stop() can cancel it.
-        self._spawn(self._pm_classify_chain_ingest(rec.id, slug),
-                    name=f"pm-classify-ingest-{slug}")
-        return len(chunk)
+        #
+        # A dedupe JOIN (created=False) is chained too, unless THIS process
+        # already chained that session. A busy tick re-calling the seam for a
+        # chunk whose harvest is in flight must not add a second poller (#2235),
+        # but "joined" does not prove "chained": a create whose edge call failed
+        # outcome-unknown (a 500/ReadTimeout during an edge restart) still made
+        # the session while this seam raised before reaching the chain, and a
+        # daemon restart drops every in-flight chain. Gating on `created` alone
+        # left both kinds unharvested for good: `done` → "Your turn" in Active.
+        chained = self._pm_classify_chained_ids()
+        if rec.id not in chained:
+            chained.add(rec.id)
+            self._spawn(self._pm_classify_chain_ingest(rec.id, slug),
+                        name=f"pm-classify-ingest-{slug}")
+        # Only a new spawn counts against the triage loop's daily cap (#2235).
+        return len(chunk) if created else 0
+
+    def _pm_classify_chained_ids(self) -> set[str]:
+        """Session ids this process has chained a classify harvest onto. Lazy:
+        test doubles build the orchestrator via ``__new__``, skipping ``__init__``."""
+        ids: set[str] | None = getattr(self, "_pm_classify_chained", None)
+        if ids is None:
+            ids = set()
+            self._pm_classify_chained = ids
+        return ids
 
     # Statuses meaning "the turn has finished and its final message exists" —
     # includes settled-but-live states (idle/done), not just terminal ones,

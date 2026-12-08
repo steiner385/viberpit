@@ -334,6 +334,7 @@ async def test_classify_run_never_rechains_a_deduped_session(db_env):
     orch = _bare_orch()
     existing = SimpleNamespace(id="already-chained", status="working")
     orch._pm_classify_ctx = FakeAutomationContext(existing=existing)
+    orch._pm_classify_chained = {"already-chained"}  # this process chained it
     orch._backlog_healthy_account = _mk_async("acct1")
     orch._effective_repo_root = _mk_async("/tmp/root")
     scheduled = []
@@ -342,6 +343,34 @@ async def test_classify_run_never_rechains_a_deduped_session(db_env):
         n = await orch.pm_classify_run("viberpit")
     assert n == 0            # nothing NEW was dispatched — must not burn the cap
     assert scheduled == []   # no second ingest chained onto the joined session
+
+
+@pytest.mark.asyncio
+async def test_classify_run_chains_a_joined_session_nobody_chained(db_env):
+    """A join does not prove a harvest is in flight. An edge create that failed
+    outcome-unknown (500 / ReadTimeout mid edge-restart) still made the session
+    while ``pm_classify_run`` raised before chaining; a daemon restart drops every
+    in-flight chain. Prod 2026-12-08: two KinDash classify sessions sat `done` in
+    Active for 7 h, and every later tick joined them and chained nothing. The
+    next join must chain the harvest — once, and still without burning the cap."""
+    await _seed(db_env)
+    orch = _bare_orch()
+    orphan = SimpleNamespace(id="orphaned", status="done")
+    orch._pm_classify_ctx = FakeAutomationContext(existing=orphan)
+    orch._backlog_healthy_account = _mk_async("acct1")
+    orch._effective_repo_root = _mk_async("/tmp/root")
+    scheduled = []
+
+    def _spawn(coro, name=None):
+        scheduled.append(name)
+        coro.close()
+
+    orch._spawn = _spawn
+    with patch(_ENSURE_CLONE, return_value="/tmp/clone"):
+        first = await orch.pm_classify_run("viberpit")
+        second = await orch.pm_classify_run("viberpit")
+    assert (first, second) == (0, 0)   # a join never spends a daily-cap slot
+    assert scheduled == ["pm-classify-ingest-viberpit"]  # chained exactly once
 
 
 @pytest.mark.asyncio
