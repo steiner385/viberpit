@@ -416,6 +416,21 @@ async def _lifespan(app: FastAPI):
         _logging.getLogger("server").warning(
             "startup: attachment orphan sweep failed", exc_info=True
         )
+    # Then the file-level sweep: content-addressed files no row references (the
+    # daemons repeat this hourly; the edge runs it once so a prior SIGKILLed run's
+    # leftovers go at boot). Its own try so a failure here is named for what it is
+    # and never hides behind the row sweep above.
+    try:
+        async with _db_session() as _db:
+            n2 = await _attachments.sweep_unreferenced_files(_db)
+        if n2:
+            _logging.getLogger("server").info(
+                "startup: swept %d unreferenced attachment file(s)", n2
+            )
+    except Exception:
+        _logging.getLogger("server").warning(
+            "startup: attachment file sweep failed", exc_info=True
+        )
 
     # --- fleet registry + dispatcher ---------------------------------------
     # Resolves WHICH registry host this edge talks to, starts the health/capacity

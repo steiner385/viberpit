@@ -74,7 +74,7 @@ from viberpit.account_names import (
 from viberpit.config import load_config
 from viberpit.configdir import compose
 from viberpit.fleet_role import daemon_role, is_worker
-from viberpit.paths import account_cfg_dir
+from viberpit.paths import account_cfg_dir, attachments_dir
 from viberpit.quota import QuotaSnapshot
 from viberpit.selector import at_ceiling, exhausted, usage_known
 from server.aio import (
@@ -2340,6 +2340,7 @@ class SessionOrchestrator:
         self._sweep_task: asyncio.Task | None = None
         self._archive_limit_task: asyncio.Task | None = None
         self._janitor_task: asyncio.Task | None = None
+        self._attachment_sweep_task: asyncio.Task | None = None
         self._assistant_reap_task: asyncio.Task | None = None
         self._snooze_wake_task: asyncio.Task | None = None
         self._pr_branch_task: asyncio.Task | None = None
@@ -3898,6 +3899,14 @@ class SessionOrchestrator:
         self._janitor_task = asyncio.create_task(
             self._worktree_janitor_loop(interval=86400.0), name="worktree-janitor-loop"
         )
+        # Attachment file sweep: fires immediately then hourly. Unlinks content-
+        # addressed files no Attachment row references any more (a row deleted on
+        # another host, an upload whose row never landed). Per-host local cleanup
+        # like the janitor — files live on whichever daemon received or pulled
+        # them — so workers run it too.
+        self._attachment_sweep_task = asyncio.create_task(
+            self._attachment_sweep_loop(interval=3600.0), name="attachment-sweep-loop"
+        )
         # Assistant idle-reap sweep (spec §4.7): closes the driver of any AI-drawer
         # session idle past VIBERPIT_ASSISTANT_IDLE_S, keeping the row for
         # resume-on-reopen. Per-host local cleanup like the janitor above — an
@@ -4839,7 +4848,8 @@ class SessionOrchestrator:
                      "_deploy_monitor_task", "_decision_escalation_task",
                      "_needs_you_hygiene_task", "_milestones_refresh_task",
                      "_archaudit_task", "_sweep_task",
-                     "_archive_limit_task", "_janitor_task", "_assistant_reap_task", "_snooze_wake_task", "_recurring_task",
+                     "_archive_limit_task", "_janitor_task", "_attachment_sweep_task",
+                     "_assistant_reap_task", "_snooze_wake_task", "_recurring_task",
                      "_adoption_task",
                      "_lease_task", "_session_lease_task", "_hb_task", "_drain_timer"):
             # Default None: stop() must be safe on an orchestrator that never
@@ -33068,6 +33078,26 @@ class SessionOrchestrator:
                     await self._janitor_tick()
                 except Exception:
                     log.exception("worktree-janitor: sweep failed")
+            await asyncio.sleep(interval)
+
+    async def _attachment_sweep_loop(self, interval: float) -> None:
+        """Fires immediately on startup then every ``interval`` seconds (default 1 h).
+
+        Each pass is ``attachments.sweep_unreferenced_files``: unlink content-addressed
+        files older than a day that no Attachment row references. No leading sleep, so
+        a daemon restarted after a crash reclaims its leftovers before new uploads
+        arrive. A failing pass is logged at WARNING and the loop keeps going;
+        ``except Exception`` only, so cancellation from ``stop()`` propagates.
+        """
+        while True:
+            if not self._shutting_down:
+                try:
+                    async with db_session() as db:
+                        n = await _attachments.sweep_unreferenced_files(db)
+                    if n:
+                        log.info("attachments.sweep removed=%d dir=%s", n, attachments_dir())
+                except Exception:
+                    log.warning("attachments.sweep failed", exc_info=True)
             await asyncio.sleep(interval)
 
     async def _janitor_tick(self) -> None:
