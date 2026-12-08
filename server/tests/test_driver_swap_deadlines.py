@@ -241,7 +241,10 @@ def test_ensure_driver_start_overrun_raises_without_fresh_start(tmp_path, monkey
     session_id = "s-start-hang"
     csid = "csid-start-hang"
     resume_calls = []
-    monkeypatch.setattr(orch_mod, "DRIVER_START_TIMEOUT_S", 0.1)
+    # The deadline covers start()'s pre-factory work too (automation fence, transcript
+    # lookup, session-env scrub — each a thread-pool hop). 0.1 s let a loaded xdist
+    # worker time out before the factory ran (#3714); 1.0 s is the env floor.
+    monkeypatch.setattr(orch_mod, "DRIVER_START_TIMEOUT_S", 1.0)
 
     def factory(sdk_cwd, cfg_dir, can_use_tool, mode, resume, *, on_pre_compact=None,
                 options_overlay=None):
