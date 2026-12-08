@@ -20,6 +20,7 @@ a cache of the edge's rows, so ``sweep_unreferenced_files`` removes aged files t
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -269,31 +270,12 @@ async def sweep_unreferenced_files(db, *, older_than_seconds: int = 86400,
     in the directory is left alone. Returns the number of files removed.
     """
     d = paths.attachments_dir()
-    if not d.is_dir():
-        return 0
     cutoff = (time.time() if now is None else now) - older_than_seconds
-    exts = set(_EXT.values())
-    candidates: dict[str, list[Path]] = {}
-    removed = 0
-    for p in d.iterdir():
-        try:
-            if p.stat().st_mtime > cutoff:
-                continue
-        except OSError:
-            continue
-        if p.name.startswith(".") and p.name.endswith(".tmp"):
-            # A write_content staging file orphaned by a crash mid-write: nothing
-            # references it by name, so a stale one is simply removed.
-            try:
-                p.unlink()
-                removed += 1
-            except OSError:
-                log.debug("attachment sweep: could not unlink %s", p.name)
-            continue
-        sha, _, ext = p.name.partition(".")
-        if ext not in exts or not is_sha256(sha):
-            continue
-        candidates.setdefault(sha, []).append(p)
+    # Every filesystem touch runs in a thread: this sweep runs hourly on the daemon
+    # that owns every live session, and on a worker the directory can be an sshfs
+    # mount where each stat()/unlink() is a network round-trip.
+    candidates, stale_tmp = await asyncio.to_thread(_scan_sweep_candidates, d, cutoff)
+    removed = await asyncio.to_thread(_unlink_all, stale_tmp)
     shas = list(candidates)
     referenced: set[str] = set()
     for i in range(0, len(shas), 500):
@@ -301,13 +283,43 @@ async def sweep_unreferenced_files(db, *, older_than_seconds: int = 86400,
         referenced.update((await db.execute(
             select(Attachment.sha256).where(Attachment.sha256.in_(chunk))
         )).scalars().all())
-    for sha, files in candidates.items():
-        if sha in referenced:
+    doomed = [p for sha, files in candidates.items() if sha not in referenced for p in files]
+    removed += await asyncio.to_thread(_unlink_all, doomed)
+    return removed
+
+
+def _scan_sweep_candidates(d: Path, cutoff: float) -> tuple[dict[str, list[Path]], list[Path]]:
+    """Synchronous half of the sweep (runs in a thread): files older than *cutoff*,
+    grouped by sha for the reference check, plus orphaned write_content staging files
+    (``.<name>.<pid>.<hex>.tmp`` — nothing references one by name, so stale = gone)."""
+    candidates: dict[str, list[Path]] = {}
+    stale_tmp: list[Path] = []
+    if not d.is_dir():
+        return candidates, stale_tmp
+    exts = set(_EXT.values())
+    for p in d.iterdir():
+        try:
+            if p.stat().st_mtime > cutoff:
+                continue
+        except OSError:
             continue
-        for p in files:
-            try:
-                p.unlink()
-                removed += 1
-            except OSError:
-                log.debug("attachment sweep: could not unlink %s", p.name)
+        if p.name.startswith(".") and p.name.endswith(".tmp"):
+            stale_tmp.append(p)
+            continue
+        sha, _, ext = p.name.partition(".")
+        if ext not in exts or not is_sha256(sha):
+            continue
+        candidates.setdefault(sha, []).append(p)
+    return candidates, stale_tmp
+
+
+def _unlink_all(files: list[Path]) -> int:
+    """Synchronous unlink (runs in a thread); returns how many were removed."""
+    removed = 0
+    for p in files:
+        try:
+            p.unlink()
+            removed += 1
+        except OSError:
+            log.debug("attachment sweep: could not unlink %s", p.name)
     return removed
