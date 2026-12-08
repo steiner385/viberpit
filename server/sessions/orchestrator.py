@@ -6171,7 +6171,12 @@ class SessionOrchestrator:
 
     @staticmethod
     async def _attachments_on_disk(ids) -> bool:
-        """True when every attachment row named by *ids* has its file on this host."""
+        """True when every attachment row named by *ids* has its file on this host.
+
+        Only the first MAX_PER_MESSAGE ids count — the same prefix the edge pushes
+        and ``resolve_and_bind`` binds — so a longer list cannot park an entry on a
+        worker for files no path would ever send it.
+        """
         from sqlalchemy import select as sa_select
         from server.db.models import Attachment
         if not isinstance(ids, list):
@@ -6179,7 +6184,7 @@ class SessionOrchestrator:
         async with db_session() as db:
             rows = (await db.execute(
                 sa_select(Attachment.sha256, Attachment.media_type)
-                .where(Attachment.id.in_(ids)))).all()
+                .where(Attachment.id.in_(ids[:_attachments.MAX_PER_MESSAGE])))).all()
         return all(_attachments.storage_path(sha, mt).exists() for sha, mt in rows)
 
     async def _account_headroom_or_raise(self, params: dict) -> None:
