@@ -645,6 +645,9 @@ def test_every_remote_method_is_classified():
         _PER_SESSION, _FANOUT_BY_IDS, _MERGE_ALL_HOSTS)
 
     EXPLICIT = {"create_session", "subscribe", "aclose", "__init__",
+                # Defined on FleetOrchestrator: pushes the prompt's attachments to the
+                # owning host, then routes per-session like the rest.
+                "send_prompt",
                 # Fleet-wide method defined on FleetOrchestrator itself: it must
                 # report EVERY host's outcome rather than skip an unreachable one,
                 # so it cannot use the merge-all helper.
@@ -961,7 +964,7 @@ def test_api_orchestrator_reads_are_all_classified():
         "remote_session_prompt", "remote_session_answer",
         "remote_session_archive", "remote_session_delete",
     }
-    EXPLICIT = {"create_session", "list_sessions", "codex_account_status",
+    EXPLICIT = {"create_session", "send_prompt", "list_sessions", "codex_account_status",
                 "codex_invalidate_credentials", "automation_statuses",
                 "automation_overview", "plugin_op_everywhere",
                 "reload_plugins_everywhere",

@@ -3,6 +3,11 @@
 Becomes app.state.sessions in remote mode. Routes each edge->session call to the
 right daemon; unrouted calls go to the primary host's REAL bound method, so sync/
 async behaviour and the @rpc_deadline marker are preserved for free.
+
+Attachments: a prompt's uploads live on the edge, so before any daemon call that needs
+them on a worker (``send_prompt``, ``create_session``, the queue-drain nudge) the fleet
+pushes them over the ``attachment_put`` RPC; ``attachment_bytes`` reads them back
+(``pull_attachment_bytes``). A failed push refuses the call — nothing is sent.
 """
 import asyncio
 import logging
@@ -23,6 +28,12 @@ from server.sessions.facade import _DEADLINE_ATTR
 from server.sessions import host_probe, host_upgrade
 from server.sessions.fleet_router import FleetRouter, NoEngineHostAvailable, NoHostAvailable
 from server.sessions.host_engines import expected_contract_sha256
+from server.sessions.attachment_transport import (
+    AttachmentUnreachable,
+    PushLedger,
+    pull_attachment,
+    push_attachments,
+)
 from server.sessions.engine import AgentEngine, parse_agent_engine
 from server.sessions.remote import RemoteOrchestrator
 from server.sessions.types import is_assistant, is_assistant_kind
@@ -218,7 +229,9 @@ _MERGE_ALL_HOSTS: dict[str, object] = {
 # Method names whose FIRST positional arg is session_id and that touch live daemon
 # state (must run on the owning host). Pinned by a completeness test (Task 4a).
 _PER_SESSION: frozenset[str] = frozenset({
-    "get_session", "send_prompt", "ensure_driver", "session_queue_move",
+    # ``send_prompt`` is NOT here: it is an explicit method that pushes the prompt's
+    # attachments to the owning host first, then routes through _make_per_session.
+    "get_session", "ensure_driver", "session_queue_move",
     "session_queue_cancel", "start_queued_now", "cancel_queued", "archive_session", "permanent_delete",
     # FR-404: the kept-row / stuck state of a permanent delete lives in memory on the
     # host that could not remove the directory — the same host the delete routed to.
@@ -287,6 +300,9 @@ _PER_SESSION: frozenset[str] = frozenset({
     # edge; the status change must land where the record and driver are.
     "certify_harvested_complete",
     "reload_session", "rotate_to_best", "set_account_pin",
+    # Attachment blobs (content-addressed, not session-bound): the transport addresses a
+    # host explicitly and passes ""; listed so the facade routes them like the rest.
+    "attachment_put", "attachment_bytes",
 })
 
 
@@ -401,6 +417,10 @@ class FleetOrchestrator:
         # A withheld or unreadable store view is a standing condition re-entered every push
         # tick: WARN once per window, not every 30 s.
         self._store_view_log = LogThrottle(window_s=VIEW_WARN_WINDOW_S)
+        # (host, sha) pairs already pushed to a worker's disk, so a busy session does not
+        # re-send the same image every turn; forgotten when a host stops answering.
+        self._push_ledger = PushLedger()
+        self._attachment_log = LogThrottle(window_s=300.0)
         # host -> highest runner ledger-journal seq applied here; loaded from
         # ``runner_ledger_seqs`` on the first push (None until then), saved on every change.
         self._ledger_seqs: dict[str, int] | None = None
@@ -829,8 +849,15 @@ class FleetOrchestrator:
         display_ctx: dict = {}
         for host in order:
             try:
+                if host != self._primary and kwargs.get("attachment_ids"):
+                    await self._push_to(self._router.get(host), host,
+                                        list(kwargs["attachment_ids"]))
                 async with self._display_spawn(host, kwargs, display_ctx) as spawn_kwargs:
                     rec = await self._router.get(host).create_session(**spawn_kwargs)
+            except AttachmentUnreachable:
+                # The prompt's images cannot reach this host: refuse the create rather
+                # than cascade it to another host or start it without them.
+                raise
             except DaemonUnavailable as e:
                 if e.outcome_unknown:
                     # The RPC reached the host and timed out or reset mid-response: the
@@ -945,8 +972,16 @@ class FleetOrchestrator:
             hosts = await self._router.pick()
         except NoHostAvailable:
             return []
+        ids = await self._queued_attachment_ids()
         asked: list[str] = []
         for host in hosts:
+            if ids and host != self._primary:
+                try:
+                    await self._push_to(self._router.get(host), host, ids)
+                except AttachmentUnreachable as e:
+                    log.warning("fleet.queue_drain host=%s attachments not pushed (%s) — "
+                                "nudge skipped", host, e.reason)
+                    continue
             try:
                 started = await self._router.get(host).maybe_start_queued()
             except Exception as e:  # noqa: BLE001 — a dead host must not stop the rest
@@ -957,6 +992,43 @@ class FleetOrchestrator:
                 log.info("fleet.queue_drain host=%s started %d queued session(s)",
                          host, started)
         return asked
+
+    async def _queued_attachment_ids(self) -> list[str]:
+        """Every attachment id the queued sessions' persisted create params carry."""
+        from sqlalchemy import select as _sel
+        from server.db import db_session
+        from server.db.models import SessionQueue
+        async with db_session() as db:
+            blobs = (await db.execute(_sel(SessionQueue.params))).scalars().all()
+        ids: dict[str, None] = {}
+        for params in blobs:
+            for aid in (params or {}).get("attachment_ids") or ():
+                ids[aid] = None
+        return list(ids)
+
+    async def _push_to(self, target, host: str, ids: list[str]) -> None:
+        """Push *ids* to *host*'s disk; raises AttachmentUnreachable."""
+        await push_attachments(target, host, ids, ledger=self._push_ledger,
+                               primary=self._primary, log_throttle=self._attachment_log)
+
+    async def send_prompt(self, session_id, text, images=None, **kw):
+        """Push the prompt's attachments to the owning worker, then forward the prompt.
+
+        A failed push raises AttachmentUnreachable and nothing is sent."""
+        ids = list(images or [])
+        host = await self._host_for(session_id)
+        if ids and host and host != self._primary:
+            await self._push_to(self._orch_for_host_or_primary(host), host, ids)
+        return await self._make_per_session("send_prompt")(session_id, text, images, **kw)
+
+    async def pull_attachment_bytes(self, session_id: str | None, *, sha256: str,
+                                    media_type: str) -> bytes | None:
+        """A verified copy of the blob from a worker: the session's host first, then the rest."""
+        first = await self._host_for(session_id) if session_id else None
+        names = [first] if first and first != self._primary else []
+        names += [h for h in self._router.names() if h not in (self._primary, first)]
+        return await pull_attachment([(h, self._router.get(h)) for h in names],
+                                     sha256=sha256, media_type=media_type)
 
     async def automation_trigger(self, automation_id: str, item_id: str, kind: str,
                                  identity: str | None = None) -> dict:
@@ -1722,6 +1794,8 @@ class FleetOrchestrator:
             return
         run = self._creds_unreachable.get(name, 0) + 1
         self._creds_unreachable[name] = run
+        # A host that stopped answering may come back with a wiped disk: re-push.
+        self._push_ledger.forget_host(name)
         quiet = (run < CREDS_UNREACHABLE_ESCALATE_AFTER
                  or await host_upgrade.restart_expected(name))
         log.log(logging.INFO if quiet else logging.WARNING,
