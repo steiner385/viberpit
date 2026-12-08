@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from server.db import db_session
 from server.db.models import Attachment
-from server.ipc.client import DaemonError, DaemonUnavailable
+from server.ipc.client import DaemonError
 from server.obs.logdedupe import LogThrottle, log_throttled
 from server.sessions.attachments import (
     MAX_PER_MESSAGE,
@@ -72,11 +72,13 @@ class PushLedger:
             del self._marks[key]
 
 
-def _read(path) -> bytes | None:
+def _read_b64(path) -> tuple[int, str] | None:
+    """(byte count, base64 text) of the file, or None when it cannot be read."""
     try:
-        return path.read_bytes()
+        data = path.read_bytes()
     except OSError:
         return None
+    return len(data), base64.b64encode(data).decode("ascii")
 
 
 async def push_attachments(
@@ -98,13 +100,13 @@ async def push_attachments(
             return AttachmentUnreachable(
                 reason=reason, attachment_id=row.id, host=host, filename=row.filename)
 
-        data = await asyncio.to_thread(_read, storage_path(row.sha256, row.media_type))
-        if data is None:
+        loaded = await asyncio.to_thread(_read_b64, storage_path(row.sha256, row.media_type))
+        if loaded is None:
             raise fail("no_local_file")
+        size, data_b64 = loaded
         try:
             await target.attachment_put(
-                "", sha256=row.sha256, media_type=row.media_type,
-                data_b64=base64.b64encode(data).decode("ascii"))
+                "", sha256=row.sha256, media_type=row.media_type, data_b64=data_b64)
         except AttachmentRefused as exc:
             raise fail(f"put_refused:{exc.code}") from exc
         except DaemonError as exc:
@@ -112,14 +114,11 @@ async def push_attachments(
                 log_throttled(log, log_throttle, f"push_unsupported:{host}", logging.WARNING,
                               "attachments.push_unsupported host=%s", host)
                 raise fail("unsupported_daemon") from exc
-            code = (exc.data or {}).get("code")
-            if exc.err_type == "AttachmentRefused" and code:
-                raise fail(f"put_refused:{code}") from exc
             raise fail("transport") from exc
-        except DaemonUnavailable as exc:
+        except Exception as exc:  # DaemonUnavailable or anything untyped: never escape raw
             raise fail("transport") from exc
         ledger.mark(host, row.sha256, time.monotonic())
-        log.info("attachments.pushed host=%s id=%s bytes=%d", host, row.id, len(data))
+        log.info("attachments.pushed host=%s id=%s bytes=%d", host, row.id, size)
 
 
 async def pull_attachment(
@@ -133,7 +132,7 @@ async def pull_attachment(
         except DaemonError as exc:
             reason = "unsupported_daemon" if exc.err_type == "UnknownMethod" else "transport"
             res = None
-        except DaemonUnavailable:
+        except Exception:  # DaemonUnavailable or anything untyped: try the next host
             reason, res = "transport", None
         if res:
             try:
@@ -144,5 +143,6 @@ async def pull_attachment(
             else:
                 log.info("attachments.pulled host=%s sha=%s bytes=%d", host, sha256, len(data))
                 return data
-        log.info("attachments.pull_failed host=%s sha=%s reason=%s", host, sha256, reason)
+        log.log(logging.WARNING if reason == "corrupt" else logging.INFO,
+                "attachments.pull_failed host=%s sha=%s reason=%s", host, sha256, reason)
     return None

@@ -1766,8 +1766,15 @@ class RemoteOrchestrator:
 
     async def attachment_put(self, session_id, *, sha256: str, media_type: str, data_b64: str) -> dict:
         """Push one attachment's bytes to this daemon; ``session_id`` only routes the call through the fleet layer and is never sent."""
-        return await self._client.call(
-            "attachment_put", sha256=sha256, media_type=media_type, data_b64=data_b64)
+        try:
+            return await self._client.call(
+                "attachment_put", sha256=sha256, media_type=media_type, data_b64=data_b64)
+        except DaemonError as exc:
+            # A refused put reaches the edge as its real type (AttachmentRefused).
+            reconstructed = reconstruct_create_session_error(exc)
+            if reconstructed is exc:
+                raise
+            raise reconstructed from exc
 
     async def attachment_bytes(self, session_id, *, sha256: str, media_type: str) -> dict | None:
         """Fetch one attachment's bytes from this daemon; ``session_id`` only routes the call through the fleet layer and is never sent."""

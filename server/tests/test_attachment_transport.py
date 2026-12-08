@@ -111,10 +111,31 @@ def test_push_refuses_on_an_old_daemon_and_throttles_the_log(home, caplog):
 
 
 def test_push_refuses_on_a_put_refusal_with_its_code(home):
-    target = FakeTarget(DaemonError("AttachmentRefused", "x", {"code": "attachment_sha_mismatch"}))
+    target = FakeTarget(A.AttachmentRefused("attachment_sha_mismatch"))
     with pytest.raises(T.AttachmentUnreachable) as ei:
         _push(target, [_row(PNG)])
     assert ei.value.reason == "put_refused:attachment_sha_mismatch"
+
+
+def test_push_maps_a_refusal_through_a_real_remote_orchestrator(home):
+    from server.sessions.remote import RemoteOrchestrator
+
+    class Client:
+        async def call(self, name, **params):
+            assert "session_id" not in params
+            raise DaemonError("AttachmentRefused", "bad", {"code": "attachment_sha_mismatch"})
+
+    orch = RemoteOrchestrator.__new__(RemoteOrchestrator)
+    orch._client = Client()
+    with pytest.raises(T.AttachmentUnreachable) as ei:
+        _push(orch, [_row(PNG)])
+    assert ei.value.reason == "put_refused:attachment_sha_mismatch"
+
+
+def test_push_maps_an_untyped_error_to_transport(home):
+    with pytest.raises(T.AttachmentUnreachable) as ei:
+        _push(FakeTarget(RuntimeError("boom")), [_row(PNG)])
+    assert ei.value.reason == "transport"
 
 
 def test_push_refuses_on_transport_failure(home):
@@ -154,14 +175,23 @@ class FakePull:
         return self.result
 
 
-def test_pull_tries_hosts_in_order_and_verifies():
+def test_pull_tries_hosts_in_order_and_verifies(caplog):
     tampered = PNG[:-1] + b"\x01"
     b64 = lambda b: {"data_b64": base64.b64encode(b).decode()}  # noqa: E731
     hosts = [("a", FakePull(None)), ("b", FakePull(b64(tampered))),
              ("c", FakePull(exc=DaemonUnavailable("x"))), ("d", FakePull(b64(PNG)))]
-    got = asyncio.run(T.pull_attachment(hosts, sha256=_sha(PNG), media_type="image/png"))
+    with caplog.at_level(logging.INFO):
+        got = asyncio.run(T.pull_attachment(hosts, sha256=_sha(PNG), media_type="image/png"))
     assert got == PNG
+    levels = {r.getMessage().split("reason=")[1]: r.levelno
+              for r in caplog.records if "attachments.pull_failed" in r.getMessage()}
+    assert levels == {"none": logging.INFO, "corrupt": logging.WARNING, "transport": logging.INFO}
     assert all(len(o.calls) == 1 for _, o in hosts)
+
+
+def test_pull_survives_an_untyped_host_error():
+    hosts = [("a", FakePull(exc=RuntimeError("x"))), ("b", FakePull({"data_b64": base64.b64encode(PNG).decode()}))]
+    assert asyncio.run(T.pull_attachment(hosts, sha256=_sha(PNG), media_type="image/png")) == PNG
 
 
 def test_pull_skips_old_daemons_and_returns_none_when_no_host_has_it():
