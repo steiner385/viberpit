@@ -667,7 +667,8 @@ def _real_gh(repo: str, branch: str) -> list[dict]:
     except Exception as exc:  # gh missing / auth / network / non-zero / timeout
         log_gh_failure(
             log, str(exc),
-            "archive_audit gh graphql pr list failed repo=%s head=%s: %s", repo, branch, exc)
+            "archive_audit gh graphql pr list failed repo=%s head=%s: %s", repo, branch, exc,
+            demote_edge_failures=True)
         return []
     try:
         data = json.loads(r.stdout or "{}")
@@ -725,7 +726,8 @@ def _real_gh_num(repo: str, number: int) -> "dict | None":
         else:
             log_gh_failure(
                 log, str(exc),
-                "archive_audit gh graphql pr view failed repo=%s number=%s: %s", repo, number, exc)
+                "archive_audit gh graphql pr view failed repo=%s number=%s: %s", repo, number, exc,
+                demote_edge_failures=True)
         return None
     try:
         data = json.loads(r.stdout or "{}")
