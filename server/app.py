@@ -416,6 +416,21 @@ async def _lifespan(app: FastAPI):
         _logging.getLogger("server").warning(
             "startup: attachment orphan sweep failed", exc_info=True
         )
+    # Then the file-level sweep: content-addressed files no row references (the
+    # daemons repeat this hourly; the edge runs it once so a prior SIGKILLed run's
+    # leftovers go at boot). Its own try so a failure here is named for what it is
+    # and never hides behind the row sweep above.
+    try:
+        async with _db_session() as _db:
+            n2 = await _attachments.sweep_unreferenced_files(_db)
+        if n2:
+            _logging.getLogger("server").info(
+                "startup: swept %d unreferenced attachment file(s)", n2
+            )
+    except Exception:
+        _logging.getLogger("server").warning(
+            "startup: attachment file sweep failed", exc_info=True
+        )
 
     # --- fleet registry + dispatcher ---------------------------------------
     # Resolves WHICH registry host this edge talks to, starts the health/capacity
@@ -1017,6 +1032,17 @@ def create_app(
         return JSONResponse(status_code=409, content={"detail": {
             "code": _exc.code, "message": f"This session is moving to {_exc.target}.",
             "movingTo": _exc.target}})
+
+    from server.sessions.attachment_transport import AttachmentUnreachable
+
+    @app.exception_handler(AttachmentUnreachable)
+    async def _attachment_unreachable_handler(_request, _exc):  # noqa: ANN001
+        # Attachments-over-rpc: a prompt or create whose attachment could not be pushed
+        # to the session's host. Nothing was sent or launched; the one HTTP shape for
+        # that refusal (the quick-resume prompt route and the create route both reach
+        # it). The message names the file and host only — never the id or hash.
+        return JSONResponse(status_code=409, content={"detail": {
+            "code": _exc.code, "message": str(_exc), "reason": _exc.reason}})
 
     from server.pm.product_repos import RepoRetired
 

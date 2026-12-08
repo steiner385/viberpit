@@ -97,6 +97,14 @@ def _fleet(router: _Router, primary: str = "dobby") -> FleetOrchestrator:
         fo.stamped.append((session_id, host))  # type: ignore[attr-defined]
 
     fo._stamp_host = _stamp  # type: ignore[method-assign]
+
+    # These tests are about who gets nudged, not attachments, and run with no DB:
+    # the real read would only pass when an earlier test in the worker left one
+    # initialised. test_fleet_attachments.py covers the push half.
+    async def _no_attachments() -> list[tuple[str, list[str]]]:
+        return []
+
+    fo._queued_attachments = _no_attachments  # type: ignore[method-assign]
     return fo
 
 

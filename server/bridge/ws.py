@@ -60,6 +60,7 @@ from starlette.websockets import WebSocketState
 from server.aio import cancel_and_reap
 from server.automations.ownership import StaleOwnership
 from server.sessions.session_move import SESSION_MOVING, SessionMoving
+from server.sessions.attachment_transport import AttachmentUnreachable
 from server.api.ratelimit import TokenBucketRateLimiter
 from server.assistant.context import validate_context
 from server.audit import record_audit, redact_event
@@ -2058,6 +2059,20 @@ def build_ws_router(default_orchestrator: "InProcessOrchestratorAdapter") -> API
             await _send(_prompt_rejected(msg, session_id, SESSION_MOVING,
                                          movingTo=target))
 
+        async def _reject_unreachable_attachment(msg: dict, session_id: str,
+                                                 exc: AttachmentUnreachable) -> None:
+            """A prompt refused because one of its attachments could not be pushed to
+            the session's host (attachments-over-rpc): nothing reached the daemon. The
+            same "NOT delivered" ack, carrying the user-facing sentence (filename and
+            host — never the id or hash) and the push's reason. Unlike a move this is
+            not a hold: the file will not appear on the host by itself, so the browser
+            shows the message and hands the text back instead of re-queueing it. INFO —
+            push_attachments already logged the one WARNING for this failure."""
+            log.info("ws.prompt refused session=%s: attachment unreachable host=%s reason=%s",
+                     session_id, exc.host, exc.reason)
+            await _send(_prompt_rejected(msg, session_id, "ATTACHMENT_UNREACHABLE",
+                                         message=str(exc), attachmentReason=exc.reason))
+
         async def _handle_prompt(msg: dict, session_id: str) -> None:
             """Resume-if-needed, then deliver one prompt.
 
@@ -2183,6 +2198,9 @@ def build_ws_router(default_orchestrator: "InProcessOrchestratorAdapter") -> API
             except SessionMoving as exc:
                 await _reject_moving_prompt(msg, session_id, exc.target)
                 return
+            except AttachmentUnreachable as exc:
+                await _reject_unreachable_attachment(msg, session_id, exc)
+                return
             except DaemonUnavailable:
                 # A connect timeout / refused / wedged-daemon RPC failure lands
                 # here exactly like the SDK-stream-death race #1997 fixed for
@@ -2227,6 +2245,9 @@ def build_ws_router(default_orchestrator: "InProcessOrchestratorAdapter") -> API
                             session_id, text, attachment_ids, **extra)
                     except SessionMoving as exc:
                         await _reject_moving_prompt(msg, session_id, exc.target)
+                        return
+                    except AttachmentUnreachable as exc:
+                        await _reject_unreachable_attachment(msg, session_id, exc)
                         return
                     except DaemonUnavailable:
                         status = "unavailable"

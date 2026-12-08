@@ -256,8 +256,8 @@ file, under the attachment store's `MAX_BYTES`, sniffed by content — a text fi
 refused), `attachments.write_content` stores it content-addressed under `attachments_dir()`, and an
 `Attachment` row bound to the session is created so the edge serves it at `/api/attachments/{id}`
 and `delete_for_session` reclaims it with the session's other attachments. On a worker host the
-attachments dir is the sshfs-shared account root (`docs/runbooks/rocky-session-host.md`), which is
-why an ingest on rocky is servable from the edge on the primary with no RPC. The served URL rides the handler's
+file lands in that worker's local `attachments/`; the edge pulls it over the daemon RPC the first
+time the browser asks for it (see "Cross-host transport" below). The served URL rides the handler's
 result envelope; the card reads it from the `ToolResult` (`web/src/session/artifacts.ts`) and
 shows "Uploading image…" until it lands, or the handler's refusal if it never does — a broken
 share is visible, not silent. Every call is audited as `session.artifact` with its fields.
@@ -267,6 +267,29 @@ and deliberately NOT in `TURN_SIGNAL_NAMES`: the card is the whole feature, so b
 builders render the call, live and on replay, and nothing new is persisted for the transcript —
 the CLI's own JSONL carries the call and its result, which is what makes the card survive a reload
 for free. On Codex the card is the `dynamicToolCall` item, rendered by its translator.
+
+#### Cross-host transport
+
+Attachment bytes (pasted images on a prompt, `share_artifact` images, Codex image ingest) cross
+hosts over the daemon RPC, never a shared filesystem (design:
+`docs/superpowers/specs/2026-12-08-attachments-over-rpc-design.md`). The DB row is shared; only the
+file is host-local. **Push before send:** when a prompt or create carrying `attachment_ids` is
+routed to a worker, `FleetOrchestrator` first pushes each file with `attachment_put` (the daemon
+re-verifies size, sniffed type and sha256 before writing), pushed only when the host reports it
+does not have the file (`attachment_has`) so a blob travels once and a file the worker unlinked
+travels again; a queued create gets the same push right before its host is nudged, and a row that
+cannot be pushed is left for the next tick without blocking the nudge. **A failed push refuses the
+prompt** before anything reaches the model: the WebSocket `promptRejected` carries reason
+`ATTACHMENT_UNREACHABLE` and the message "attachment <file> could not reach the session host
+<host>" (never the id), the HTTP routes answer 409 `attachment_unreachable`, and the browser hands
+the text back to the composer for a manual retry rather than re-sending. **Pull on serve:** when
+`GET /api/attachments/{id}` finds no local file, the edge asks the session's host, then every other
+worker once, verifies each copy (a corrupt one is rejected and the next host tried; 404 when no
+host has a good copy), caches it with the atomic `write_content`, and serves locally from then on.
+**Cache, not store:** every
+daemon sweeps its `attachments/` hourly for files older than 24 h whose sha no `Attachment` row
+references (plus stale staging files); the edge runs the same sweep once at boot. A single-host
+deployment and the primary's own daemon share the edge's directory and never push or pull.
 
 ### `request_draft_ready`: the user's approval to ready someone else's draft
 

@@ -128,3 +128,26 @@ def test_send_prompt_404_unknown():
         r = client.post("/api/sessions/missing/prompt", json={"text": "x"}, headers=_H)
     assert r.status_code == 404
     assert fake.ensured == []  # never tried to resume an unknown session
+
+
+def test_send_prompt_409_attachment_unreachable():
+    """Fleet mode refuses a prompt whose attachment could not be pushed to the session's
+    host (attachments-over-rpc): the typed refusal is a 409 naming the file and the
+    host — never the attachment id — plus the push's reason, like SESSION_MOVING's 409."""
+    from server.sessions.attachment_transport import AttachmentUnreachable
+
+    client, fake = _make_client(_rec(detached=False))
+
+    async def refuse(sid, text, *, interrupt: bool = False):
+        raise AttachmentUnreachable(reason="unsupported_daemon", attachment_id="a1",
+                                    host="rocky", filename="shot.png")
+
+    fake.send_prompt = refuse  # type: ignore[method-assign]
+    with patch.dict(os.environ, _ENV), client:
+        r = client.post("/api/sessions/s1/prompt", json={"text": "look"}, headers=_H)
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "attachment_unreachable"
+    assert detail["reason"] == "unsupported_daemon"
+    assert "shot.png" in detail["message"] and "rocky" in detail["message"]
+    assert "a1" not in detail["message"]

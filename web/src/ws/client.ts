@@ -33,7 +33,13 @@ export interface WsCommandsMsg      { type: 'commands';      sessionId: string; 
 export interface WsCommandResultMsg { type: 'commandResult'; sessionId: string; ok: boolean; name?: string; render?: 'help' | 'context' | 'mcp' | 'notice' | 'clear'; data?: unknown; error?: string }
 export interface WsUpdatePendingMsg   { type: 'updatePending' }
 export interface WsUpdateCancelledMsg { type: 'updateCancelled' }
-export interface WsPromptRejectedMsg   { type: 'promptRejected'; sessionId: string; text: string; attachmentIds?: string[]; reason?: string; replySource?: 'suggested'; interrupt?: boolean }
+/** `message` / `attachmentReason` ride only an `ATTACHMENT_UNREACHABLE` refusal (the
+ *  user-facing sentence and the push's reason — server/bridge/ws.py). */
+export interface WsPromptRejectedMsg   { type: 'promptRejected'; sessionId: string; text: string; attachmentIds?: string[]; reason?: string; replySource?: 'suggested'; interrupt?: boolean; message?: string; attachmentReason?: string }
+/** The fallback sentence for an `ATTACHMENT_UNREACHABLE` refusal without a server
+ *  `message`. Kept here, not in the sandbox copy table: this module ships in the entry
+ *  bundle, and importing that table would drag it onto the critical path. */
+export const ATTACHMENT_UNREACHABLE_MESSAGE = "An attachment could not reach the session's host — try sending again"
 /** Positive receipt for a prompt frame — the counterpart to promptRejected. See
  *  server/bridge/ws.py; `stage` is the PromptStage vocabulary (session/promptStage.ts). */
 export interface WsPromptAckMsg { type: 'promptAck'; sessionId: string; stage: PromptStage }
@@ -524,6 +530,13 @@ export class SessionSocket {
     this._emit('updatePendingChange', { active: this._updatePending, count: this._pendingPrompts.length })
   }
 
+  /** A prompt's stage, to both surfaces: the store (session list, mounted or not) and
+   *  the channel (the open transcript's reducer). */
+  private _ackStage(sessionId: string, stage: PromptStage) {
+    noteStage(sessionId, stage)
+    this._emit('promptAck', { type: 'promptAck', sessionId, stage })
+  }
+
   private _enqueuePrompt(p: PendingPrompt) {
     if (this._pendingPrompts.length >= SessionSocket.MAX_PENDING) {
       const dropped = this._pendingPrompts.shift()
@@ -945,12 +958,24 @@ export class SessionSocket {
       case 'promptAck':
         // Accepted: a later refusal starts its retry backoff from the bottom again.
         this._heldRetryAttempt = 0
-        // Both surfaces: the store (session list, mounted or not) and the channel
-        // (the open transcript's reducer).
-        noteStage(msg.sessionId, msg.stage)
-        this._emit('promptAck', msg)
+        this._ackStage(msg.sessionId, msg.stage)
         break
       case 'promptRejected': {
+        if (msg.reason === 'ATTACHMENT_UNREACHABLE') {
+          // The edge could not push the prompt's attachment to the session's host
+          // (attachments over RPC). Not a hold: the file will not appear there on its
+          // own, so re-sending the same frame could only fail again. Say why, and end
+          // the bubble on the same terminal `failed` stage a refused app command or a
+          // failed wake ends on — the text goes back to the composer for a manual retry.
+          // The server's sentence names the file and the host (never the id); lead with
+          // it and add the retry instruction; a frame without one gets the fallback.
+          const message = msg.message
+            ? `${msg.message} — try sending again`
+            : ATTACHMENT_UNREACHABLE_MESSAGE
+          this._emit('error', { type: 'error', code: msg.reason, sessionId: msg.sessionId, message })
+          this._ackStage(msg.sessionId, 'failed')
+          break
+        }
         // Server refused this prompt. Re-queue it so it is never lost. Only a deploy
         // drain enters drain mode ("Update in progress"), which its updateCancelled or
         // the restart's reconnect ends; every other refusal retries on a backoff. An

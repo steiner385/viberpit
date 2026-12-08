@@ -74,7 +74,7 @@ from viberpit.account_names import (
 from viberpit.config import load_config
 from viberpit.configdir import compose
 from viberpit.fleet_role import daemon_role, is_worker
-from viberpit.paths import account_cfg_dir
+from viberpit.paths import account_cfg_dir, attachments_dir
 from viberpit.quota import QuotaSnapshot
 from viberpit.selector import at_ceiling, exhausted, usage_known
 from server.aio import (
@@ -202,7 +202,7 @@ from server.sessions.background_tasks import (
     scan_open_background_tasks, still_open)
 from server.sessions import child_sessions as _cs
 from server.obs.context import bind_session, log_event, PROC_EPOCH
-from server.obs.logdedupe import LogThrottle, log_event_throttled
+from server.obs.logdedupe import LogThrottle, log_event_throttled, log_throttled
 from server.sessions.title_generator import generate_title
 from server.sessions.titles import read_ai_title_from_file, read_user_prompts_from_file
 from server.sessions.types import (
@@ -1082,6 +1082,9 @@ _TRANSCRIPT_WINDOW_CEILING_S = env_float("VIBERPIT_TRANSCRIPT_WINDOW_CEILING_S",
 # family: sharing one would let the chattier family evict the quieter one's keys.
 _REPLAY_FAILURE_LOG = LogThrottle()
 _PAUSE_LOG = LogThrottle()
+# A queued entry whose attachment file is gone on the primary is re-met on every
+# drain tick (~30 s) for as long as it stays queued: one WARNING per entry per window.
+_ATTACHMENTS_MISSING_LOG = LogThrottle()
 # (The feature-link throttle that used to live here moved with its only user to
 # server/pm/feature_sync_seams.py.)
 
@@ -2357,6 +2360,7 @@ class SessionOrchestrator:
         self._sweep_task: asyncio.Task | None = None
         self._archive_limit_task: asyncio.Task | None = None
         self._janitor_task: asyncio.Task | None = None
+        self._attachment_sweep_task: asyncio.Task | None = None
         self._assistant_reap_task: asyncio.Task | None = None
         self._snooze_wake_task: asyncio.Task | None = None
         self._pr_branch_task: asyncio.Task | None = None
@@ -3915,6 +3919,14 @@ class SessionOrchestrator:
         self._janitor_task = asyncio.create_task(
             self._worktree_janitor_loop(interval=86400.0), name="worktree-janitor-loop"
         )
+        # Attachment file sweep: fires immediately then hourly. Unlinks content-
+        # addressed files no Attachment row references any more (a row deleted on
+        # another host, an upload whose row never landed). Per-host local cleanup
+        # like the janitor — files live on whichever daemon received or pulled
+        # them — so workers run it too.
+        self._attachment_sweep_task = asyncio.create_task(
+            self._attachment_sweep_loop(interval=3600.0), name="attachment-sweep-loop"
+        )
         # Assistant idle-reap sweep (spec §4.7): closes the driver of any AI-drawer
         # session idle past VIBERPIT_ASSISTANT_IDLE_S, keeping the row for
         # resume-on-reopen. Per-host local cleanup like the janitor above — an
@@ -4856,7 +4868,8 @@ class SessionOrchestrator:
                      "_deploy_monitor_task", "_decision_escalation_task",
                      "_needs_you_hygiene_task", "_milestones_refresh_task",
                      "_archaudit_task", "_sweep_task",
-                     "_archive_limit_task", "_janitor_task", "_assistant_reap_task", "_snooze_wake_task", "_recurring_task",
+                     "_archive_limit_task", "_janitor_task", "_attachment_sweep_task",
+                     "_assistant_reap_task", "_snooze_wake_task", "_recurring_task",
                      "_adoption_task",
                      "_lease_task", "_session_lease_task", "_hb_task", "_drain_timer"):
             # Default None: stop() must be safe on an orchestrator that never
@@ -6186,6 +6199,24 @@ class SessionOrchestrator:
             log.exception("session.model_approval_hold_restore_failed id=%s",
                           session_id)
 
+    @staticmethod
+    async def _attachments_on_disk(ids) -> bool:
+        """True when every attachment row named by *ids* has its file on this host.
+
+        Only the first MAX_PER_MESSAGE ids count — the same prefix the edge pushes
+        and ``resolve_and_bind`` binds — so a longer list cannot park an entry on a
+        worker for files no path would ever send it.
+        """
+        from sqlalchemy import select as sa_select
+        from server.db.models import Attachment
+        if not isinstance(ids, list):
+            return True
+        async with db_session() as db:
+            rows = (await db.execute(
+                sa_select(Attachment.sha256, Attachment.media_type)
+                .where(Attachment.id.in_(ids[:_attachments.MAX_PER_MESSAGE])))).all()
+        return all(_attachments.storage_path(sha, mt).exists() for sha, mt in rows)
+
     async def _account_headroom_or_raise(self, params: dict) -> None:
         """Raise AllAccountsBusy while no account could take this queued entry.
 
@@ -6395,6 +6426,24 @@ class SessionOrchestrator:
                     foreign.add(sid)
                     log.debug("session_queue.cwd_unserved id=%s cwd=%s — left for a "
                               "host that has it", sid, params["cwd"])
+                    continue
+                # And for attachments: a worker drains on its own local events, with no
+                # edge push first. Start only when every attached file is on this disk;
+                # otherwise leave the entry for the fleet tick, which pushes the files
+                # and then nudges. The primary shares the edge's directory, so the fleet
+                # never pushes to it: a file missing HERE is a standing fault nothing will
+                # repair — say so once (the auto-error fingerprint dedupes the repeats).
+                if params.get("attachment_ids") and not await self._attachments_on_disk(
+                        params["attachment_ids"]):
+                    foreign.add(sid)
+                    if is_worker():
+                        log.debug("session_queue.attachments_unserved id=%s — left for a "
+                                  "host that has them", sid)
+                    else:
+                        log_throttled(log, _ATTACHMENTS_MISSING_LOG,
+                                      f"attachments_missing:{sid}", logging.WARNING,
+                                      "session_queue.attachments_missing id=%s — attachment "
+                                      "file gone on the primary; entry cannot start", sid)
                     continue
                 # Ownership (#852 rule, same as every other acting loop): a worker
                 # drains only its own stamp; the primary drains NULL/own stamps and
@@ -33111,6 +33160,26 @@ class SessionOrchestrator:
                     await self._janitor_tick()
                 except Exception:
                     log.exception("worktree-janitor: sweep failed")
+            await asyncio.sleep(interval)
+
+    async def _attachment_sweep_loop(self, interval: float) -> None:
+        """Fires immediately on startup then every ``interval`` seconds (default 1 h).
+
+        Each pass is ``attachments.sweep_unreferenced_files``: unlink content-addressed
+        files older than a day that no Attachment row references. No leading sleep, so
+        a daemon restarted after a crash reclaims its leftovers before new uploads
+        arrive. A failing pass is logged at WARNING and the loop keeps going;
+        ``except Exception`` only, so cancellation from ``stop()`` propagates.
+        """
+        while True:
+            if not self._shutting_down:
+                try:
+                    async with db_session() as db:
+                        n = await _attachments.sweep_unreferenced_files(db)
+                    if n:
+                        log.info("attachments.sweep removed=%d dir=%s", n, attachments_dir())
+                except Exception:
+                    log.warning("attachments.sweep failed", exc_info=True)
             await asyncio.sleep(interval)
 
     async def _janitor_tick(self) -> None:

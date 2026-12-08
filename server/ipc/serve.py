@@ -17,6 +17,7 @@ from server.ipc.daemon import create_daemon_app
 from server.ipc.drain_on_signal import install_drain_on_sigterm
 from server.ipc.orchestrator_rpc import register_orchestrator_rpc
 from server.ipc.remote_sessions_rpc import register_remote_sessions
+from server.ipc.attachments_rpc import register_attachments
 from server.ipc.creds_rpc import register_creds
 from server.ipc.display_bridge_rpc import register_display_bridge
 from server.ipc.reauth_rpc import register_reauth
@@ -146,6 +147,7 @@ def build_daemon(orchestrator=None):
     app.state.reauth = ReauthManager(timeout_s=get_settings().reauth_timeout_s)
     register_reauth(app, app.state.reauth)
     register_creds(app)
+    register_attachments(app)
     from server.mcp_auth import build_default_manager as _build_mcp_auth
     app.state.mcp_auth = _build_mcp_auth()
     return app, orchestrator

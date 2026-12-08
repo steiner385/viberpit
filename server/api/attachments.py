@@ -8,10 +8,11 @@ GET  /api/attachments/{id} → serve the bytes for a row by its content-addresse
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import select
 
@@ -22,8 +23,10 @@ from server.db.models import Attachment
 from server.sessions.attachments import (
     MAX_BYTES,
     _DECLARED_ONLY,
+    AttachmentRefused,
     sniff_media_type,
     storage_path,
+    verify_blob,
     write_content,
 )
 
@@ -131,10 +134,18 @@ async def upload_attachment(
 @router.get("/{attachment_id}")
 async def serve_attachment(
     attachment_id: str,
+    request: Request,
     _identity: str = Depends(current_identity),
     db=Depends(get_db),
 ):
-    """Serve an attachment's bytes by row id → content-addressed file. 404 if missing."""
+    """Serve an attachment's bytes by row id → content-addressed file.
+
+    When the file is absent on the edge and the app runs a fleet orchestrator, pull
+    the blob once from the worker that holds it (the session's host first), verify
+    it against the row's sha256/type, cache it at ``storage_path`` and serve from
+    there — so later GETs never cross the wire again. Single-host deployments and
+    a fleet-wide miss keep the 404.
+    """
     row = (await db.execute(
         select(Attachment).where(Attachment.id == attachment_id)
     )).scalars().first()
@@ -143,8 +154,32 @@ async def serve_attachment(
                             detail={"code": "not_found", "message": "attachment not found"})
     path = storage_path(row.sha256, row.media_type)
     if not path.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                            detail={"code": "not_found", "message": "attachment file missing"})
+        # Read app.state lazily: in remote mode the lifespan swaps in the
+        # FleetOrchestrator after routers are built.
+        sessions = getattr(request.app.state, "sessions", None)
+        pull = getattr(sessions, "pull_attachment_bytes", None)
+        if pull is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail={"code": "not_found", "message": "attachment file missing"})
+        data = await pull(row.session_id, sha256=row.sha256, media_type=row.media_type)
+        if data is None:
+            log.info("attachments.pull_failed id=%s reason=not_found", row.id)
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail={"code": "not_found", "message": "attachment file missing"})
+        try:
+            verify_blob(data, row.media_type, row.sha256)
+        except AttachmentRefused as exc:
+            # INFO, not WARNING: pull_attachment already verified the blob and logged
+            # the one WARNING for a corrupt copy, so this is reachable only with a
+            # bypassed transport — a second WARNING site would double-file the issue.
+            log.info("attachments.pull_refused id=%s code=%s", row.id, exc.code)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={"code": "attachment_corrupt",
+                        "message": f"pulled attachment failed verification ({exc.code})"},
+            ) from exc
+        await asyncio.to_thread(write_content, data, row.media_type, sha256=row.sha256)
+        log.info("attachments.pulled id=%s bytes=%d", row.id, len(data))
     return FileResponse(str(path), media_type=row.media_type,
                         headers={"Cache-Control": "private",
                                  "Content-Disposition": "inline"})

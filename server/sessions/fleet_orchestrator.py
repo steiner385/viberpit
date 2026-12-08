@@ -3,6 +3,13 @@
 Becomes app.state.sessions in remote mode. Routes each edge->session call to the
 right daemon; unrouted calls go to the primary host's REAL bound method, so sync/
 async behaviour and the @rpc_deadline marker are preserved for free.
+
+Attachments: a prompt's uploads live on the edge, so before any daemon call that needs
+them on a worker (``send_prompt``, ``create_session``, the queue-drain nudge) the fleet
+pushes over the ``attachment_put`` RPC every blob the host reports it lacks
+(``attachment_has``); ``attachment_bytes`` reads them back (``pull_attachment_bytes``). A
+failed push refuses the prompt or create — nothing is sent; at the queue-drain nudge it
+leaves that row for the next tick and the host is nudged anyway.
 """
 import asyncio
 import logging
@@ -21,8 +28,18 @@ from server.usage.process_quota import persist_quota_snapshot
 from server.sessions.display_policy import DISPLAY_VIRTUAL
 from server.sessions.facade import _DEADLINE_ATTR
 from server.sessions import host_probe, host_upgrade
-from server.sessions.fleet_router import FleetRouter, NoEngineHostAvailable, NoHostAvailable
+from server.sessions.fleet_router import (
+    FleetRouter,
+    NoEngineHostAvailable,
+    NoHostAvailable,
+    UnknownHost,
+)
 from server.sessions.host_engines import expected_contract_sha256
+from server.sessions.attachment_transport import (
+    AttachmentUnreachable,
+    pull_attachment,
+    push_attachments,
+)
 from server.sessions.engine import AgentEngine, parse_agent_engine
 from server.sessions.remote import RemoteOrchestrator
 from server.sessions.types import is_assistant, is_assistant_kind
@@ -218,7 +235,9 @@ _MERGE_ALL_HOSTS: dict[str, object] = {
 # Method names whose FIRST positional arg is session_id and that touch live daemon
 # state (must run on the owning host). Pinned by a completeness test (Task 4a).
 _PER_SESSION: frozenset[str] = frozenset({
-    "get_session", "send_prompt", "ensure_driver", "session_queue_move",
+    # ``send_prompt`` is NOT here: it is an explicit method that pushes the prompt's
+    # attachments to the owning host first, then routes through _make_per_session.
+    "get_session", "ensure_driver", "session_queue_move",
     "session_queue_cancel", "start_queued_now", "cancel_queued", "archive_session", "permanent_delete",
     # FR-404: the kept-row / stuck state of a permanent delete lives in memory on the
     # host that could not remove the directory — the same host the delete routed to.
@@ -287,6 +306,9 @@ _PER_SESSION: frozenset[str] = frozenset({
     # edge; the status change must land where the record and driver are.
     "certify_harvested_complete",
     "reload_session", "rotate_to_best", "set_account_pin",
+    # Attachment blobs (content-addressed, not session-bound): the transport addresses a
+    # host explicitly and passes ""; listed so the facade routes them like the rest.
+    "attachment_put", "attachment_bytes", "attachment_has",
 })
 
 
@@ -401,6 +423,9 @@ class FleetOrchestrator:
         # A withheld or unreadable store view is a standing condition re-entered every push
         # tick: WARN once per window, not every 30 s.
         self._store_view_log = LogThrottle(window_s=VIEW_WARN_WINDOW_S)
+        # A failed attachment push is a standing condition re-entered every drain tick (and
+        # every prompt the user retries): WARN once per window, not every time.
+        self._attachment_log = LogThrottle(window_s=300.0)
         # host -> highest runner ledger-journal seq applied here; loaded from
         # ``runner_ledger_seqs`` on the first push (None until then), saved on every change.
         self._ledger_seqs: dict[str, int] | None = None
@@ -538,7 +563,9 @@ class FleetOrchestrator:
         log.info("fleet.route_healed session=%s %s→%s", session_id, host, fresh)
         return self._orch_for_host_or_primary(fresh)
 
-    def _make_per_session(self, name: str):
+    def _make_per_session(self, name: str, *, prepare=None):
+        """*prepare*, when given, is awaited with the host about to be called — the
+        first route and a healed one alike — after the move guard and before the call."""
         async def _call(session_id, *a, **k):
             target = self._moving.get(session_id) or self._held.get(session_id)
             if (target is not None and name in _MOVE_BLOCKED
@@ -548,6 +575,8 @@ class FleetOrchestrator:
             cached = session_id in self._host_cache
             host = await self._host_for(session_id)
             orch = self._orch_for_host_or_primary(host)
+            if prepare is not None:
+                await prepare(host)
             try:
                 result = await getattr(orch, name)(session_id, *a, **k)
             except Exception as exc:
@@ -556,11 +585,15 @@ class FleetOrchestrator:
                 healed = await self._reroute(session_id, host)
                 if healed is None:
                     raise
+                if prepare is not None:
+                    await prepare(self._host_cache.get(session_id))
                 result = await getattr(healed, name)(session_id, *a, **k)
             else:
                 if result is None and cached and name in _NONE_MEANS_UNKNOWN:
                     healed = await self._reroute(session_id, host)
                     if healed is not None:
+                        if prepare is not None:
+                            await prepare(self._host_cache.get(session_id))
                         result = await getattr(healed, name)(session_id, *a, **k)
             if name in _ENDS_DISPLAY_BRIDGE:
                 self._kick_display_reassert()
@@ -829,8 +862,15 @@ class FleetOrchestrator:
         display_ctx: dict = {}
         for host in order:
             try:
+                if host != self._primary and kwargs.get("attachment_ids"):
+                    await self._push_to(self._router.get(host), host,
+                                        list(kwargs["attachment_ids"]))
                 async with self._display_spawn(host, kwargs, display_ctx) as spawn_kwargs:
                     rec = await self._router.get(host).create_session(**spawn_kwargs)
+            except AttachmentUnreachable:
+                # The prompt's images cannot reach this host: refuse the create rather
+                # than cascade it to another host or start it without them.
+                raise
             except DaemonUnavailable as e:
                 if e.outcome_unknown:
                     # The RPC reached the host and timed out or reset mid-response: the
@@ -906,6 +946,10 @@ class FleetOrchestrator:
                  hosts[0])
         try:
             rec = await self._dispatch(hosts, {**kwargs, "queue_only": True})
+        except AttachmentUnreachable:
+            # The queued row's files could not reach the host that would hold it: that is
+            # the attachment 409 the caller must see, not a capacity verdict.
+            raise
         except DaemonUnavailable as e:
             if e.outcome_unknown:
                 raise
@@ -945,8 +989,11 @@ class FleetOrchestrator:
             hosts = await self._router.pick()
         except NoHostAvailable:
             return []
+        queued = await self._queued_attachments()
         asked: list[str] = []
         for host in hosts:
+            if queued and host != self._primary:
+                await self._push_queued(host, queued)
             try:
                 started = await self._router.get(host).maybe_start_queued()
             except Exception as e:  # noqa: BLE001 — a dead host must not stop the rest
@@ -957,6 +1004,71 @@ class FleetOrchestrator:
                 log.info("fleet.queue_drain host=%s started %d queued session(s)",
                          host, started)
         return asked
+
+    async def _queued_attachments(self) -> list[tuple[str, list[str]]]:
+        """``(session_id, attachment_ids)`` of every queued row that carries attachments.
+
+        Per row, not a union: one push is capped at a message's attachment limit, so a
+        union of several rows would silently drop the overflow."""
+        from sqlalchemy import select as _sel
+        from server.db import db_session
+        from server.db.models import SessionQueue
+        async with db_session() as db:
+            rows = (await db.execute(
+                _sel(SessionQueue.session_id, SessionQueue.params))).all()
+        out: list[tuple[str, list[str]]] = []
+        for sid, params in rows:
+            ids = params.get("attachment_ids") if isinstance(params, dict) else None
+            if (isinstance(ids, list) and ids
+                    and all(isinstance(i, str) for i in ids)):
+                out.append((sid, ids))
+        return out
+
+    async def _push_queued(self, host: str, queued: list[tuple[str, list[str]]]) -> None:
+        """Push every queued row's attachments to *host*, one row's failure never stopping
+        the next's. The host is nudged regardless: its ``attachments_unserved`` guard leaves
+        a row whose files are still missing queued, while the rows that did land may start.
+        The transport already logged the one WARNING; this line is INFO."""
+        for sid, ids in queued:
+            try:
+                await self._push_to(self._router.get(host), host, ids)
+            except AttachmentUnreachable as e:
+                log_throttled(log, self._attachment_log, f"queue_drain:{host}:{sid}",
+                              logging.INFO, "fleet.queue_drain host=%s session=%s attachments "
+                              "not pushed (%s) — left for the next tick", host, sid, e.reason)
+
+    async def _push_to(self, target, host: str, ids: list[str]) -> None:
+        """Push *ids* to *host*'s disk; raises AttachmentUnreachable."""
+        await push_attachments(target, host, ids, primary=self._primary,
+                               log_throttle=self._attachment_log)
+
+    async def send_prompt(self, session_id, text, images=None, **kw):
+        """Push the prompt's attachments to the owning worker, then forward the prompt.
+
+        The push runs as _make_per_session's ``prepare`` step, so it happens after the
+        move guard and again for a healed route's host before the resend. A failed push
+        raises AttachmentUnreachable and nothing is sent."""
+        ids = list(images or [])
+
+        async def push(host: str | None) -> None:
+            if ids and host and host != self._primary:
+                await self._push_to(self._orch_for_host_or_primary(host), host, ids)
+        call = self._make_per_session("send_prompt", prepare=push)
+        return await call(session_id, text, images, **kw)
+
+    async def pull_attachment_bytes(self, session_id: str | None, *, sha256: str,
+                                    media_type: str) -> bytes | None:
+        """A verified copy of the blob from a worker: the session's host first, then the rest."""
+        first = await self._host_for(session_id) if session_id else None
+        targets: list[tuple[str, object]] = []
+        if first and first != self._primary:
+            try:
+                targets.append((first, self._router.get(first)))
+            except UnknownHost:  # the stamped host left the registry: ask the rest
+                pass
+        targets += [(h, self._router.get(h)) for h in self._router.names()
+                    if h not in (self._primary, first)]
+        return await pull_attachment(targets, sha256=sha256, media_type=media_type)
 
     async def automation_trigger(self, automation_id: str, item_id: str, kind: str,
                                  identity: str | None = None) -> dict:

@@ -204,3 +204,110 @@ def test_image_access_requires_authorized_identity(tmp_path, monkeypatch):
         assert served.headers["cache-control"] == "private"
         assert served.headers["content-disposition"] == "inline"
         assert client.get("/api/attachments/not-a-file-path", headers=IDENT).status_code == 404
+
+
+# --- serve pulls a worker-held file once (fleet mode) -------------------------
+
+class _FakeFleetSessions:
+    """Stand-in for FleetOrchestrator on app.state.sessions: records every pull."""
+
+    def __init__(self, data: bytes | None) -> None:
+        self.data = data
+        self.calls: list[tuple[str | None, str, str]] = []
+
+    async def pull_attachment_bytes(self, session_id, *, sha256, media_type):
+        self.calls.append((session_id, sha256, media_type))
+        return self.data
+
+
+class _FakeSingleHostSessions:
+    """A single-host orchestrator has no pull_attachment_bytes at all."""
+
+
+def _upload_png_then_drop_file(client):
+    """Upload PNG, then remove the content-addressed file so the edge lacks it.
+    Returns (url, path) where path is where the file WAS (and would be re-cached)."""
+    from server.sessions.attachments import storage_path
+    r = client.post("/api/attachments", headers=IDENT,
+                    files={"file": ("shot.png", PNG, "image/png")})
+    assert r.status_code == 201, r.text
+    import hashlib
+    path = storage_path(hashlib.sha256(PNG).hexdigest(), "image/png")
+    assert path.exists()
+    path.unlink()
+    return r.json()["url"], path
+
+
+def test_serve_pulls_a_missing_file_from_the_fleet_and_caches_it(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    with client:
+        url, path = _upload_png_then_drop_file(client)
+        fake = _FakeFleetSessions(PNG)
+        client.app.state.sessions = fake
+
+        first = client.get(url, headers=IDENT)
+        assert first.status_code == 200, first.text
+        assert first.content == PNG
+        assert first.headers["content-type"].startswith("image/png")
+        assert len(fake.calls) == 1
+        session_id, sha, media_type = fake.calls[0]
+        assert session_id is None  # the upload route stores unbound rows
+        assert sha == path.stem and media_type == "image/png"
+        # Cached on the edge now ...
+        assert path.exists() and path.read_bytes() == PNG
+        # ... so the second GET is served locally without another pull.
+        second = client.get(url, headers=IDENT)
+        assert second.status_code == 200 and second.content == PNG
+        assert len(fake.calls) == 1
+
+
+def test_serve_404s_when_no_host_has_the_bytes(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    with client:
+        url, path = _upload_png_then_drop_file(client)
+        fake = _FakeFleetSessions(None)
+        client.app.state.sessions = fake
+
+        g = client.get(url, headers=IDENT)
+        assert g.status_code == 404
+        assert g.json()["detail"] == {"code": "not_found",
+                                      "message": "attachment file missing"}
+        assert len(fake.calls) == 1
+        assert not path.exists()
+
+
+def test_serve_refuses_a_pulled_blob_whose_sha_does_not_match(tmp_path, monkeypatch, caplog):
+    import logging
+
+    client = _client(tmp_path, monkeypatch)
+    with client:
+        url, path = _upload_png_then_drop_file(client)
+        fake = _FakeFleetSessions(b"tampered")
+        client.app.state.sessions = fake
+
+        with caplog.at_level(logging.INFO, logger="server.api.attachments"):
+            g = client.get(url, headers=IDENT)
+        assert g.status_code == 502, g.text
+        assert g.json()["detail"]["code"] == "attachment_corrupt"
+        assert len(fake.calls) == 1
+        # Nothing is written for a blob that failed verification.
+        assert not path.exists()
+    # The transport already logged the one WARNING for a corrupt copy; the serve path
+    # must not add a second WARNING site (auto-error double-filing).
+    refused = [r for r in caplog.records if "attachments.pull_refused" in r.getMessage()]
+    assert len(refused) == 1 and refused[0].levelno == logging.INFO
+    assert not [r for r in caplog.records
+                if r.name == "server.api.attachments" and r.levelno >= logging.WARNING]
+
+
+def test_serve_single_host_is_unchanged(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    with client:
+        url, path = _upload_png_then_drop_file(client)
+        client.app.state.sessions = _FakeSingleHostSessions()
+
+        g = client.get(url, headers=IDENT)
+        assert g.status_code == 404
+        assert g.json()["detail"] == {"code": "not_found",
+                                      "message": "attachment file missing"}
+        assert not path.exists()

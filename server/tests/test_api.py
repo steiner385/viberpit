@@ -664,6 +664,42 @@ def test_create_all_unusable_returns_needs_reauth():
     assert resp.json()["error"]["code"] == "accounts_need_reauth"
 
 
+def test_create_with_unreachable_attachment_returns_409():
+    """Fleet mode pushes a create's ``attachmentIds`` to the chosen host before the
+    spawn; a failed push raises AttachmentUnreachable and nothing is launched. The route
+    answers the typed 409 (same shape as SESSION_MOVING's): code, the user-facing
+    sentence naming the file and host — never the id — and the push's reason."""
+    from server.sessions.attachment_transport import AttachmentUnreachable
+
+    with temp_env() as d:
+        stack, usage_fn = _create_harness_ctx(d)
+        with stack:
+            from server.sessions.orchestrator import SessionOrchestrator
+            from server.app import create_app
+            orch = SessionOrchestrator(
+                sdk_factory=fake_sdk_factory(), usage_fn=usage_fn, poll_interval=9999.0)
+
+            async def refuse(*args, **kwargs):
+                raise AttachmentUnreachable(reason="put_refused:too_large", attachment_id="a1",
+                                            host="rocky", filename="shot.png")
+
+            orch.create_session = refuse  # type: ignore[method-assign]
+            app = create_app(orchestrator=orch)
+            client = TestClient(app, raise_server_exceptions=False)
+            with client:
+                resp = client.post("/api/sessions",
+                                   json={"name": "WithShot", "initialPrompt": "look",
+                                         "attachmentIds": ["a1"]},
+                                   headers=IDENTITY_HEADERS)
+
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert detail["code"] == "attachment_unreachable"
+    assert detail["reason"] == "put_refused:too_large"
+    assert "shot.png" in detail["message"] and "rocky" in detail["message"]
+    assert "a1" not in detail["message"]
+
+
 # ---------------------------------------------------------------------------
 # Test: GET /api/auth/me
 # ---------------------------------------------------------------------------
