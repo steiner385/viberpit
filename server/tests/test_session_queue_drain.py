@@ -838,3 +838,66 @@ def test_pinned_start_timeout_retries_the_same_account(tmp_path):
             await _stop_orch(orch)
 
     asyncio.run(run())
+
+
+def test_drain_leaves_entry_whose_attachments_are_not_on_this_host(tmp_path, caplog):
+    """A worker drains its own queue on local events (close, archive, snooze …), with no
+    fleet nudge to push the entry's attachments first. An entry whose attachment files
+    are absent here stays queued (never started, never removed) for the fleet tick, which
+    pushes and then nudges; once the files are on disk it starts."""
+    import hashlib
+    import logging
+
+    from server.db import db_session
+    from server.db.models import Attachment
+    from server.sessions import attachments as A
+    from server.sessions import session_queue as sq
+
+    png = bytes.fromhex(
+        "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+        "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
+    sha = hashlib.sha256(png).hexdigest()
+
+    async def run():
+        db_url = f"sqlite+aiosqlite:///{tmp_path / 'd12.db'}"
+        orch = await _make_orch(db_url=db_url, tmp_path=tmp_path, max_active_sessions=1)
+        try:
+            async with db_session() as db:
+                row = Attachment(media_type="image/png", filename="a.png",
+                                 byte_size=len(png), sha256=sha, uploaded_by="u")
+                db.add(row)
+                await db.commit()
+                aid = row.id
+            a = await orch.create_session("one")
+            b = await orch.create_session("two", attachment_ids=[aid])   # queued
+            path = A.storage_path(sha, "image/png")
+            assert not path.exists()
+
+            spawned: list[str] = []
+            real = orch._spawn_session
+
+            async def tracking(session_id, **kw):
+                spawned.append(session_id)
+                return await real(session_id, **kw)
+            orch._spawn_session = tracking
+
+            with caplog.at_level(logging.DEBUG, logger="server.sessions.orchestrator"):
+                await orch.close_session(a.id)
+                await asyncio.sleep(0)
+                started = await orch._maybe_start_queued()
+
+            assert started == 0
+            assert b.id not in spawned
+            assert (await sq.positions()) == {b.id: 1}, "entry must stay queued"
+            assert await _row_status(b.id) == "queued"
+            assert "session_queue.attachments_unserved id=" in caplog.text
+
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(png)
+            assert await orch._maybe_start_queued() == 1
+            assert b.id in spawned
+            assert (await sq.positions()) == {}
+        finally:
+            await _stop_orch(orch)
+
+    asyncio.run(run())

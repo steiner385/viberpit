@@ -6169,6 +6169,19 @@ class SessionOrchestrator:
             log.exception("session.model_approval_hold_restore_failed id=%s",
                           session_id)
 
+    @staticmethod
+    async def _attachments_on_disk(ids) -> bool:
+        """True when every attachment row named by *ids* has its file on this host."""
+        from sqlalchemy import select as sa_select
+        from server.db.models import Attachment
+        if not isinstance(ids, list):
+            return True
+        async with db_session() as db:
+            rows = (await db.execute(
+                sa_select(Attachment.sha256, Attachment.media_type)
+                .where(Attachment.id.in_(ids)))).all()
+        return all(_attachments.storage_path(sha, mt).exists() for sha, mt in rows)
+
     async def _account_headroom_or_raise(self, params: dict) -> None:
         """Raise AllAccountsBusy while no account could take this queued entry.
 
@@ -6378,6 +6391,16 @@ class SessionOrchestrator:
                     foreign.add(sid)
                     log.debug("session_queue.cwd_unserved id=%s cwd=%s — left for a "
                               "host that has it", sid, params["cwd"])
+                    continue
+                # And for attachments: a worker drains on its own local events, with no
+                # edge push first. Start only when every attached file is on this disk;
+                # otherwise leave the entry for the fleet tick, which pushes the files
+                # and then nudges. The primary always has them (the edge wrote them).
+                if params.get("attachment_ids") and not await self._attachments_on_disk(
+                        params["attachment_ids"]):
+                    foreign.add(sid)
+                    log.debug("session_queue.attachments_unserved id=%s — left for a "
+                              "host that has them", sid)
                     continue
                 # Ownership (#852 rule, same as every other acting loop): a worker
                 # drains only its own stamp; the primary drains NULL/own stamps and

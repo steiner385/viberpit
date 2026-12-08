@@ -96,7 +96,10 @@ async def push_attachments(
             continue
 
         def fail(reason: str, row=row) -> AttachmentUnreachable:
-            log.warning("attachments.push_failed host=%s id=%s reason=%s", host, row.id, reason)
+            # A standing failure (a queued row re-pushed every drain tick) is one condition:
+            # WARN once per window, DEBUG for the repeats.
+            log_throttled(log, log_throttle, f"push_failed:{host}:{row.id}", logging.WARNING,
+                          "attachments.push_failed host=%s id=%s reason=%s", host, row.id, reason)
             return AttachmentUnreachable(
                 reason=reason, attachment_id=row.id, host=host, filename=row.filename)
 

@@ -26,7 +26,12 @@ from server.usage.process_quota import persist_quota_snapshot
 from server.sessions.display_policy import DISPLAY_VIRTUAL
 from server.sessions.facade import _DEADLINE_ATTR
 from server.sessions import host_probe, host_upgrade
-from server.sessions.fleet_router import FleetRouter, NoEngineHostAvailable, NoHostAvailable
+from server.sessions.fleet_router import (
+    FleetRouter,
+    NoEngineHostAvailable,
+    NoHostAvailable,
+    UnknownHost,
+)
 from server.sessions.host_engines import expected_contract_sha256
 from server.sessions.attachment_transport import (
     AttachmentUnreachable,
@@ -558,7 +563,9 @@ class FleetOrchestrator:
         log.info("fleet.route_healed session=%s %s→%s", session_id, host, fresh)
         return self._orch_for_host_or_primary(fresh)
 
-    def _make_per_session(self, name: str):
+    def _make_per_session(self, name: str, *, prepare=None):
+        """*prepare*, when given, is awaited with the host about to be called — the
+        first route and a healed one alike — after the move guard and before the call."""
         async def _call(session_id, *a, **k):
             target = self._moving.get(session_id) or self._held.get(session_id)
             if (target is not None and name in _MOVE_BLOCKED
@@ -568,6 +575,8 @@ class FleetOrchestrator:
             cached = session_id in self._host_cache
             host = await self._host_for(session_id)
             orch = self._orch_for_host_or_primary(host)
+            if prepare is not None:
+                await prepare(host)
             try:
                 result = await getattr(orch, name)(session_id, *a, **k)
             except Exception as exc:
@@ -576,11 +585,15 @@ class FleetOrchestrator:
                 healed = await self._reroute(session_id, host)
                 if healed is None:
                     raise
+                if prepare is not None:
+                    await prepare(self._host_cache.get(session_id))
                 result = await getattr(healed, name)(session_id, *a, **k)
             else:
                 if result is None and cached and name in _NONE_MEANS_UNKNOWN:
                     healed = await self._reroute(session_id, host)
                     if healed is not None:
+                        if prepare is not None:
+                            await prepare(self._host_cache.get(session_id))
                         result = await getattr(healed, name)(session_id, *a, **k)
             if name in _ENDS_DISPLAY_BRIDGE:
                 self._kick_display_reassert()
@@ -972,16 +985,11 @@ class FleetOrchestrator:
             hosts = await self._router.pick()
         except NoHostAvailable:
             return []
-        ids = await self._queued_attachment_ids()
+        queued = await self._queued_attachments()
         asked: list[str] = []
         for host in hosts:
-            if ids and host != self._primary:
-                try:
-                    await self._push_to(self._router.get(host), host, ids)
-                except AttachmentUnreachable as e:
-                    log.warning("fleet.queue_drain host=%s attachments not pushed (%s) — "
-                                "nudge skipped", host, e.reason)
-                    continue
+            if queued and host != self._primary and not await self._push_queued(host, queued):
+                continue
             try:
                 started = await self._router.get(host).maybe_start_queued()
             except Exception as e:  # noqa: BLE001 — a dead host must not stop the rest
@@ -993,18 +1001,37 @@ class FleetOrchestrator:
                          host, started)
         return asked
 
-    async def _queued_attachment_ids(self) -> list[str]:
-        """Every attachment id the queued sessions' persisted create params carry."""
+    async def _queued_attachments(self) -> list[tuple[str, list[str]]]:
+        """``(session_id, attachment_ids)`` of every queued row that carries attachments.
+
+        Per row, not a union: one push is capped at a message's attachment limit, so a
+        union of several rows would silently drop the overflow."""
         from sqlalchemy import select as _sel
         from server.db import db_session
         from server.db.models import SessionQueue
         async with db_session() as db:
-            blobs = (await db.execute(_sel(SessionQueue.params))).scalars().all()
-        ids: dict[str, None] = {}
-        for params in blobs:
-            for aid in (params or {}).get("attachment_ids") or ():
-                ids[aid] = None
-        return list(ids)
+            rows = (await db.execute(
+                _sel(SessionQueue.session_id, SessionQueue.params))).all()
+        out: list[tuple[str, list[str]]] = []
+        for sid, params in rows:
+            ids = params.get("attachment_ids") if isinstance(params, dict) else None
+            if (isinstance(ids, list) and ids
+                    and all(isinstance(i, str) for i in ids)):
+                out.append((sid, ids))
+        return out
+
+    async def _push_queued(self, host: str, queued: list[tuple[str, list[str]]]) -> bool:
+        """Push every queued row's attachments to *host*; False when any row failed, so
+        the host is not nudged into starting a session whose files it lacks."""
+        for sid, ids in queued:
+            try:
+                await self._push_to(self._router.get(host), host, ids)
+            except AttachmentUnreachable as e:
+                log_throttled(log, self._attachment_log, f"queue_drain:{host}:{sid}",
+                              logging.WARNING, "fleet.queue_drain host=%s attachments not "
+                              "pushed (%s) — nudge skipped", host, e.reason)
+                return False
+        return True
 
     async def _push_to(self, target, host: str, ids: list[str]) -> None:
         """Push *ids* to *host*'s disk; raises AttachmentUnreachable."""
@@ -1014,21 +1041,30 @@ class FleetOrchestrator:
     async def send_prompt(self, session_id, text, images=None, **kw):
         """Push the prompt's attachments to the owning worker, then forward the prompt.
 
-        A failed push raises AttachmentUnreachable and nothing is sent."""
+        The push runs as _make_per_session's ``prepare`` step, so it happens after the
+        move guard and again for a healed route's host before the resend. A failed push
+        raises AttachmentUnreachable and nothing is sent."""
         ids = list(images or [])
-        host = await self._host_for(session_id)
-        if ids and host and host != self._primary:
-            await self._push_to(self._orch_for_host_or_primary(host), host, ids)
-        return await self._make_per_session("send_prompt")(session_id, text, images, **kw)
+
+        async def push(host: str | None) -> None:
+            if ids and host and host != self._primary:
+                await self._push_to(self._orch_for_host_or_primary(host), host, ids)
+        call = self._make_per_session("send_prompt", prepare=push)
+        return await call(session_id, text, images, **kw)
 
     async def pull_attachment_bytes(self, session_id: str | None, *, sha256: str,
                                     media_type: str) -> bytes | None:
         """A verified copy of the blob from a worker: the session's host first, then the rest."""
         first = await self._host_for(session_id) if session_id else None
-        names = [first] if first and first != self._primary else []
-        names += [h for h in self._router.names() if h not in (self._primary, first)]
-        return await pull_attachment([(h, self._router.get(h)) for h in names],
-                                     sha256=sha256, media_type=media_type)
+        targets: list[tuple[str, object]] = []
+        if first and first != self._primary:
+            try:
+                targets.append((first, self._router.get(first)))
+            except UnknownHost:  # the stamped host left the registry: ask the rest
+                pass
+        targets += [(h, self._router.get(h)) for h in self._router.names()
+                    if h not in (self._primary, first)]
+        return await pull_attachment(targets, sha256=sha256, media_type=media_type)
 
     async def automation_trigger(self, automation_id: str, item_id: str, kind: str,
                                  identity: str | None = None) -> dict:
