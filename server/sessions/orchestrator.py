@@ -202,7 +202,7 @@ from server.sessions.background_tasks import (
     scan_open_background_tasks, still_open)
 from server.sessions import child_sessions as _cs
 from server.obs.context import bind_session, log_event, PROC_EPOCH
-from server.obs.logdedupe import LogThrottle, log_event_throttled
+from server.obs.logdedupe import LogThrottle, log_event_throttled, log_throttled
 from server.sessions.title_generator import generate_title
 from server.sessions.titles import read_ai_title_from_file, read_user_prompts_from_file
 from server.sessions.types import (
@@ -1068,6 +1068,9 @@ _TRANSCRIPT_WINDOW_CEILING_S = env_float("VIBERPIT_TRANSCRIPT_WINDOW_CEILING_S",
 # family: sharing one would let the chattier family evict the quieter one's keys.
 _REPLAY_FAILURE_LOG = LogThrottle()
 _PAUSE_LOG = LogThrottle()
+# A queued entry whose attachment file is gone on the primary is re-met on every
+# drain tick (~30 s) for as long as it stays queued: one WARNING per entry per window.
+_ATTACHMENTS_MISSING_LOG = LogThrottle()
 # (The feature-link throttle that used to live here moved with its only user to
 # server/pm/feature_sync_seams.py.)
 
@@ -6420,8 +6423,10 @@ class SessionOrchestrator:
                         log.debug("session_queue.attachments_unserved id=%s — left for a "
                                   "host that has them", sid)
                     else:
-                        log.warning("session_queue.attachments_missing id=%s — attachment "
-                                    "file gone on the primary; entry cannot start", sid)
+                        log_throttled(log, _ATTACHMENTS_MISSING_LOG,
+                                      f"attachments_missing:{sid}", logging.WARNING,
+                                      "session_queue.attachments_missing id=%s — attachment "
+                                      "file gone on the primary; entry cannot start", sid)
                     continue
                 # Ownership (#852 rule, same as every other acting loop): a worker
                 # drains only its own stamp; the primary drains NULL/own stamps and
