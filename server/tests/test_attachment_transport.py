@@ -166,7 +166,8 @@ def test_push_ledger_expires_and_caps(monkeypatch):
 
 class FakePull:
     def __init__(self, result=None, exc: Exception | None = None):
-        self.result, self.exc, self.calls = result, exc, []
+        self.result, self.exc = result, exc
+        self.calls: list[tuple[str, str, str]] = []
 
     async def attachment_bytes(self, session_id, *, sha256, media_type):
         self.calls.append((session_id, sha256, media_type))
