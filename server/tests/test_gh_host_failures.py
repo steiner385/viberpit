@@ -452,6 +452,21 @@ def test_demoting_caller_logs_http_499_at_info(caplog):
     assert levels["plain x"] == logging.WARNING
 
 
+def test_local_gh_timeout_is_a_transient_edge_failure_and_demotes(caplog):
+    """#3705: a local subprocess timeout on a slow gh call is retried next tick."""
+    msg = "Command '['gh', 'api', 'graphql']' timed out after 30 seconds"
+    assert host_failures.is_transient_github_edge_failure(msg) is True
+    assert host_failures.is_transient_github_edge_failure(
+        "timed out after 2.5 seconds") is True
+    lg = logging.getLogger("t.timeout")
+    with caplog.at_level(logging.DEBUG, logger="t.timeout"):
+        host_failures.log_gh_failure(lg, msg, "boom %s", "x", demote_edge_failures=True)
+        host_failures.log_gh_failure(lg, msg, "plain %s", "x")
+    levels = {r.getMessage(): r.levelno for r in caplog.records}
+    assert levels["boom x"] == logging.INFO
+    assert levels["plain x"] == logging.WARNING
+
+
 def test_a_bare_something_went_wrong_is_not_a_github_edge_failure():
     assert host_failures.is_transient_github_edge_failure(
         "Something went wrong") is False
@@ -507,7 +522,7 @@ def test_archive_audit_host_outage_files_one_issue(caplog, monkeypatch):
 
 def test_archive_audit_target_failure_still_names_the_target(caplog, monkeypatch):
     with caplog.at_level(logging.DEBUG):
-        _archive_audit_calls(STDERR_UNRELATED, monkeypatch)
+        _archive_audit_calls(STDERR_UNRELATED_NOT_5XX, monkeypatch)
     warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert any("repo=a/b head=x" in m for m in warned)
     assert any("repo=c/d number=2" in m for m in warned)
