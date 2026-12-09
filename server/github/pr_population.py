@@ -800,8 +800,12 @@ class PrPopulationPoller:
         except Exception as exc:
             _log_best_effort_failure("pr_population.timeline_capture_failed", exc)
         self._cache.update(new_cache)
-        # Drop error entries for repos no longer watched — same bound-the-map
-        # rule as `_eta_cache`/`_prev_stage` (`_evict_stale`).
+        # Drop entries for repos no longer watched — same bound-the-map rule as
+        # `_eta_cache`/`_prev_stage` (`_evict_stale`). For the cache it is also
+        # correctness: an unwatched repo's PR list is never refreshed again, yet
+        # PR Doctor sweeps `all()` and would judge it from that frozen snapshot
+        # (#3731). A watched repo whose fetch failed keeps its last list.
+        self._cache = {r: prs for r, prs in self._cache.items() if r in repos}
         self._last_error = {r: e for r, e in self._last_error.items() if r in repos}
         self._repo_gone &= set(repos)
         if any_fail and not any_ok:

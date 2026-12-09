@@ -93,6 +93,19 @@ def test_error_entry_dropped_when_repo_no_longer_watched():
     assert "o/gone" not in p.errors()
 
 
+def test_cache_entry_dropped_when_repo_no_longer_watched():
+    """#3731 sibling: a repo that leaves the watch list must not keep serving its
+    last PR list from ``all()``/``cached()``. PR Doctor sweeps ``all()``, so a
+    frozen repo kept being judged (and acted on) from a snapshot nothing refreshed."""
+    p = PrPopulationPoller(query_fn=lambda r: _resp(5))
+    asyncio.run(p.refresh_once(["o/gone", "o/other"]))
+    assert [pr.number for pr in p.cached("o/gone")] == [5]
+
+    asyncio.run(p.refresh_once(["o/other"]))
+    assert p.cached("o/gone") == ()
+    assert set(p.all()) == {"o/other"}
+
+
 def test_last_error_unknown_or_empty_repo_is_none():
     p = PrPopulationPoller(query_fn=lambda r: _resp(1))
     assert p.last_error("never/seen") is None

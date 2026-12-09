@@ -338,6 +338,31 @@ class PrStatusPoller:
                         log.warning("pr_poller.on_change callback raised", exc_info=True)
         return not failed
 
+    async def poll_cycle(self, pairs: list[tuple[str, str]]) -> bool:
+        """One full poll cycle over *pairs*, the complete set the poller tracks.
+
+        ``refresh_once`` rewrites only the pairs it queried, so a pair that LEAVES
+        the poll would keep its last snapshot forever — read by ``cached`` as if it
+        were current. Evict those here (#3731). ``refresh_once`` is also called
+        with partial lists (one session's pairs), so eviction belongs only to the
+        full cycle, never to ``refresh_once`` itself.
+
+        KinDash#22620/#22628: PR Doctor's fix session was the only session naming
+        the PR branch. Once it was archived and deleted the pair left the poll,
+        its snapshot froze at "new head, CI just starting" (``blocked``), and PR
+        Doctor read it ahead of the fresh population copy for hours while the
+        head went red.
+
+        A merged/closed entry is KEPT: it is final, and ``_pr_pairs`` drops a
+        terminal pair precisely because its entry says so — evicting it would
+        re-add the pair next cycle and flap it in and out of the poll."""
+        ok = await self.refresh_once(pairs)
+        polled = set(pairs)
+        for key in [k for k, info in self._cache.items()
+                    if k not in polled and info.state not in ("merged", "closed")]:
+            del self._cache[key]
+        return ok
+
     async def start(self) -> None:
         if self._task is None:
             self._task = asyncio.create_task(self._loop(), name="pr-status-poller")
@@ -369,7 +394,7 @@ class PrStatusPoller:
                 delay = max(delay, self._cooldown_until - self._clock())
             await asyncio.sleep(delay)
             pairs = await self._resolve_pairs()
-            await self.refresh_once(pairs)
+            await self.poll_cycle(pairs)
             # Post-cycle SWEEP hook: cache is now fresh. Fires regardless of any
             # checks-transition so PR Doctor can catch non-CI failure modes.
             await self._fire_on_cycle()
