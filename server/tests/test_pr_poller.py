@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import json
 
@@ -402,3 +403,105 @@ def test_default_query_tolerates_one_owner_failing(monkeypatch):
     # acme (global idx 0) succeeded; bad (global idx 1) failed → only r0 present.
     assert "r0" in resp["data"]
     assert "r1" not in resp["data"]
+
+
+# ---------------------------------------------------------------------------
+# #3731 — a pair that leaves the poll must not leave a frozen snapshot behind
+# ---------------------------------------------------------------------------
+
+def _states_query(states: dict[str, str]):
+    """query_fn answering each branch with a PR in ``states[branch]`` (OPEN/MERGED)."""
+    def qfn(pairs):
+        data = {}
+        for i, (_repo, br) in enumerate(pairs):
+            data[f"r{i}"] = {"pullRequests": {"nodes": [{
+                "number": 100 + i, "url": f"https://github.com/o/r/pull/{100 + i}",
+                "title": br, "state": states[br], "isDraft": False,
+                "updatedAt": "2026-12-09T17:55:00Z",
+                "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]},
+            }]}}
+        return {"data": data}
+    return qfn
+
+
+@pytest.mark.asyncio
+async def test_full_cycle_evicts_an_open_entry_whose_pair_left_the_poll():
+    """#3731: KinDash#22620/#22628. A PR Doctor fix session named the PR branch for
+    the two minutes it lived; once it was archived and deleted nothing named the
+    branch, so the per-branch poller stopped polling it — and its last snapshot
+    (the new head, CI just starting) stayed in the cache for hours, read ahead of
+    the fresh population copy. A full cycle drops it so readers fall back."""
+    p = PrStatusPoller(query_fn=_states_query({"fix": "OPEN", "other": "OPEN"}))
+    assert await p.poll_cycle([("o/r", "fix"), ("o/r", "other")]) is True
+    assert p.cached("o/r", "fix") is not None
+
+    assert await p.poll_cycle([("o/r", "other")]) is True
+    assert p.cached("o/r", "fix") is None
+    assert p.cached("o/r", "other") is not None
+
+
+@pytest.mark.asyncio
+async def test_full_cycle_keeps_a_terminal_entry_whose_pair_left_the_poll():
+    """``_pr_pairs`` drops a merged/closed pair BECAUSE its cache entry says so;
+    evicting that entry would re-add the pair next cycle and flap it forever."""
+    p = PrStatusPoller(query_fn=_states_query({"done": "MERGED"}))
+    await p.poll_cycle([("o/r", "done")])
+    assert p.cached("o/r", "done").state == "merged"
+
+    await p.poll_cycle([])
+    assert p.cached("o/r", "done").state == "merged"
+
+
+@pytest.mark.asyncio
+async def test_full_cycle_keeps_an_entry_whose_chunk_failed():
+    """A pair still in the poll keeps its last-known value through a failed query —
+    the eviction is about leaving the poll, not about one bad GitHub call."""
+    p = PrStatusPoller(query_fn=_states_query({"fix": "OPEN"}))
+    await p.poll_cycle([("o/r", "fix")])
+
+    def boom(pairs):
+        raise RuntimeError("gh down")
+
+    p._query_fn = boom
+    assert await p.poll_cycle([("o/r", "fix")]) is False
+    assert p.cached("o/r", "fix") is not None
+
+
+@pytest.mark.asyncio
+async def test_partial_refresh_never_evicts():
+    """An on-demand ``refresh_once`` for one session's pairs is not the poll's full
+    pair set; it must leave every other entry alone."""
+    p = PrStatusPoller(query_fn=_states_query({"a": "OPEN", "b": "OPEN"}))
+    await p.poll_cycle([("o/r", "a"), ("o/r", "b")])
+    await p.refresh_once([("o/r", "a")])
+    assert p.cached("o/r", "b") is not None
+
+
+@pytest.mark.asyncio
+async def test_loop_runs_the_evicting_full_cycle():
+    """The background loop — the path production runs — is the evicting one."""
+    p = PrStatusPoller(poll_interval=0, jitter_frac=0,
+                       query_fn=_states_query({"fix": "OPEN", "other": "OPEN"}))
+    rounds = [[("o/r", "fix"), ("o/r", "other")], [("o/r", "other")]]
+    cycles = 0
+    done = asyncio.Event()
+
+    def provider():
+        return rounds[min(cycles, len(rounds) - 1)]
+
+    def on_cycle():
+        nonlocal cycles
+        cycles += 1
+        if cycles == len(rounds):
+            done.set()
+
+    p.set_pairs_provider(provider)
+    p.set_on_cycle(on_cycle)
+    task = asyncio.create_task(p._loop())
+    try:
+        await asyncio.wait_for(done.wait(), timeout=5)
+    finally:
+        from server.aio import cancel_and_reap
+        await cancel_and_reap(task, phase="test-pr-poller-loop")
+    assert p.cached("o/r", "fix") is None
+    assert p.cached("o/r", "other") is not None
