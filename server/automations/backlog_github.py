@@ -476,9 +476,11 @@ def find_referencing_pr(ref: str, *, merged_after: str | None = None,
     creates the cross-reference even without a closing keyword).
 
     Preference: a PR whose own ``closingIssuesReferences`` names this issue
-    (linked) beats one that merely mentions it in passing — a drive-by mention
-    from an unrelated merged PR (e.g. a batch docs PR) must never outrank the
-    open-but-failing PR that actually implements the fix (#2201). Within a
+    (linked) beats one whose TITLE names it (``… (#N)``), which beats one that
+    merely mentions it in passing — a drive-by mention from an unrelated merged
+    PR (e.g. a batch docs PR, or an epic's plan PR listing it in a tasks table)
+    must never outrank the open PR that actually implements the fix (#2201,
+    #3726). Within a
     tier, MERGED beats OPEN (the work landed); a later reference beats an
     earlier one. CLOSED-unmerged and cross-repo references are ignored — a
     drive-by mention from a closed PR must never read as "PR closed unmerged →
@@ -515,10 +517,13 @@ def find_referencing_pr(ref: str, *, merged_after: str | None = None,
     if number_s.isdigit():
         number = int(number_s)
         linked = [s for s in srcs if _pr_closes_ref(s, repo, number)]
-        mentioned = [s for s in srcs if not _pr_closes_ref(s, repo, number)]
+        rest = [s for s in srcs if not _pr_closes_ref(s, repo, number)]
+        titled = [s for s in rest
+                  if _text_references_issue(s.get("title") or "", repo, number)]
+        mentioned = [s for s in rest if s not in titled]
     else:
-        linked, mentioned = [], srcs
-    best = _best(linked) or _best(mentioned)
+        linked, titled, mentioned = [], [], srcs
+    best = _best(linked) or _best(titled) or _best(mentioned)
     if best is None:
         return None
     merged = best.get("state") == "MERGED"
@@ -871,6 +876,29 @@ def _pr_left_open(ref: str, linkage: dict | None) -> LeftOpen | None:
     return declared_left_open(linkage.get("text") or "", repo, int(number_s))
 
 
+def _pr_claims_issue(ref: str, title: str, linkage: dict | None) -> bool | None:
+    """Whether the PR says something ABOUT issue *ref* rather than merely naming it
+    (#3726): its title names it (``… (#N)``), GitHub will close it
+    (``closingIssuesReferences``), or its body/commits put a closing or non-closing
+    keyword in front of it or list it as deferred. A bare ``#N`` in a plan's tasks
+    table is not a claim. ``None`` when the PR-side text is unknown and the title
+    did not settle it."""
+    repo, number_s = _split_ref(ref)
+    if not number_s.isdigit():
+        return None
+    number = int(number_s)
+    if _text_references_issue(title or "", repo, number):
+        return True
+    if linkage is None:
+        return None
+    if number in (linkage.get("closing") or ()):
+        return True
+    text = linkage.get("text") or ""
+    return (_keyword_references_issue(text, _CLOSING_KEYWORDS, repo, number)
+            or _keyword_references_issue(text, _NON_CLOSING_KEYWORDS, repo, number)
+            or _text_defers_issue(text, repo, number))
+
+
 def _pr_issue_linked(ref: str, pr_number: int, linkage: dict | None, *,
                      gh_run: GhRun) -> bool | None:
     """Whether merged PR ``pr_number`` verifiably references issue *ref*.
@@ -1085,7 +1113,8 @@ def _leave_open(ref: str, why: str, disposition: LeftOpenDisposition, pr_link: s
         gh_run=gh_run)
 
 
-def close_batch_issues(batch, info, *, gh_run: GhRun = gitrepos._run_gh) -> str:
+def close_batch_issues(batch, info, *, gh_run: GhRun = gitrepos._run_gh,
+                       authored: bool | None = None) -> str:
     """Close the batch's issues after its PR merged — FAIL CLOSED on linkage.
 
     The implement prompt asks for ``Fixes #N`` in the PR body, but sessions
@@ -1098,6 +1127,13 @@ def close_batch_issues(batch, info, *, gh_run: GhRun = gitrepos._run_gh) -> str:
     twice). So each issue is closed only with verified linkage to this PR
     (:func:`_pr_issue_linked`); one PR-side lookup covers the batch, plus one
     timeline lookup per issue the PR side didn't resolve.
+
+    ``authored`` says whether the PR's head is one of the batch session's own
+    branches (``None``: unknown). A PR that is NOT the session's own was found
+    because it mentions the issue, and a mention alone is not linkage (#3726: an
+    epic's docs-only plan PR listing the issue in its tasks table closed it as
+    "Implemented by"): such a PR counts as linked only where it claims the issue
+    (:func:`_pr_claims_issue`); a bare mention reads as unlinked.
 
     Returns the close-out outcome for the sweep:
 
@@ -1126,6 +1162,12 @@ def close_batch_issues(batch, info, *, gh_run: GhRun = gitrepos._run_gh) -> str:
     linkage = _pr_linkage(repo, pr_number, gh_run=gh_run)
     verdicts = {ref: _pr_issue_linked(ref, pr_number, linkage, gh_run=gh_run)
                 for ref in batch.issues}
+    if authored is False:
+        title = getattr(info, "title", "") or ""
+        for ref, verdict in verdicts.items():
+            if verdict is True:
+                claim = _pr_claims_issue(ref, title, linkage)
+                verdicts[ref] = None if claim is None else claim
     linked = [ref for ref, v in verdicts.items() if v is True]
     unlinked = [ref for ref, v in verdicts.items() if v is False]
     if not linked:
