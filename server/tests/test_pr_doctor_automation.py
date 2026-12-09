@@ -37,5 +37,7 @@ def test_config_schema_v1_fields():
     assert keys["auto_update_out_of_date"].type == "bool" and keys["auto_update_out_of_date"].default is True
     assert keys["auto_fix_failing_ci"].default is True
     assert keys["auto_resolve_conflicts"].default is False
-    # stuck_checks deferred to v2 — no such field
-    assert "auto_rerun_stuck_checks" not in keys
+    # #3723: stuck checks get a capped cancel-and-re-run.
+    assert keys["auto_rerun_stuck_checks"].type == "bool"
+    assert keys["auto_rerun_stuck_checks"].default is True
+    assert keys["max_stuck_reruns"].type == "int" and keys["max_stuck_reruns"].default == 2

@@ -142,6 +142,44 @@ def build_conflict_fix_prompt(
     )
 
 
+def build_stuck_checks_prompt(
+    repo: str, pr: PullRequestInfo, *,
+    engine: AgentEngine | str = AgentEngine.CLAUDE_CODE,
+) -> str:
+    """A system-originated prompt for a PR whose checks keep hanging (#3723). Pure.
+
+    PR Doctor reaches this only after its capped cancel-and-re-runs at this head
+    did not clear the hang, so a plain re-run is already ruled out: the session's
+    job is to find why the job never reports — the change itself (a test that
+    deadlocks, a step waiting on input), or the CI infrastructure."""
+    stuck = [c.name for c in pr.checks_detail if c.conclusion in ("pending", "cancelled")]
+    names = ", ".join(f"`{n}`" for n in stuck) or "some of its checks"
+    return (
+        f"Your pull request {repo}#{pr.number} (\"{pr.title}\") has CI that never "
+        f"finishes: {names} did not report for over two hours, and PR Doctor already "
+        f"cancelled and re-ran the stuck workflow runs at this head without clearing it. "
+        f"Investigate the hang.\n\n"
+        f"Steps:\n"
+        f"1. {_checkout_step(pr)}\n"
+        f"2. Find the stuck run and job: `gh pr checks {pr.number}`, then "
+        f"`gh run view <run-id>` and `gh run view <run-id> --log` (or the job's live log) "
+        f"to see the last step that made progress.\n"
+        f"3. Decide whether THIS change causes the hang (a test that deadlocks or waits "
+        f"forever, a step blocked on input, an unbounded retry loop, a job matrix that "
+        f"never schedules). Reproduce it locally where you can.\n"
+        f"4. If the change causes it, fix the root cause, commit, and push "
+        f"(`git push origin HEAD:{_head_branch(pr)}`) so CI re-runs. End the commit "
+        f"message with:\n"
+        f"   `{commit_trailer(engine)}`\n"
+        f"5. If it is NOT this change (runner outage, billing or quota refusal, a "
+        f"workflow on the base branch that hangs for every PR), change nothing on this "
+        f"branch: report the evidence so a human can fix CI itself.\n"
+        f"6. {_merge_state_step(pr)}\n"
+        f"7. Briefly report where it hung and what you changed (or why nothing).\n\n"
+        f"PR: {pr.url}"
+    )
+
+
 def build_queue_group_fix_prompt(
     repo: str, pr: PullRequestInfo, *, jobs: tuple[str, ...] | list[str],
     paths: tuple[str, ...] | list[str] = (), earlier: int | None = None,

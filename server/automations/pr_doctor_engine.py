@@ -3,7 +3,9 @@
 classify(info) -> failure mode; plan_recovery(...) -> a RecoveryAction the
 orchestrator (Plan B) executes; plus per-target retry/re-arm/terminate helpers.
 v1 handles failing CI, out-of-date branch, and merge conflict; checks that
-outlive ``STUCK_CHECK_AFTER`` classify as ``stuck_checks`` (alert only, #3159).
+outlive ``STUCK_CHECK_AFTER`` classify as ``stuck_checks`` (#3159), which PR
+Doctor answers with a capped cancel-and-re-run of the stuck workflow runs and,
+once that cap is spent at a head, a session that investigates the hang (#3723).
 
 ``ci_red_is_unproven`` (issue #2218) is the freshness half of ``failing_ci``: a
 rollup can read FAILURE because its checks were CANCELLED (a push superseded the
@@ -195,6 +197,16 @@ def classify(info: PullRequestInfo, now: datetime | None = None) -> str | None:
             # run was merely superseded gets a mechanical update-branch pushed at
             # it (PR #2213 was armed and not in a queue). Wait for the next poll.
             return None if ci_red_is_unproven(info) else "failing_ci"
+        if info.checks == "pending" and _has_real_failure(info):
+            # #3723: GitHub's rollup reads PENDING, not FAILURE, while ANY check is
+            # still running, even after a sibling has failed. KinDash#22521 had
+            # both integration shards red while one affected-tests job ran on for
+            # 30+ minutes, so the PR read "blocked" and PR Doctor never acted. A
+            # failure a non-rollup check earned is already evidence (see
+            # ``ci_red_is_unproven``); BLOCKED says a required gate is not green,
+            # so the red is blocking the merge. Act now rather than wait for a
+            # slow (or never-finishing) sibling.
+            return "failing_ci"
         # Same freshness guard as the failing_ci arm above, and for the same
         # reason: this repo has no real GitHub merge queue (`in_merge_queue` is
         # never true), so "armed + BLOCKED + not in queue" is indistinguishable
@@ -259,12 +271,13 @@ class Propose:
 
 @dataclass(frozen=True)
 class Mechanical:
-    kind: str  # "out_of_date"
+    kind: str  # "out_of_date" | "stuck_enqueue" | "stuck_checks" (a CI re-run)
 
 
 @dataclass(frozen=True)
 class SessionFix:
     kind: str  # "failing_ci" | "merge_conflict" | "comment_command" | "queue_group_failed"
+    #            | "stuck_checks" (investigate a hang the re-runs did not clear)
 
 
 @dataclass(frozen=True)
@@ -292,16 +305,15 @@ _AUTO_FLAG = {
 
 
 def plan_recovery(failure_mode: str | None, mode: str, config: dict,
-                  state: dict) -> RecoveryAction:
+                  state: dict, now: datetime | None = None) -> RecoveryAction:
     """Map a failure mode + automation mode + config + per-target state to an
     action. Pure + total. (Repo-scope gating happens in the orchestrator before
-    this is called — see Plan B — so `enabled_repos` is not consulted here.)"""
+    this is called — see Plan B — so `enabled_repos` is not consulted here.)
+    *now* only matters for ``stuck_checks`` (the re-run cooldown)."""
     if failure_mode is None:
         return Notify()
-    if failure_mode in ("blocked", "stuck_checks"):
-        # blocked: review required — never auto-act. stuck_checks (#3159): a check
-        # that will never report; re-running it is a human call until a capped
-        # mechanical re-run exists. The orchestrator raises the alert.
+    if failure_mode == "blocked":
+        # blocked: review required — never auto-act.
         return Notify()
     if mode == "off":
         return Notify()
@@ -309,6 +321,8 @@ def plan_recovery(failure_mode: str | None, mode: str, config: dict,
         return Notify()
     if mode == "propose":
         return Propose(kind=failure_mode)
+    if failure_mode == STUCK:
+        return _plan_stuck(config, state, now)
     # mode == "auto": gate risky modes; fall back to propose when the flag is off.
     # Use .get() so an unrecognised/future failure mode
     # produces a safe Notify() rather than a KeyError.
@@ -326,6 +340,91 @@ def plan_recovery(failure_mode: str | None, mode: str, config: dict,
     if state.get(total_key, 0) >= cap:
         return GiveUp()
     return Mechanical(kind=failure_mode) if mechanical else SessionFix(kind=failure_mode)
+
+
+# --- stuck checks: capped cancel-and-re-run, then investigate (#3723) ---------
+
+STUCK = "stuck_checks"
+# Per-target state: {"head": sha, "count": n, "at": iso} — the re-runs PR Doctor
+# has issued at ``head``. Keyed on the head so a push starts a fresh budget, and
+# deliberately separate from ``total_mechanical``: a re-run touches no branch, so
+# it must not eat the update-branch budget (or be blocked by it).
+STUCK_RERUNS = "stuck_reruns"
+# A re-run's new checks are fresh, so they cannot read as stuck again for
+# ``STUCK_CHECK_AFTER``; the cooldown covers the poll cache still showing the
+# OLD stuck run for a cycle or two after the re-run was issued.
+STUCK_RERUN_COOLDOWN = timedelta(minutes=15)
+DEFAULT_MAX_STUCK_RERUNS = 2
+
+
+def stuck_reruns_at(state: dict, head_sha: str | None) -> int:
+    """How many stuck-check re-runs PR Doctor has issued at *head_sha*. Pure."""
+    rec = state.get(STUCK_RERUNS) or {}
+    return int(rec.get("count") or 0) if head_sha and rec.get("head") == head_sha else 0
+
+
+def record_stuck_rerun(state: dict, head_sha: str, now: datetime | None = None) -> dict:
+    """*state* with one more re-run counted at *head_sha*. Pure — a new dict."""
+    at = (now or datetime.now(timezone.utc)).isoformat()
+    return {**state, STUCK_RERUNS: {"head": head_sha,
+                                    "count": stuck_reruns_at(state, head_sha) + 1, "at": at}}
+
+
+def _plan_stuck(config: dict, state: dict, now: datetime | None) -> RecoveryAction:
+    """Re-run while the per-head budget lasts, then hand the hang to a session.
+
+    The head is ``last_head_sha``, which ``apply_rearm`` stamps from the PR being
+    judged. Within ``STUCK_RERUN_COOLDOWN`` of the last re-run nothing happens: the
+    snapshot can still be the pre-re-run one."""
+    if not config.get("auto_rerun_stuck_checks", True):
+        return Propose(kind=STUCK)
+    head = state.get("last_head_sha")
+    done = stuck_reruns_at(state, head)
+    if done:
+        at = _parse_ts((state.get(STUCK_RERUNS) or {}).get("at"))
+        if at is None or (now or datetime.now(timezone.utc)) - at < STUCK_RERUN_COOLDOWN:
+            return Notify()
+    if done < int(config.get("max_stuck_reruns", DEFAULT_MAX_STUCK_RERUNS)):
+        return Mechanical(kind=STUCK)
+    if state.get("total_attempts", 0) >= config.get("max_attempts", 3):
+        return GiveUp()
+    return SessionFix(kind=STUCK)
+
+
+_LIVE_RUN = frozenset({"queued", "in_progress", "waiting", "pending", "requested"})
+
+
+def select_stuck_runs(runs: list[dict], now: datetime | None = None) -> list[dict]:
+    """The workflow runs a stuck-check re-run should cancel and re-run. Pure.
+
+    *runs* are GitHub REST ``actions/runs?head_sha=`` items for the PR's head. Only
+    the newest run of each workflow counts (an older one was superseded). Picked:
+
+    * a run still live (queued / in progress / waiting) that started more than
+      ``STUCK_CHECK_AFTER`` ago — the run whose job never reports, and any gate
+      run (KinDash's ``ops-ci-completion``) parked waiting on it;
+    * a run that finished ``cancelled`` more than ``STUCK_CHECK_AFTER`` ago — the
+      #3159 cancelled shape, where nothing newer is coming for this head.
+
+    A run without a usable timestamp is never picked (fails closed)."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - STUCK_CHECK_AFTER
+    newest: dict = {}
+    for run in runs:
+        key = run.get("workflow_id") or run.get("name")
+        if key not in newest or (run.get("id") or 0) > (newest[key].get("id") or 0):
+            newest[key] = run
+    picked = []
+    for run in newest.values():
+        if run.get("status") in _LIVE_RUN:
+            started = _parse_ts(run.get("run_started_at") or run.get("created_at"))
+            if started is not None and started < cutoff:
+                picked.append(run)
+        elif run.get("status") == "completed" and run.get("conclusion") == "cancelled":
+            ended = _parse_ts(run.get("updated_at"))
+            if ended is not None and ended < cutoff:
+                picked.append(run)
+    return sorted(picked, key=lambda r: r.get("id") or 0)
 
 
 # ---------------------------------------------------------------------------
@@ -489,7 +588,7 @@ def stale_dispatch_reason(kind: str, snapshot: PullRequestInfo,
         return live.state
     if snapshot.head_sha and live.head_sha and live.head_sha != snapshot.head_sha:
         return "head_moved"
-    if kind in ("failing_ci", "merge_conflict") and classify(live) != kind:
+    if kind in ("failing_ci", "merge_conflict", STUCK) and classify(live) != kind:
         return "resolved"
     return None
 

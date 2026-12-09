@@ -17,7 +17,7 @@ def _orch():
 async def test_dispatch_registers_pr_doctor_and_backlog():
     orch = _orch()
     assert orch._action_providers["pr-doctor"].valid_kinds == frozenset(
-        {"failing_ci", "merge_conflict", "out_of_date", "stuck_enqueue"})
+        {"failing_ci", "merge_conflict", "out_of_date", "stuck_enqueue", "stuck_checks"})
     assert orch._action_providers["backlog-runner"].valid_kinds == frozenset({"implement"})
     # cicd-doctor is the third registered provider (#465); systemic-red incidents
     # add Clear brake and Dismiss (spec 2026-10-31 §5a).
