@@ -1075,6 +1075,14 @@ _RECURRING_TICK_INTERVAL: float = 30.0
 # turn EVERY transcript into an empty one — fall back to the default instead.
 _TRANSCRIPT_WINDOW_CEILING_S = env_float("VIBERPIT_TRANSCRIPT_WINDOW_CEILING_S", 10.0, minimum=0.1)
 
+# A transcript resolution that timed out is remembered per session for this long, so
+# an attach/review retry answers "no history" at once instead of re-running the same
+# sshfs globs — and stacking another unkillable to_thread worker behind the first
+# (#3725). Short on purpose: a transcript that turns up is visible within a minute.
+# 0 disables the cache.
+_TRANSCRIPT_RESOLVE_MISS_TTL_S = env_float("VIBERPIT_TRANSCRIPT_RESOLVE_MISS_TTL_S", 60.0,
+                                           minimum=0.0)
+
 # Replay and pause both re-enter from polling loops — titling/summary sweeps for the
 # first, the stuck-session sweep for the second — so an unfixable session repeats its
 # one failure on every tick. Left unthrottled that is what filed #1852 (66 replay
@@ -1082,6 +1090,9 @@ _TRANSCRIPT_WINDOW_CEILING_S = env_float("VIBERPIT_TRANSCRIPT_WINDOW_CEILING_S",
 # identical `recover.paused` records for a single session). One throttle per record
 # family: sharing one would let the chattier family evict the quieter one's keys.
 _REPLAY_FAILURE_LOG = LogThrottle()
+# One foreground WARNING per session per window for a timed-out transcript
+# resolution; repeats (an attach retry loop, #3725) drop to DEBUG.
+_TRANSCRIPT_RESOLVE_TIMEOUT_LOG = LogThrottle()
 _PAUSE_LOG = LogThrottle()
 # A queued entry whose attachment file is gone on the primary is re-met on every
 # drain tick (~30 s) for as long as it stays queued: one WARNING per entry per window.
@@ -1739,6 +1750,9 @@ class SessionOrchestrator:
         }
         # In-memory map: session_id → SessionRecord
         self._records: dict[str, SessionRecord] = {}
+        # session_id → monotonic time its Claude transcript resolution last timed out;
+        # see _TRANSCRIPT_RESOLVE_MISS_TTL_S (#3725).
+        self._transcript_resolve_misses: dict[str, float] = {}
         # session_id → full spawn kwargs for a model-gated session parked at
         # 'pending_approval' (see _hold_for_approval). The approve path (Task 10)
         # spawns from these. In-memory only; a restart rebuilds the row-backed view
@@ -33908,16 +33922,36 @@ class SessionOrchestrator:
                 path = await self.resolve_transcript_path(session_id)
             return path, until_uuid
 
+        # A resolution that just timed out is answered from memory: re-globbing within
+        # the TTL would repeat the miss and stack another to_thread worker behind the
+        # one still wedged (#3725). Only bounded (resolve_timeout_s) callers consult
+        # it — an unbounded caller never produced the miss and may afford the wait.
+        misses = self._transcript_resolve_misses
+        if resolve_timeout_s is not None and session_id in misses:
+            if time.monotonic() - misses[session_id] < _TRANSCRIPT_RESOLVE_MISS_TTL_S:
+                log.debug("session.transcript_resolve id=%s recently timed out — "
+                          "no history (cached)", session_id)
+                return None
+            misses.pop(session_id, None)
         try:
             # wait_for cannot stop a to_thread glob already running; it bounds the
             # caller, and the thread finishes (or wedges) on its own — the same
             # limitation transcript_window documents for the window read.
             path, until_uuid = await asyncio.wait_for(_resolve(), timeout=resolve_timeout_s)
         except asyncio.TimeoutError:
-            log.log(logging.INFO if background else logging.WARNING,
-                    "session.transcript_resolve id=%s exceeded %.0fs — no history",
+            if _TRANSCRIPT_RESOLVE_MISS_TTL_S > 0:
+                now = time.monotonic()
+                for sid in [s for s, at in misses.items()
+                            if now - at >= _TRANSCRIPT_RESOLVE_MISS_TTL_S]:
+                    del misses[sid]
+                misses[session_id] = now
+            level = logging.INFO if background else logging.WARNING
+            if not background and not _TRANSCRIPT_RESOLVE_TIMEOUT_LOG.should_log(session_id):
+                level = logging.INFO
+            log.log(level, "session.transcript_resolve id=%s exceeded %.0fs — no history",
                     session_id, resolve_timeout_s)
             return None
+        misses.pop(session_id, None)
         return ClaudeTranscriptReplay(path, until_uuid=until_uuid) if path else None
 
     async def _row_engine_ref(self, session_id: str) -> "_RowEngineRef | None":

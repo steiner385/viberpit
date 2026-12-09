@@ -734,6 +734,65 @@ async def test_transcript_window_bounds_a_slow_transcript_resolution(
 
 
 @pytest.mark.asyncio
+async def test_timed_out_resolution_is_negative_cached_and_warns_once(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    """An attach retry after a resolution timeout answers None at once without
+    re-globbing (which would stack another wedged to_thread worker), and only the
+    first foreground miss is a WARNING the error sink files (#3725). Once the TTL
+    lapses the next call resolves again."""
+    import threading
+
+    import server.sessions.orchestrator as orch_mod
+    monkeypatch.setattr(orch_mod, "_TRANSCRIPT_WINDOW_CEILING_S", 0.2)
+    orch_mod._TRANSCRIPT_RESOLVE_TIMEOUT_LOG.clear()
+    orch = _orch(tmp_path)
+    orch._records["s1"] = _record("s1", tmp_path, engine=AgentEngine.CLAUDE_CODE)
+    release = threading.Event()
+    calls = 0
+
+    def wedged_glob(*_a, **_k):
+        nonlocal calls
+        calls += 1
+        release.wait(10)
+        return None
+
+    try:
+        with patch.object(orch, "_find_transcript", side_effect=wedged_glob), \
+                caplog.at_level(logging.DEBUG, logger=orch_mod.log.name):
+            assert await orch.transcript_window("s1") is None
+            assert calls == 1
+            # Within the TTL: answered from the cache, no new glob, no new WARNING.
+            for _ in range(3):
+                assert await orch.transcript_window("s1") is None
+            assert calls == 1
+            # TTL lapsed: resolves again; the repeat timeout is still not a WARNING.
+            orch._transcript_resolve_misses["s1"] -= orch_mod._TRANSCRIPT_RESOLVE_MISS_TTL_S + 1
+            assert await orch.transcript_window("s1") is None
+            assert calls == 2
+    finally:
+        release.set()
+        orch_mod._TRANSCRIPT_RESOLVE_TIMEOUT_LOG.clear()
+    timeouts = [r for r in caplog.records
+                if "transcript_resolve" in r.getMessage() and "exceeded" in r.getMessage()]
+    assert [r.levelno for r in timeouts] == [logging.WARNING, logging.INFO]
+
+
+@pytest.mark.asyncio
+async def test_successful_resolution_clears_a_cached_miss(tmp_path: Path) -> None:
+    """A transcript that turns up after a miss is read as soon as the TTL lapses, and
+    an unbounded caller is never refused by the cache."""
+    orch = _orch(tmp_path)
+    orch._records["s1"] = _record("s1", tmp_path, engine=AgentEngine.CLAUDE_CODE)
+    import time as _time
+    orch._transcript_resolve_misses["s1"] = _time.monotonic()
+    with patch.object(orch, "transcript_source", return_value=(None, None)) as source, \
+            patch.object(orch, "resolve_transcript_path", return_value=None):
+        assert await orch._engine_replay("s1") is None  # unbounded: resolves
+    source.assert_called_once()
+    assert "s1" not in orch._transcript_resolve_misses
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("preexisting_row", [False, True], ids=["fresh", "queued"])
 @pytest.mark.parametrize("prompt_state", ["command", "pending", "started"])
 async def test_codex_native_id_survives_restart_at_first_turn_boundary(
