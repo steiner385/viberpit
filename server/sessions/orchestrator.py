@@ -11707,6 +11707,29 @@ class SessionOrchestrator:
         cairnea/KinDash#17006 bounced on #16889's three-days-merged hold)."""
         repo = target.split("#", 1)[0]
         st = await self._backlog_ctx.get_target_state(target)
+        handed_off = bool(st.get("handed_off"))
+        sid = st.get("session_id") or (st.get("implementation_session_id") if handed_off else None)
+        for branch in await self._backlog_session_branches(st):
+            info = self._pr_poller.cached(repo, branch)
+            if info is not None:
+                return info
+        if not handed_off and (sid is None or not await self._backlog_session_ended(sid)):
+            return None
+        from server.automations import backlog_github
+        # A PR merged before this claim began is an earlier claim's, already closed
+        # out (#3216) — never this session's work.
+        return await asyncio.to_thread(
+            backlog_github.find_referencing_pr, target,
+            merged_after=st.get("claimed_at"), gh_run=self._gh_run)
+
+    async def _backlog_session_branches(self, st: dict) -> list[str]:
+        """Every branch the runner target's session is known to have worked on —
+        the snapshot ``branch``, then the live record (or the DB row once it is
+        gone): its ``branch`` and ``authored_branches``. Deduplicated, in order.
+
+        The one answer to "is this PR the batch session's own work?": the sweep
+        reads the poller cache per branch, and the close-out (#3726) tells a PR the
+        session opened from one it merely found mentioning the issue."""
         branches: list[str] = []
         if st.get("branch"):
             branches.append(st["branch"])
@@ -11728,18 +11751,7 @@ class SessionOrchestrator:
                     if row.branch:
                         branches.append(row.branch)
                     branches.extend(row.authored_branches or [])
-        for branch in dict.fromkeys(branches):
-            info = self._pr_poller.cached(repo, branch)
-            if info is not None:
-                return info
-        if not handed_off and (sid is None or not await self._backlog_session_ended(sid)):
-            return None
-        from server.automations import backlog_github
-        # A PR merged before this claim began is an earlier claim's, already closed
-        # out (#3216) — never this session's work.
-        return await asyncio.to_thread(
-            backlog_github.find_referencing_pr, target,
-            merged_after=st.get("claimed_at"), gh_run=self._gh_run)
+        return list(dict.fromkeys(branches))
 
     async def _pr_doctor_enabled(self) -> bool:
         """True iff the pr-doctor automation row exists and is enabled.
@@ -12741,8 +12753,16 @@ class SessionOrchestrator:
         Best-effort, off the event loop."""
         from server.automations import backlog_github
         batch = await self._backlog_batch_for(target)
+        # #3726: a PR off the session's own branches was FOUND by mentioning the
+        # issue — it may only close what it claims. An unknown head (a cached
+        # poller row without one) keeps the legacy tolerance.
+        authored: bool | None = None
+        if info.head_ref:
+            st = await self._backlog_ctx.get_target_state(target)
+            authored = info.head_ref in await self._backlog_session_branches(st)
         return await asyncio.to_thread(
-            backlog_github.close_batch_issues, batch, info, gh_run=self._gh_run)
+            backlog_github.close_batch_issues, batch, info, gh_run=self._gh_run,
+            authored=authored)
 
     async def _backlog_closeout_completed(self, target: str, state: dict) -> bool:
         """Read-only reconciliation of a lost close-out response by canonical IDs."""

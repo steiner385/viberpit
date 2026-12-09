@@ -358,6 +358,23 @@ def test_find_referencing_pr_falls_back_to_mentions_when_nothing_is_linked():
     assert (info.number, info.state) == (2, "merged")
 
 
+def test_find_referencing_pr_titled_pr_outranks_a_merged_bare_mention():
+    """#3726: an epic's docs-only plan PR merged listing the issue in a tasks table;
+    the open PR titled ``… (#22609)`` is the issue's real implementation and must
+    win even though MERGED normally beats OPEN."""
+    from server.automations.backlog_github import find_referencing_pr
+    plan = {**_pr_node(22617, "MERGED", branch="sdlc/plan"),
+            "title": "docs(sdlc): plan to close the audit's gaps"}
+    impl = {**_pr_node(22638, "OPEN", branch="fix/22609"),
+            "title": "feat(settings): Connected apps for everyone 13+ (#22609)"}
+    fake = FakeGh({("api", "graphql"): _proc(stdout=_timeline_stdout([impl, plan]))})
+
+    info = find_referencing_pr("o/r#22609", gh_run=fake)
+
+    assert info is not None
+    assert (info.number, info.state) == (22638, "open")
+
+
 def test_find_referencing_pr_passes_repo_app_token():
     from server.automations.backlog_github import find_referencing_pr
     fake = FakeGh({("api", "graphql"): _proc(stdout=_timeline_stdout([]))})
@@ -550,6 +567,73 @@ def test_close_batch_issues_mixed_unlinked_and_unverifiable_retries():
 
     assert outcome == "retry"
     assert not [c for c in gh.calls if c[0] == "issue"]
+
+
+def _found_info(number=42, title="t", head="other/branch"):
+    from server.github.pr_status import PullRequestInfo
+    return PullRequestInfo(number=number, url=f"https://github.com/o/r/pull/{number}",
+                           state="merged", checks="none", title=title, merged=True,
+                           head_ref=head)
+
+
+def test_close_batch_issues_bare_mention_from_a_foreign_pr_closes_nothing():
+    """#3726: a docs-only plan PR (not the batch session's branch) that lists the
+    issue in its tasks table — no keyword, not in its title — is not linkage."""
+    from server.automations.backlog_github import close_batch_issues
+    body = "Refs #22616\n\n  3. Your own account: #22607, #22608, #22609, #22598"
+    gh = RoutedGh(_proc(stdout=_linkage_stdout(body=body)))
+    batch = Batch(primary="o/r#22609", issues=["o/r#22609"], repo="o/r")
+
+    outcome = close_batch_issues(batch, _found_info(title="docs(sdlc): plan"),
+                                 gh_run=gh, authored=False)
+
+    assert outcome == "unlinked"
+    assert not [c for c in gh.calls if c[:2] == ["issue", "close"]]
+
+
+@pytest.mark.parametrize("authored", [True, None])
+def test_close_batch_issues_bare_mention_still_closes_for_the_sessions_own_pr(authored):
+    """The session's own PR that forgot ``Fixes`` keeps the close-out tolerance;
+    unknown provenance keeps it too."""
+    from server.automations.backlog_github import close_batch_issues
+    gh = RoutedGh(_proc(stdout=_linkage_stdout(body="Implements #8 and #9.")))
+
+    outcome = close_batch_issues(_batch89(), _found_info(), gh_run=gh, authored=authored)
+
+    assert outcome == "closed"
+
+
+@pytest.mark.parametrize("title,body", [
+    ("feat: thing (#8)", "Implements #8. Fixes #9"),   # title + keyword
+    ("t", "Fixes #8\nResolves #9"),                      # keywords only
+])
+def test_close_batch_issues_foreign_pr_that_claims_the_issue_closes_it(title, body):
+    from server.automations.backlog_github import close_batch_issues
+    gh = RoutedGh(_proc(stdout=_linkage_stdout(body=body)))
+
+    outcome = close_batch_issues(_batch89(), _found_info(title=title), gh_run=gh,
+                                 authored=False)
+
+    assert outcome == "closed"
+    closes = [c for c in gh.calls if c[:2] == ["issue", "close"]]
+    assert {c[2] for c in closes} == {"8", "9"}
+
+
+def test_close_batch_issues_foreign_pr_with_unknown_text_retries():
+    """PR text unknown and the title does not name the issue: the timeline
+    cross-reference alone proves only a mention — retry, close nothing."""
+    from server.automations.backlog_github import close_batch_issues
+    pr_node = {"number": 42, "url": "https://github.com/o/r/pull/42", "title": "t",
+               "state": "MERGED", "isDraft": False, "headRefName": "b",
+               "autoMergeRequest": None}
+    gh = RoutedGh(_proc(returncode=1, stderr="boom"),
+                  timeline_procs={8: _proc(stdout=_crossref_stdout([pr_node])),
+                                  9: _proc(stdout=_crossref_stdout([pr_node]))})
+
+    outcome = close_batch_issues(_batch89(), _found_info(), gh_run=gh, authored=False)
+
+    assert outcome == "retry"
+    assert not [c for c in gh.calls if c[:2] == ["issue", "close"]]
 
 
 # --------------------------------------------------------------------------- #
