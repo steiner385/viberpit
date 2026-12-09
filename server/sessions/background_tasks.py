@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import cast
 
+from .transcript_bytes import iter_jsonl
 from .transcript_entries import is_tool_result_entry
 
 _TUID = re.compile(r"<tool-use-id>(.*?)</tool-use-id>")
@@ -314,21 +315,9 @@ def _open_tasks_from(entries, treat_killed_as_open: bool) -> list[OpenBgTask]:
 
 def _iter_jsonl(jsonl_path: str):
     """Yield each well-formed, non-sidechain JSON object from a transcript .jsonl."""
-    try:
-        f = open(jsonl_path, errors="ignore")
-    except OSError:
-        return
-    with f:
-        for raw in f:
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                o = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(o, dict) and not o.get("isSidechain"):
-                yield o
+    for o in iter_jsonl(jsonl_path):
+        if not o.get("isSidechain"):
+            yield o
 
 
 def _assistant_tool_names(o: dict) -> list[str]:

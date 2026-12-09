@@ -13,6 +13,7 @@ from server.config import env_float
 from . import events as ev
 from .tools.registry import TURN_SIGNAL_NAMES
 from .transcript_entries import is_harness_user_entry
+from .transcript_bytes import iter_jsonl
 
 log = logging.getLogger("server.sessions.replay")
 
@@ -89,22 +90,12 @@ def _read_jsonl(path: str) -> Iterator:
     A generator, not a list (#2885): callers turn each entry into events and drop it,
     so streaming keeps one raw entry alive at a time instead of the whole file's
     dicts. A long transcript (91 MB measured on dobby) used to hold ~200 MB of raw
-    dicts alongside the events built from them."""
-    try:
-        f = open(path, errors="ignore")
-    except OSError:
-        return
-    with f:
-        for raw in f:
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                o = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(o, dict):
-                yield o
+    dicts alongside the events built from them.
+
+    Backed by ``transcript_bytes`` (#3728): the background sweeps re-parse the same
+    transcripts many times a minute over an sshfs mount, so only what was appended
+    since the last read crosses the wire."""
+    yield from iter_jsonl(path)
 
 
 # A parse of a transcript at least this large is followed by malloc_trim(0) (#2885).
@@ -1027,29 +1018,21 @@ def last_question_events(path: str) -> list["ev.Question"]:
     ``asyncio.to_thread`` — as every other transcript reader in this module does.
     """
     latest: list[ev.Question] = []
-    try:
-        with open(path, errors="ignore") as fh:
-            for line in fh:
-                try:
-                    d = json.loads(line)
-                except Exception:
-                    continue
-                msg = d.get("message") or {}
-                content = msg.get("content")
-                if not isinstance(content, list):
-                    continue
-                # _ts_ms, not the raw ISO string: Question.ts is float-millis on
-                # the wire (and numeric in the client's EvQuestion). A string
-                # would only show when the block does NOT already exist — i.e.
-                # the question fell outside the replay window — and the reducer
-                # would then mint a block with a string ts.
-                qs = [e for e in _assistant_block_events(
-                          content, d.get("uuid"), _ts_ms(d), None)
-                      if isinstance(e, ev.Question)]
-                if qs:
-                    latest = qs
-    except OSError:
-        return []
+    for d in _read_jsonl(path):
+        msg = d.get("message") or {}
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        # _ts_ms, not the raw ISO string: Question.ts is float-millis on
+        # the wire (and numeric in the client's EvQuestion). A string
+        # would only show when the block does NOT already exist — i.e.
+        # the question fell outside the replay window — and the reducer
+        # would then mint a block with a string ts.
+        qs = [e for e in _assistant_block_events(
+                  content, d.get("uuid"), _ts_ms(d), None)
+              if isinstance(e, ev.Question)]
+        if qs:
+            latest = qs
     for q in latest:
         q.orphaned = True
     return latest
@@ -1093,36 +1076,28 @@ def last_orphaned_permission(path: str, *, plan: bool) -> "ev.PermissionRequest 
     uses: list[tuple[str, str, dict, str | None, float | None]] = []  # id,name,input,uuid,ts
     last_batch: list[str] = []
     results: dict[str, str | None] = {}
-    try:
-        with open(path, errors="ignore") as fh:
-            for line in fh:
-                try:
-                    d = json.loads(line)
-                except Exception:
-                    continue
-                if not isinstance(d, dict) or d.get("isSidechain"):
-                    continue
-                content = (d.get("message") or {}).get("content")
-                if not isinstance(content, list):
-                    continue
-                if d.get("type") == "assistant":
-                    batch = []
-                    for b in content:
-                        if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id"):
-                            inp = b.get("input")
-                            uses.append((str(b["id"]), str(b.get("name") or ""),
-                                         inp if isinstance(inp, dict) else {},
-                                         d.get("uuid"), _ts_ms(d)))
-                            batch.append(str(b["id"]))
-                    if batch:
-                        last_batch = batch
-                elif d.get("type") == "user":
-                    for b in content:
-                        if (isinstance(b, dict) and b.get("type") == "tool_result"
-                                and b.get("tool_use_id")):
-                            results[str(b["tool_use_id"])] = _tool_result_text(b.get("content"))
-    except OSError:
-        return None
+    for d in _read_jsonl(path):
+        if d.get("isSidechain"):
+            continue
+        content = (d.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        if d.get("type") == "assistant":
+            batch = []
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id"):
+                    inp = b.get("input")
+                    uses.append((str(b["id"]), str(b.get("name") or ""),
+                                 inp if isinstance(inp, dict) else {},
+                                 d.get("uuid"), _ts_ms(d)))
+                    batch.append(str(b["id"]))
+            if batch:
+                last_batch = batch
+        elif d.get("type") == "user":
+            for b in content:
+                if (isinstance(b, dict) and b.get("type") == "tool_result"
+                        and b.get("tool_use_id")):
+                    results[str(b["tool_use_id"])] = _tool_result_text(b.get("content"))
     by_id = {u[0]: u for u in uses}
     pick = next((u for u in reversed(uses) if _matches(u[1])
                  and RESTART_ASK_MESSAGE in (results.get(u[0]) or "")), None)
