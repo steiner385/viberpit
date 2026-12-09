@@ -227,6 +227,7 @@ from server.mcp_scope.resolve import servers_wire as mcp_servers_wire
 from server.hostname import self_host_name  # noqa: F401 — re-exported; the fleet identity lives in server.hostname
 from server.sessions.pr_fix import (
     build_conflict_fix_prompt, build_pr_fix_prompt, build_queue_group_fix_prompt,
+    build_stuck_checks_prompt,
 )
 
 log = logging.getLogger(__name__)
@@ -20956,6 +20957,8 @@ class SessionOrchestrator:
         if isinstance(action, (engine.Mechanical, engine.SessionFix)):
             if not await self._backlog_pr_doctor_active(repo):
                 return False
+        if isinstance(action, engine.Mechanical) and action.kind == engine.STUCK:
+            return await self._pr_doctor_rerun_stuck(repo, info, st)
         if isinstance(action, engine.Mechanical):
             return await self._pr_doctor_mechanical(repo, info, action.kind, expected_state=st)
         if isinstance(action, engine.SessionFix):
@@ -21235,7 +21238,9 @@ class SessionOrchestrator:
         return sid if engine.failed_after(info, ended_at) else None
 
     async def _pr_doctor_alert_stuck_checks(self, repo: str, info: PullRequestInfo, rec) -> None:
-        """Needs-human alert for a PR whose checks will never report (#3159).
+        """Alert for a PR whose checks will never report (#3159). Since #3723 the
+        step then acts too — ``_pr_doctor_rerun_stuck``, then a session — so this
+        is the "it happened" record, not the only response.
 
         ``ci_red_is_unproven`` suppresses every other alert while a check is
         pending or cancelled (unless a real non-rollup failure already counts as
@@ -21256,11 +21261,118 @@ class SessionOrchestrator:
             kind="stuck_checks", target=target,
             detail={"head_sha": info.head_sha, "checks": stuck})
         await push_mod.notify_event(
-            "pr_broke", f"{brand.NAME} — PR stuck", f"{target}: checks stuck, re-run needed",
+            "pr_broke", f"{brand.NAME} — PR stuck", f"{target}: checks stuck",
             repo=repo, account=getattr(rec, "account", None),
             automation=getattr(rec, "origin", None), session_id=getattr(rec, "id", None),
             url=info.url or None, orch=self,
         )
+
+    # Bounds on one stuck-run cancel (#3723): GitHub cancels asynchronously and a
+    # run must be ``completed`` before it can be re-run. Class attributes so a test
+    # can shrink them.
+    _STUCK_CANCEL_WAIT_S = 60.0
+    _STUCK_POLL_S = 5.0
+
+    async def _pr_doctor_rerun_stuck(self, repo: str, info: PullRequestInfo, st: dict) -> bool:
+        """Cancel and re-run the workflow runs stuck at the PR's head (#3723).
+
+        Before #3723 a ``stuck_checks`` PR got one warn and nothing more
+        (KinDash#22578 sat 3+ hours after the alert). The re-run is counted FIRST,
+        in the target state, so a crash or a GitHub error still spends one of the
+        ``max_stuck_reruns`` per-head budget and the sweep cannot loop on it;
+        ``plan_recovery`` escalates to an investigating session once it is spent.
+        A re-run touches no branch, so it takes no ownership claim — but it is
+        refused while any operation holds the PR, and the counter write is a
+        compare-and-set that a concurrent claim wins. The GitHub calls (cancel,
+        wait for the cancel to land, re-run) run in the background so one slow
+        cancel cannot stall the sweep."""
+        from server.automations import pr_doctor_engine as engine
+        target = f"{repo}#{info.number}"
+        if not info.head_sha:
+            return False
+        if st.get("ownership_token"):
+            await self._pr_doctor_report_skip(
+                target, engine.STUCK, info.head_sha, "owned",
+                f"skipped stuck-check re-run for {target}: another operation holds it")
+            return False
+        new = engine.record_stuck_rerun(engine.apply_rearm(st, info), info.head_sha)
+        if not await self._pr_doctor_ctx.swap_unowned_target_state(target, st, new):
+            return False  # the row moved under us; the next sweep re-judges
+        attempt = engine.stuck_reruns_at(new, info.head_sha)
+        await self._pr_doctor_ctx.emit(
+            "info", f"cancelling and re-running stuck checks on {target} "
+                    f"(re-run {attempt} at this head)",
+            kind="stuck_rerun", target=target,
+            detail={"head_sha": info.head_sha, "attempt": attempt})
+        self._spawn(self._pr_doctor_rerun_stuck_runs(repo, info, attempt),
+                    name=f"pr-doctor-stuck-rerun-{target}")
+        return True
+
+    async def _pr_doctor_gh_api(self, repo: str, args: list[str]):
+        """One ``gh api`` call under the repo owner's App credential."""
+        from server.automations import mechanical_update
+        return await mechanical_update.request(repo, args)
+
+    async def _pr_doctor_rerun_stuck_runs(self, repo: str, info: PullRequestInfo,
+                                          attempt: int) -> None:
+        """The GitHub half of ``_pr_doctor_rerun_stuck``. Never raises."""
+        import json as _json
+        from server.automations import pr_doctor_engine as engine
+        target = f"{repo}#{info.number}"
+        outcomes: dict[str, str] = {}
+        try:
+            proc = await self._pr_doctor_gh_api(
+                repo, [f"repos/{repo}/actions/runs?head_sha={info.head_sha}&per_page=100"])
+            runs = (_json.loads(proc.stdout or "{}").get("workflow_runs") or []
+                    if proc.returncode == 0 else None)
+            if runs is None:
+                outcomes["list"] = "read_failed"
+            else:
+                for run in engine.select_stuck_runs(runs):
+                    outcomes[str(run.get("id"))] = await self._pr_doctor_cancel_and_rerun(repo, run)
+        except Exception:  # noqa: BLE001 — a background effect must not raise
+            log.warning("pr_doctor.stuck_rerun_failed target=%s", target, exc_info=True)
+            outcomes["error"] = "exception"
+        ok = bool(outcomes) and all(v == "rerun" for v in outcomes.values())
+        summary = (f"re-ran {len(outcomes)} stuck workflow run(s) on {target}" if ok
+                   else f"stuck-check re-run on {target} did not complete: "
+                        + (", ".join(f"{k}={v}" for k, v in outcomes.items())
+                           or "no stuck workflow run found at this head"))
+        await self._pr_doctor_ctx.emit(
+            "info" if ok else "warn", summary,
+            kind="stuck_rerun_done" if ok else "stuck_rerun_failed", target=target,
+            detail={"head_sha": info.head_sha, "attempt": attempt, "runs": outcomes})
+
+    async def _pr_doctor_cancel_and_rerun(self, repo: str, run: dict) -> str:
+        """Cancel *run* if it is still live, wait for the cancel to land
+        (``force-cancel`` if a plain cancel does not), then re-run it. Returns
+        ``rerun`` or the step that failed."""
+        base = f"repos/{repo}/actions/runs/{run.get('id')}"
+        if run.get("status") != "completed":
+            for verb in ("cancel", "force-cancel"):
+                await self._pr_doctor_gh_api(repo, ["-X", "POST", f"{base}/{verb}"])
+                if await self._pr_doctor_wait_run_completed(repo, base):
+                    break
+            else:
+                return "cancel_timeout"
+        proc = await self._pr_doctor_gh_api(repo, ["-X", "POST", f"{base}/rerun"])
+        return "rerun" if proc.returncode == 0 else "rerun_failed"
+
+    async def _pr_doctor_wait_run_completed(self, repo: str, base: str) -> bool:
+        import json as _json
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._STUCK_CANCEL_WAIT_S
+        while True:
+            proc = await self._pr_doctor_gh_api(repo, [base])
+            if proc.returncode == 0:
+                try:
+                    if _json.loads(proc.stdout or "{}").get("status") == "completed":
+                        return True
+                except ValueError:
+                    pass
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(self._STUCK_POLL_S)
 
     async def _pr_doctor_dispatch_is_stale(self, repo: str, kind: str,
                                            info: PullRequestInfo) -> bool:
@@ -21475,6 +21587,8 @@ class SessionOrchestrator:
             prompt = build_conflict_fix_prompt(repo, info, engine=eng)
         elif kind == "queue_group_failed":  # #3617: *queue* carries the attribution
             prompt = build_queue_group_fix_prompt(repo, info, engine=eng, **(queue or {"jobs": ()}))
+        elif kind == "stuck_checks":  # #3723: the capped re-runs did not clear the hang
+            prompt = build_stuck_checks_prompt(repo, info, engine=eng)
         else:  # "failing_ci"
             prompt = build_pr_fix_prompt(repo, info, engine=eng)
 

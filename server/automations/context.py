@@ -326,6 +326,33 @@ class AutomationContext:
                 row.state = state
             await db.flush()
 
+    async def swap_unowned_target_state(self, target: str, expected: dict,
+                                        state: dict) -> bool:
+        """Compare-and-set *target*'s state from *expected* to *state* — only while
+        NO operation owns it (neither side carries an ``ownership_token``).
+
+        For a bookkeeping-only effect that claims nothing — PR Doctor's stuck-check
+        re-run counter (#3723) — where the fenced ``compare_target_state`` (which
+        needs a token) does not apply. Returns False, writing nothing, when the
+        row moved since *expected* was read or anyone holds it; the caller's next
+        sweep re-judges. Unlike ``set_target_state`` it can never clobber a token
+        a concurrent claim just wrote."""
+        if expected.get("ownership_token") or state.get("ownership_token"):
+            return False
+        async with db_session() as db:
+            row = (await db.execute(select(AutomationTargetState).where(
+                AutomationTargetState.automation_id == self.automation_id,
+                AutomationTargetState.target == target).with_for_update())).scalar_one_or_none()
+            if (dict(row.state) if row else {}) != expected:
+                return False
+            if row is None:
+                db.add(AutomationTargetState(
+                    automation_id=self.automation_id, target=target, state=state))
+            else:
+                row.state = state
+            await db.flush()
+        return True
+
     async def delete_target_state(self, target: str) -> None:
         """Drop the durable state row for *target* (idempotent). Used when a target
         reaches terminal rest (merged / gave-up) so the table stays bounded."""

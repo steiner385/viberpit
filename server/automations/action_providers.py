@@ -22,12 +22,31 @@ _PR_KIND_LABEL = {
     "merge_conflict": "Resolve conflicts",
     "out_of_date": "Update branch",
     "stuck_enqueue": "Re-enqueue",
+    # #3723: a re-run while the per-head budget lasts, then an investigating session.
+    "stuck_checks": "Re-run stuck CI",
 }
+
+
+def _pr_subtitle(kind: str, info) -> str | None:
+    """Which checks put the PR on the list (#3723): a red beside still-running
+    siblings, or the checks that never report. None for the other kinds."""
+    def names(conclusions: tuple[str, ...]) -> list[str]:
+        return [c.name for c in info.checks_detail if c.conclusion in conclusions]
+    if kind == "stuck_checks":
+        stuck = names(("pending", "cancelled"))
+        return f"Checks stuck: {', '.join(stuck)}" if stuck else "Checks stuck"
+    if kind == "failing_ci":
+        failed, running = names(("failure", "timed_out")), names(("pending",))
+        if failed and running:
+            return f"Failing: {', '.join(failed)} (still running: {', '.join(running)})"
+        if failed:
+            return f"Failing: {', '.join(failed)}"
+    return None
 _PR_RISKY = {"merge_conflict"}
 
 # status → (level, message). Statuses come from the pr-doctor session/mechanical executors:
 #   session executor: sent | spawned | ceiling | transient | clone_failed | spawn_failed
-#   mechanical:       updated | failed
+#   mechanical:       updated | failed | rerun_started | rerun_refused
 #   gates:            no_pr | not_actionable | untrusted_author | not_mirrored
 _PR_STATUS_MAP = {
     "spawned": ("ok", "Spawned fix session"),
@@ -42,6 +61,8 @@ _PR_STATUS_MAP = {
     "spawn_failed": ("error", "Spawn failed — see the automation feed"),
     "failed": ("error", "Branch update failed — see the automation feed"),
     "refused": ("warn", "Launch refused by engine policy — see the automation feed"),
+    "rerun_started": ("ok", "Cancelling and re-running the stuck workflow runs"),
+    "rerun_refused": ("warn", "Not re-run: another operation holds the PR, or it changed — try again shortly"),
     "untrusted_author": ("warn", "Not fixing: the PR's author is not a trusted author"),
     "not_mirrored": ("warn", "Not fixing yet: the PR isn't mirrored — try again after the next sync"),
 }
@@ -102,6 +123,7 @@ class PrDoctorActionProvider:
                 continue
             by_number[key] = ActionableItem(
                 id=item_id, title=info.title, url=info.url,
+                subtitle=_pr_subtitle(kind, info),
                 actions=[ActionSpec(
                     kind=kind, label=_PR_KIND_LABEL[kind],
                     style="risky" if kind in _PR_RISKY else "default")])
@@ -128,6 +150,15 @@ class PrDoctorActionProvider:
         if kind == "out_of_date":
             ok = await self._orch._pr_doctor_mechanical(repo, info, kind)
             return _pr_result("updated" if ok else "failed")
+        if kind == "stuck_checks":
+            # Re-run while the per-head budget lasts; once spent, fall through to
+            # the investigating session like any other session fix (#3723).
+            st = await self._orch._pr_doctor_ctx.get_target_state(item_id)
+            cap = int((await self._orch._pr_doctor_config()).get(
+                "max_stuck_reruns", engine.DEFAULT_MAX_STUCK_RERUNS))
+            if engine.stuck_reruns_at(st, info.head_sha) < cap:
+                ok = await self._orch._pr_doctor_rerun_stuck(repo, info, st)
+                return _pr_result("rerun_started" if ok else "rerun_refused")
         # failing_ci / merge_conflict → the clone→assess→spawn pipeline is 12–41 s,
         # too long to block the edge→daemon RPC (issue #668). Hand it to a
         # background job and answer immediately with the id the UI polls.

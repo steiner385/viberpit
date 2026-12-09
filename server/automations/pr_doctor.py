@@ -56,6 +56,14 @@ class PrDoctor:
                          "re-enqueues an armed PR that was silently dropped from the queue."),
         ConfigField(key="auto_fix_failing_ci", label="Auto-fix failing CI",
                     type="bool", default=True, help="Spawns a session to fix failing CI jobs."),
+        ConfigField(key="auto_rerun_stuck_checks", label="Auto-re-run stuck checks",
+                    type="bool", default=True,
+                    help="Mechanical, safe — cancels and re-runs a workflow run whose checks "
+                         "have not reported in 2 hours. Once the re-runs below are spent at a "
+                         "head, spawns a session to investigate the hang."),
+        ConfigField(key="max_stuck_reruns", label="Max stuck-check re-runs per head",
+                    type="int", default=2,
+                    help="Cancel-and-re-run attempts per PR head before escalating to a session."),
         ConfigField(key="auto_fix_queue_group_failures", label="Auto-fix merge-queue group failures",
                     type="bool", default=True,
                     help="When a PR that is green on its own head breaks its merge-queue "

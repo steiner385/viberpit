@@ -546,7 +546,8 @@ def _blocked(*checks: CheckDetail, rollup: str = "pending") -> PullRequestInfo:
 def test_pending_check_started_long_ago_is_stuck_checks():
     info = _blocked(CheckDetail("ci-gate", "pending", started_at=_ago(19 * 60)))
     assert engine.classify(info, _NOW) == "stuck_checks"
-    assert isinstance(engine.plan_recovery("stuck_checks", "auto", {}, {}), engine.Notify)
+    # #3723: no longer alert-only — auto mode re-runs the stuck workflow.
+    assert engine.plan_recovery("stuck_checks", "auto", {}, {}) == engine.Mechanical("stuck_checks")
 
 
 def test_recent_pending_check_still_waits():
@@ -584,3 +585,131 @@ def test_rollup_failure_with_long_cancelled_inputs_is_stuck_checks():
     info = _blocked(CheckDetail("server-tests (1)", "cancelled", completed_at=_ago(300)),
                     CheckDetail("lint-and-test", "failure"), rollup="failing")
     assert engine.classify(info, _NOW) == "stuck_checks"
+
+
+# --- definite failure beside a pending sibling (#3723) ----------------------
+
+
+def test_real_failure_beside_a_running_check_is_failing_ci_under_a_pending_rollup():
+    # KinDash#22521: GitHub's rollup reads PENDING while any check runs, even
+    # after the integration shards failed. The red is earned and the PR is
+    # BLOCKED, so PR Doctor fixes it now instead of waiting on the slow sibling.
+    info = _blocked(
+        CheckDetail("integration-tests / test: integration (1/2)", "failure",
+                    completed_at=_ago(30)),
+        CheckDetail("integration-tests / test: integration (2/2)", "failure",
+                    completed_at=_ago(31)),
+        CheckDetail("pr-affected-tests / test: affected unit+server", "pending",
+                    started_at=_ago(40)),
+        CheckDetail("ci-gate", "pending", started_at=_ago(45)),
+        rollup="pending")
+    assert engine.classify(info, _NOW) == "failing_ci"
+
+
+def test_definite_failure_wins_over_a_stuck_sibling():
+    info = _blocked(CheckDetail("unit", "failure", completed_at=_ago(200)),
+                    CheckDetail("e2e", "pending", started_at=_ago(19 * 60)))
+    assert engine.classify(info, _NOW) == "failing_ci"
+
+
+def test_only_a_rollup_failure_beside_a_running_check_still_waits():
+    # The #2218 shape: the aggregator went red because an input is still in
+    # flight. Not evidence — keep waiting.
+    info = _blocked(CheckDetail("ci-gate", "failure"),
+                    CheckDetail("server-tests (1)", "pending", started_at=_ago(10)))
+    assert engine.classify(info, _NOW) == "blocked"
+
+
+def test_advisory_failure_on_an_unstable_pr_is_still_not_actionable():
+    # UNSTABLE: every required check passed; a red non-required check alone is
+    # not PR Doctor's job, pending sibling or not.
+    info = _pr(merge_state_status="UNSTABLE", checks="pending",
+               checks_detail=(CheckDetail("e2e", "failure"),
+                              CheckDetail("py3.14", "pending", started_at=_ago(5))))
+    assert engine.classify(info, _NOW) is None
+
+
+# --- stuck checks: capped re-run, then investigate (#3723) ------------------
+
+
+def _st(head="H", **kw) -> dict:
+    return {"last_head_sha": head, **kw}
+
+
+def test_stuck_plan_off_and_propose_and_flag():
+    assert isinstance(engine.plan_recovery("stuck_checks", "off", {}, _st()), engine.Notify)
+    assert engine.plan_recovery("stuck_checks", "propose", {}, _st()) == engine.Propose("stuck_checks")
+    assert engine.plan_recovery("stuck_checks", "auto", {"auto_rerun_stuck_checks": False},
+                                _st()) == engine.Propose("stuck_checks")
+    assert isinstance(engine.plan_recovery("stuck_checks", "auto", {}, _st(gave_up=True)),
+                      engine.Notify)
+
+
+def test_stuck_reruns_are_capped_per_head_then_escalate_to_a_session():
+    cfg = {"max_stuck_reruns": 2}
+    st = _st()
+    assert engine.plan_recovery("stuck_checks", "auto", cfg, st, _NOW) == engine.Mechanical("stuck_checks")
+    st = engine.record_stuck_rerun(st, "H", _NOW - timedelta(hours=3))
+    assert engine.stuck_reruns_at(st, "H") == 1
+    assert engine.plan_recovery("stuck_checks", "auto", cfg, st, _NOW) == engine.Mechanical("stuck_checks")
+    st = engine.record_stuck_rerun(st, "H", _NOW - timedelta(hours=2))
+    assert engine.stuck_reruns_at(st, "H") == 2
+    # Budget spent at this head: investigate the hang instead of re-running again.
+    assert engine.plan_recovery("stuck_checks", "auto", cfg, st, _NOW) == engine.SessionFix("stuck_checks")
+    # ...still bounded by the session-fix ceiling.
+    assert isinstance(engine.plan_recovery("stuck_checks", "auto", {**cfg, "max_attempts": 1},
+                                           {**st, "total_attempts": 1}, _NOW), engine.GiveUp)
+
+
+def test_stuck_rerun_dedupe_holds_through_the_cooldown_on_the_same_head():
+    st = engine.record_stuck_rerun(_st(), "H", _NOW - timedelta(minutes=2))
+    # The poll cache can still show the old stuck run right after the re-run.
+    assert isinstance(engine.plan_recovery("stuck_checks", "auto", {}, st, _NOW), engine.Notify)
+    later = _NOW + engine.STUCK_RERUN_COOLDOWN
+    assert engine.plan_recovery("stuck_checks", "auto", {}, st, later) == engine.Mechanical("stuck_checks")
+
+
+def test_stuck_rerun_budget_is_per_head():
+    st = engine.record_stuck_rerun(engine.record_stuck_rerun(_st(), "H", _NOW), "H", _NOW)
+    assert engine.stuck_reruns_at(st, "H") == 2
+    # A new head (a push) starts a fresh budget.
+    assert engine.stuck_reruns_at(st, "H2") == 0
+    moved = {**st, "last_head_sha": "H2"}
+    assert engine.plan_recovery("stuck_checks", "auto", {}, moved, _NOW) == engine.Mechanical("stuck_checks")
+    assert engine.stuck_reruns_at(engine.record_stuck_rerun(moved, "H2", _NOW), "H2") == 1
+
+
+def test_stuck_reruns_do_not_touch_the_update_branch_budget():
+    st = _st(total_mechanical=99)
+    assert engine.plan_recovery("stuck_checks", "auto", {"mechanical_attempts": 2}, st, _NOW) \
+        == engine.Mechanical("stuck_checks")
+    assert engine.record_stuck_rerun(st, "H", _NOW)["total_mechanical"] == 99
+
+
+def test_select_stuck_runs_picks_old_live_and_old_cancelled_newest_per_workflow():
+    runs = [
+        # CI: superseded attempt (older id) and the newest, stuck in progress.
+        {"id": 1, "workflow_id": 10, "status": "completed", "conclusion": "cancelled",
+         "updated_at": _ago(500)},
+        {"id": 5, "workflow_id": 10, "status": "in_progress", "run_started_at": _ago(180)},
+        # The gate workflow parked waiting on it.
+        {"id": 6, "workflow_id": 20, "status": "in_progress", "run_started_at": _ago(170)},
+        # A fresh run is not stuck.
+        {"id": 7, "workflow_id": 30, "status": "in_progress", "run_started_at": _ago(10)},
+        # Finished green: never touched.
+        {"id": 8, "workflow_id": 40, "status": "completed", "conclusion": "success",
+         "updated_at": _ago(300)},
+        # Old cancellation with nothing newer.
+        {"id": 9, "workflow_id": 50, "status": "completed", "conclusion": "cancelled",
+         "updated_at": _ago(300)},
+        # No timestamps: fails closed.
+        {"id": 11, "workflow_id": 60, "status": "queued"},
+    ]
+    assert [r["id"] for r in engine.select_stuck_runs(runs, _NOW)] == [5, 6, 9]
+
+
+def test_stuck_session_fix_is_stale_once_the_checks_recover():
+    snap = _blocked(CheckDetail("ci-gate", "pending", started_at=_ago(19 * 60)))
+    snap = _pr(**{**snap.__dict__, "head_sha": "H"})
+    live = _pr(head_sha="H", checks="passing", merge_state_status="CLEAN")
+    assert engine.stale_dispatch_reason("stuck_checks", snap, live) == "resolved"
