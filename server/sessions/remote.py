@@ -649,6 +649,12 @@ class RemoteOrchestrator:
             for repo, entries in (r.get("queues") or {}).items()
         }
 
+    async def main_tip_lane_health(self) -> "dict[str, dict]":
+        """Resolve each watched repo's default-branch ``laneHealth`` (#3733) from the
+        daemon (already JSON-safe)."""
+        r = await self._client.call("main_tip_lane_health")
+        return dict((r or {}).get("health") or {})
+
     async def check_insights(self, repo: str, window: str) -> dict:
         """Resolve per-repo Check Health insights from the daemon (already JSON-safe)."""
         return await self._client.call("check_insights", repo=repo, window=window)

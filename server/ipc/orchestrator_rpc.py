@@ -250,6 +250,12 @@ def register_orchestrator_rpc(app, orch) -> None:
             for repo, entries in queues.items()
         }}
 
+    async def main_tip_lane_health(params: dict) -> dict:
+        result = orch.main_tip_lane_health()
+        if inspect.isawaitable(result):
+            result = await result
+        return {"health": result}
+
     async def check_insights(params: dict) -> dict:
         result = orch.check_insights(params["repo"], params.get("window", "7d"))
         if inspect.isawaitable(result):
@@ -311,6 +317,7 @@ def register_orchestrator_rpc(app, orch) -> None:
     register_rpc(app, "all_repos_stage_models", all_repos_stage_models)
     register_rpc(app, "all_merge_trains", all_merge_trains)
     register_rpc(app, "latest_queue_entries", latest_queue_entries)
+    register_rpc(app, "main_tip_lane_health", main_tip_lane_health)
     register_rpc(app, "check_insights", check_insights)
     register_rpc(app, "ready_merge", ready_merge)
     register_rpc(app, "merge_pr", merge_pr)

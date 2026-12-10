@@ -486,9 +486,9 @@ def dashboard_state(
         }
         if repo_deploy is not None:
             entry["deploy"] = repo_deploy
-        # Main-lane verdict (server/pipeline/lane_health.py): only for the repo the
-        # deploy controller vouches for; every other repo omits the key so the
-        # lane reads honestly blind for it rather than a fabricated green.
+        # Main-lane verdict (server/pipeline/lane_health.py): the deploy controller's
+        # for its own repo, the GitHub-read default-branch tip for the rest (#3733).
+        # A repo with neither omits the key so the lane makes no fabricated claim.
         lane_health = lane_health_ctx.get(repo)
         if lane_health is not None:
             entry["laneHealth"] = lane_health

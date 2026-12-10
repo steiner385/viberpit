@@ -56,7 +56,7 @@ QUIET_ACCESS_PATHS = frozenset({"/info", "/healthz"} | {f"/rpc/{m}" for m in (
     "list_sessions", "get_session", "list_archived", "prs_for_many",
     "latest_summary_many", "latest_suggestions_many", "session_queue_positions",
     "resume_recovery_status", "startup_report", "all_prs", "all_merge_trains",
-    "latest_queue_entries", "deploy_config_list", "all_repos_stage_models",
+    "latest_queue_entries", "main_tip_lane_health", "deploy_config_list", "all_repos_stage_models",
     "live_session_load", "live_session_counts", "active_session_count", "usage",
     "codex_account_status", "git_credential_alerts", "automation_statuses",
     "automation_overview", "pending_permissions", "pending_questions",

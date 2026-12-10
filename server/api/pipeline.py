@@ -32,7 +32,11 @@ from server.pm.product_repos import require_active
 from server.pipeline.dashboard_state import dashboard_state
 from server.pipeline.deploy_status import compute_repo_deploy
 from server.api.display_projection import is_display, project_for_display
-from server.pipeline.lane_health import controller_deploy_snapshot, lane_health_ctx
+from server.pipeline.lane_health import (
+    controller_deploy_snapshot,
+    lane_health_ctx,
+    merge_lane_health,
+)
 from server.pipeline.group_history import (
     _iso_seconds,
     count_group_ejects,
@@ -277,6 +281,25 @@ async def _lane_health_ctx(deploy_status_fn: DeployStatusFn | None) -> dict[str,
     return lane_health_ctx(await _controller_status(deploy_status_fn))
 
 
+async def _main_tip_ctx(orch) -> dict[str, dict]:
+    """Each watched repo's default-branch tip ``laneHealth`` (#3733), or ``{}``.
+
+    Best-effort like the controller read: an orchestrator without the read (a test
+    fake) or a daemon blip leaves those repos without a claim, and the frame builds.
+    """
+    fn = getattr(orch, "main_tip_lane_health", None)
+    if fn is None:
+        return {}
+    try:
+        result = fn()
+        if inspect.isawaitable(result):
+            result = await result
+    except Exception:
+        log.warning("main tip lane health unreadable", exc_info=True)
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
 async def _build_state(orch, deploy_status_fn: DeployStatusFn | None = None) -> dict:
     prs = await orch.all_prs()
     trains = await orch.all_merge_trains()
@@ -294,7 +317,7 @@ async def _build_state(orch, deploy_status_fn: DeployStatusFn | None = None) -> 
     controller_status = await _controller_status(deploy_status_fn)
     deploy_ctx, timeline_ctx = await _deploy_ctx(orch, prs_by_repo, controller_status)
     workflow_impact_ctx = await _workflow_impact_ctx(prs_by_repo)
-    lane_health = lane_health_ctx(controller_status)
+    lane_health = merge_lane_health(await _main_tip_ctx(orch), lane_health_ctx(controller_status))
     cleared = await _queue_cleared_ctx(prs_by_repo)
     return dashboard_state(
         prs_by_repo, queues, trains, has_deploy,

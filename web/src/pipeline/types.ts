@@ -200,11 +200,14 @@ export interface Lane extends LaneView {
 export interface DashboardState {
   generatedAt: string; staleSince: string | null;
   repos: { repo: string; hasDeploy: boolean; prs: PrView[]; queue: RepoQueueView | null;
-    /** Server-vouched lane facts (server/pipeline/lane_health.py). `main` is the deploy
-     *  controller's CI verdict for the default-branch tip — the same reading the deploy
-     *  banner shows — with the tip sha + raw verdict (ci_verdict vocabulary) so the lane
-     *  can name what it is watching. Absent for repos no controller watches. */
+    /** Server-vouched lane facts (server/pipeline/lane_health.py). `main` is the CI verdict
+     *  for the default-branch tip — the deploy controller's for its own repo (the same
+     *  reading the deploy banner shows), GitHub's statusCheckRollup for every other repo
+     *  (#3733) — with the tip sha + raw verdict (ci_verdict vocabulary) so the lane can
+     *  name what it is watching. `mainRedIssue` is an open `main-red` issue holding the
+     *  lane red. Absent for a repo with no readable tip CI. */
     laneHealth?: { main: LaneStatus; tipSha?: string | null; tipCi?: string | null;
+      mainRedIssue?: number | null;
       lastGreenSha?: string | null; lastGreenAt?: string | null; mainSeries?: { ok: boolean | null }[] };
     /** Advisory Deploy-lane snapshot (Spec 2): per-env live commit sha (from
      *  /health) + awaiting-QA/awaiting-prod drift. Absent for repos with no

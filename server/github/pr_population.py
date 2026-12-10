@@ -29,6 +29,7 @@ from .host_failures import (
     is_transient_github_edge_failure,
     log_gh_failure,
 )
+from .main_tip import MainTip, build_main_tip_query, parse_main_tip_response
 from .merge_queue import build_merge_queue_query, parse_merge_queue_response
 from .pr_status import (
     PullRequestInfo,
@@ -338,6 +339,30 @@ def _try_load_store(db_path: str | None):  # type: ignore[return]
         return None
 
 
+def _default_main_tip_query(repos: list[str]) -> dict[str, MainTip]:
+    """Each watched repo's default-branch tip (#3733): one aliased query per owner,
+    on that owner's App installation token. A deleted repo in an owner's batch keeps
+    every live alias (same partial-reply rule as the merge-queue read)."""
+    by_owner: dict[str, list[str]] = {}
+    for repo in repos:
+        by_owner.setdefault(repo.split("/", 1)[0], []).append(repo)
+    out: dict[str, MainTip] = {}
+    for owner, subset in by_owner.items():
+        query = build_main_tip_query(subset)
+        if not query:
+            continue
+        proc = gitrepos._run_gh(["api", "graphql", "-f", f"query={query}"],
+                                token=app_auth.token_for_owner(owner))
+        if proc.returncode == 0:
+            response = json.loads(proc.stdout or "{}")
+        elif (partial := partial_not_found_reply(proc, len(subset))) is not None:
+            response = {"data": partial[0]}
+        else:
+            raise gitrepos.GhError(proc.stderr.strip() or "gh api graphql (main tip) failed")
+        out.update(parse_main_tip_response(response, subset))
+    return out
+
+
 class PrPopulationPoller:
     def __init__(
         self,
@@ -357,6 +382,8 @@ class PrPopulationPoller:
         now_fn: Callable[[], datetime] | None = None,
         merge_queue_query_fn: Callable[[list[str]], dict] | None = None,
         merge_queue_sink: Callable[..., Awaitable[None]] | None = None,
+        main_tip_query_fn: Callable[[list[str]], dict[str, MainTip]] | None = None,
+        main_tip_stale_s: float | None = None,
         # ETA resilience (issue #671) — all injectable for tests.
         api_gate: PriorityGate | None = None,
         eta_gate_timeout: float = 30.0,
@@ -396,6 +423,13 @@ class PrPopulationPoller:
         self._store_init_attempted = history_store is not None
         self._merge_queue_query_fn = merge_queue_query_fn
         self._merge_queue_sink = merge_queue_sink
+        # Default-branch tip per repo (#3733) + the clock() it was read at. A read
+        # older than ``_main_tip_stale_s`` (the query kept failing) is served as
+        # unreadable, never as its last verdict: a stale green is a false green.
+        self._main_tip_query_fn = main_tip_query_fn
+        self._main_tip_stale_s = (main_tip_stale_s if main_tip_stale_s is not None
+                                  else max(300.0, 4 * poll_interval))
+        self._main_tips: dict[str, tuple[MainTip, float]] = {}
         # ETA resilience (issue #671): a shared API-budget gate the ETA fetch
         # yields to (best-effort — bounded wait), a single jittered retry on
         # failure, and a per-PR last-good ETA cache for stale-while-revalidate.
@@ -445,6 +479,33 @@ class PrPopulationPoller:
         if not repo:
             return None
         return self._last_error.get(repo)
+
+    def main_tips(self) -> dict[str, MainTip | None]:
+        """``{repo: tip}`` for every watched repo ever read; ``None`` once its
+        reading is older than the staleness window (#3733)."""
+        now = self._clock()
+        return {repo: (tip if now - at <= self._main_tip_stale_s else None)
+                for repo, (tip, at) in self._main_tips.items()}
+
+    async def _refresh_main_tips(self, repos: list[str]) -> None:
+        """Best-effort: a failed read keeps the previous readings, which age into
+        unreadable via ``main_tips``; a successful one replaces them all. Yields to PR-status refreshes like ETA does."""
+        if self._main_tip_query_fn is None:
+            return
+        try:
+            if self._api_gate is not None:
+                await self._api_gate.wait_until_idle(self._eta_gate_timeout)
+            tips = await asyncio.to_thread(self._main_tip_query_fn, repos)
+        except Exception as exc:
+            if isinstance(exc, gitrepos.GhError) and is_transient_github_edge_failure(str(exc)):
+                log.info("pr_population.main_tip_unavailable: %s", exc)
+            else:
+                log_gh_failure(log, str(exc), "pr_population.main_tip_failed", exc_info=True)
+            return
+        # A successful read replaces the map: a repo it did not resolve (deleted,
+        # empty) makes no claim rather than ageing its old verdict into "blind".
+        at = self._clock()
+        self._main_tips = {repo: (tip, at) for repo, tip in tips.items()}
 
     def errors(self) -> dict[str, str]:
         """Every repo whose most recent refresh failed, mapped to the reason."""
@@ -793,6 +854,7 @@ class PrPopulationPoller:
                 else:
                     log_gh_failure(log, str(exc), "pr_population.merge_queue_failed",
                                    exc_info=True)
+        await self._refresh_main_tips(repos)
         # Capture PrTimeline waypoints from this cycle's population + queue
         # observations (SPEC §2). Best-effort — NEVER break the poll.
         try:
@@ -808,6 +870,7 @@ class PrPopulationPoller:
         self._cache = {r: prs for r, prs in self._cache.items() if r in repos}
         self._last_error = {r: e for r, e in self._last_error.items() if r in repos}
         self._repo_gone &= set(repos)
+        self._main_tips = {r: v for r, v in self._main_tips.items() if r in repos}
         if any_fail and not any_ok:
             self._fail_count += 1
             self._cooldown_until = self._clock() + min(
