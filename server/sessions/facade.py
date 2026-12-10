@@ -320,6 +320,7 @@ class InProcessOrchestratorAdapter:
     # --- pipeline / merge-queue methods (GET /api/pipeline/events and siblings) ---
     async def latest_queue_entries(self, *a, **k): return await _maybe_await(self._orch.latest_queue_entries(*a, **k))
     async def all_merge_trains(self, *a, **k): return await _maybe_await(self._orch.all_merge_trains(*a, **k))
+    async def main_tip_lane_health(self, *a, **k): return await _maybe_await(self._orch.main_tip_lane_health(*a, **k))
     async def check_insights(self, *a, **k): return await _maybe_await(self._orch.check_insights(*a, **k))
     async def ready_merge(self, *a, **k): return await _maybe_await(self._orch.ready_merge(*a, **k))
     async def merge_pr(self, *a, **k): return await _maybe_await(self._orch.merge_pr(*a, **k))

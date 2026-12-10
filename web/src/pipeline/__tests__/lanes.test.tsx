@@ -52,7 +52,30 @@ describe('mainLane', () => {
       { repo: 'a', laneHealth: { main: 'amber', tipSha: 'aaaaaaaa', tipCi: 'pending' } },
       { repo: 'b', laneHealth: { main: 'red', tipSha: 'bbbbbbbb', tipCi: 'red' } },
     ];
-    expect(mainLane(mixed as unknown as DashboardState['repos']).summary).toBe('red · bbbbbbb CI red');
+    // Two repos report, so the summary names whose main it is.
+    expect(mainLane(mixed as unknown as DashboardState['repos']).summary).toBe('red · b bbbbbbb CI red');
+  });
+  it('names the repo whose main is red when several repos report (#3733)', () => {
+    const repos = [
+      { repo: 'steiner385/viberpit', laneHealth: { main: 'green', tipSha: 'aaaaaaaa', tipCi: 'green' } },
+      { repo: 'cairnea/KinDash', laneHealth: { main: 'red', tipSha: '1234567890', tipCi: 'red' } },
+    ];
+    expect(mainLane(repos as unknown as DashboardState['repos'])).toEqual(
+      { status: 'red', summary: 'red · KinDash 1234567 CI red' });
+  });
+  it('cites the open main-red issue holding the lane red, even over a green tip run', () => {
+    const repos = [
+      { repo: 'steiner385/viberpit', laneHealth: { main: 'green' } },
+      { repo: 'cairnea/KinDash', laneHealth: { main: 'red', tipSha: '1234567890', tipCi: 'green', mainRedIssue: 22700 } },
+    ];
+    expect(mainLane(repos as unknown as DashboardState['repos']).summary).toBe('red · KinDash #22700 main-red');
+  });
+  it('names a blind repo with no tip detail when several repos report', () => {
+    const repos = [
+      { repo: 'o/a', laneHealth: { main: 'green' } },
+      { repo: 'o/b', laneHealth: { main: 'blind', tipSha: null, tipCi: 'unavailable' } },
+    ];
+    expect(mainLane(repos as unknown as DashboardState['repos']).summary).toBe('no signal · b');
   });
 });
 

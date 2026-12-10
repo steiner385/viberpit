@@ -1704,7 +1704,11 @@ class SessionOrchestrator:
         # whole fresh cache so non-CI failure modes (out_of_date/merge_conflict)
         # that never trip a checks-transition still reach _pr_doctor_step.
         self._pr_poller.set_on_cycle(self._pr_doctor_sweep)
-        from server.github.pr_population import PrPopulationPoller, _default_merge_queue_query
+        from server.github.pr_population import (
+            PrPopulationPoller,
+            _default_main_tip_query,
+            _default_merge_queue_query,
+        )
         from server.pipeline import merge_queue_store
 
         async def _merge_queue_sink(by_repo: dict, captured_at: int) -> None:
@@ -1723,6 +1727,7 @@ class SessionOrchestrator:
         self._pr_population: PrPopulationPoller = PrPopulationPoller(
             merge_queue_query_fn=_default_merge_queue_query,
             merge_queue_sink=_merge_queue_sink,
+            main_tip_query_fn=_default_main_tip_query,
             api_gate=self._api_gate,
         )
         self._pr_population.set_repos_provider(self._pr_repos)
@@ -24907,6 +24912,18 @@ class SessionOrchestrator:
             obs = await merge_queue_store.window(repo, since)
             if obs:
                 out[repo] = list(obs[-1].entries)
+        return out
+
+    async def main_tip_lane_health(self) -> "dict[str, dict]":
+        """``{repo: laneHealth}`` for each watched repo's default-branch tip, read
+        by the population poller (#3733). JSON-safe, so it crosses the daemon RPC
+        as-is; the frame overlays the deploy controller's verdict on its own repo."""
+        from server.pipeline.lane_health import tip_lane_health
+        out: dict[str, dict] = {}
+        for repo, tip in self._pr_population.main_tips().items():
+            health = tip_lane_health(tip)
+            if health is not None:
+                out[repo] = health
         return out
 
     def _live_human_hold(self, repo: str, number: int) -> "tuple[bool | None, str]":
