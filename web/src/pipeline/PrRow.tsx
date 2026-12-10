@@ -2,7 +2,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import { useState, useMemo, memo, type MouseEvent } from 'react';
 import { Link } from 'react-router-dom'
-import { AlertTriangle, ChevronDown, ChevronRight, MessagesSquare, Workflow } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, MessagesSquare, Workflow, Wrench } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Badge, TONE_FILL } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
@@ -10,7 +10,7 @@ import { TOUCH_FLOOR } from '@/ui/list/listControlStyles';
 import { sessionPath } from '@/session/sessionNavState';
 import { useInteractive } from '@/shell/InteractionContext';
 import { useApiBase } from './ApiBaseContext';
-import type { PrView } from './types';
+import type { FixSessionView, PrView } from './types';
 import { blockedEtaText, formatDur, formatEta, formatSince, simText, simTooltip, stageLabel } from './format';
 import { isFailedPr } from './StatusStrip';
 import { MetroTrack } from '@/features/pipeline/charts/MetroTrack';
@@ -62,8 +62,11 @@ export function subLine(pr: PrView, queueCulprit: number | null): string | null 
     const parts: string[] = [];
     if (s.substate === 'retrying') parts.push(stageLabel(s.stage, s.substate)); // canonical label — no drift vs format.ts
     if (s.percent != null) parts.push(`${s.percent}%`);
+    // A re-run is often of an advisory job the required gate waits on
+    // (KinDash#22707: `pr-affected-tests` re-ran under the required `ci`), so a
+    // retrying row names whichever check is running.
     const running = pr.checks
-      .filter((c) => c.isRequired && c.status !== 'COMPLETED' && c.elapsedSeconds != null)
+      .filter((c) => (c.isRequired || s.substate === 'retrying') && c.status !== 'COMPLETED' && c.elapsedSeconds != null)
       .sort((a, b) => (b.elapsedSeconds ?? 0) - (a.elapsedSeconds ?? 0))[0];
     if (running) {
       const expected = running.expectedSeconds != null ? ` of ~${formatDur(running.expectedSeconds)}` : '';
@@ -105,6 +108,13 @@ export function readyMergeGate(pr: PrView): { show: boolean; blocked: boolean; r
   if (!isDraft) return { show: false, blocked: false, reason: '' };
   const reason = readyMergeBlock(pr); // the block half lives in ./readyMerge (shared with the session PR tab)
   return { show: true, blocked: reason !== null, reason: reason ?? '' };
+}
+
+/** "PR doctor fixing · since Thu 12:18" — who is working on the PR and since when.
+ *  The origin is the automation id; PR Doctor is the one that spawns fix sessions. */
+export function fixSessionText(fix: FixSessionView): string {
+  const who = fix.origin === 'pr-doctor' ? 'PR doctor' : fix.origin;
+  return `${who} fixing${fix.startedAt ? ` · since ${formatSince(fix.startedAt)}` : ''}`;
 }
 
 type PrRowProps = {
@@ -208,6 +218,7 @@ function PrRowInner({ pr, hasDeploy, queueCulprit = null, onFixPr, live = false 
   // ViberPit extension (spec §6): local const avoids repeated pr.session! non-null
   // assertions in the JSX below — narrowing on `session` is enough.
   const session = pr.session;
+  const fix = pr.fixSession ?? null;
   // multi-train merge ETA (issue #40): waiting queue entries show the p50/p90
   // pair instead of the single-number stage ETA (queueAheadCount stays in the
   // sub line); everything else keeps the existing chip.
@@ -293,6 +304,21 @@ function PrRowInner({ pr, hasDeploy, queueCulprit = null, onFixPr, live = false 
               </span>
             )
           )}
+          {/* A live automation session fixing this PR (PR Doctor): the red row is
+              being worked on, not idle. A link where the row is interactive,
+              plain text on a kiosk. */}
+          {fix && (
+            <span className={cn('inline-flex shrink-0 items-center gap-1 self-center text-xs text-warning', !session && 'ml-auto')}
+              data-testid="pr-fix-session" title={`${fix.name} (${fix.status})`}
+              onClick={(e) => e.stopPropagation()}>
+              <Wrench size={12} aria-hidden="true" className="shrink-0" />
+              {expandable
+                ? <Link className={cn('inline-flex items-center hover:underline', TOUCH_FLOOR)} to={sessionPath(fix.id)}>
+                    {fixSessionText(fix)}
+                  </Link>
+                : fixSessionText(fix)}
+            </span>
+          )}
           {/* ViberPit extension (spec §6): the authoring session label + optional
               Fix action. stopPropagation guards the row's pointer toggle. */}
           {session && (
@@ -303,7 +329,7 @@ function PrRowInner({ pr, hasDeploy, queueCulprit = null, onFixPr, live = false 
                 <MessagesSquare size={12} aria-hidden="true" className="shrink-0" />
                 <span className="truncate">{session.name}</span>
               </Link>
-              {expandable && session.fixable && onFixPr && (
+              {expandable && session.fixable && !fix && onFixPr && (
                 <Button type="button" size="sm" variant="secondary" className={cn('border-warning px-2 text-xs text-warning', TOUCH_FLOOR)}
                         onClick={() => onFixPr(session.id, pr.number)}>Fix</Button>
               )}

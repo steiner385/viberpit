@@ -939,7 +939,7 @@ def _trim_held(h: dict[str, Any]) -> dict[str, Any]:
 # repo's list 100 KB+. This is the glance shape; `get_pr` is the drill-in.
 _PR_KEYS = ("repo", "number", "title", "state", "is_draft", "stage", "checks", "mergeable",
             "merge_state_status", "auto_merge_enabled", "url", "head_ref", "updated_at",
-            "in_merge_queue", "session")
+            "in_merge_queue", "session", "fixSession")
 _PR_VERBOSE_CAP = 5
 _PR_LIST_CAP = 30
 # `state` literals from `PullRequestInfo.state`: 'open' | 'draft' | 'merged' | 'closed'.
@@ -1349,7 +1349,8 @@ def build_tools(api: AssistantApi, *, operator: bool = False) -> list[SdkMcpTool
 
     @spec_tool("list_prs",
                "Pull requests across watched repos with stage, check status, mergeability "
-               "and the owning session — a glance shape; use get_pr for check runs and "
+               "the owning session and any live automation fixSession (PR Doctor) — a "
+               "glance shape; use get_pr for check runs and "
                "reviews. state: 'open' (default; includes drafts), 'merged', 'closed' or "
                "'all'. Optional repo filter 'owner/name'. limit defaults to 30. verbose=true "
                "returns the full row for at most 5 PRs.",
@@ -1371,8 +1372,9 @@ def build_tools(api: AssistantApi, *, operator: bool = False) -> list[SdkMcpTool
 
     @spec_tool("get_pr",
                "One pull request's detail: check runs with conclusions and urls, review "
-               f"state per reviewer, live mergeability, and the {brand.NAME} session that "
-               "authored it (if any). Use after list_prs to drill into one PR — repo is "
+               f"state per reviewer, live mergeability, the {brand.NAME} session that "
+               "authored it (if any) and the live automation fixSession working on it (if "
+               "any). Use after list_prs to drill into one PR — repo is "
                "'owner/name'.", {"repo": str, "number": int})
     @guarded
     async def get_pr(args: dict[str, Any]) -> Any:

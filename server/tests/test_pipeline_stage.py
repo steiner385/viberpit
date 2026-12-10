@@ -2,7 +2,8 @@
 from datetime import datetime, timezone, timedelta
 
 from server.pipeline.stage import (
-    derive_merged_stage, derive_open_stage, derive_queue_stage, is_required_ci_red)
+    derive_merged_stage, derive_open_stage, derive_queue_stage, is_required_ci_red,
+    superseded_failures)
 
 
 def test_draft_is_parked():
@@ -145,3 +146,39 @@ def test_queued_pr_with_advisory_red_is_not_parked():
 
 def test_queue_does_not_excuse_a_draft():
     assert derive_open_stage("failing", "UNKNOWN", True, in_merge_queue=True) == "parked"
+
+
+# --- superseded_failures (KinDash#22707) -----------------------------------------
+
+def _cd(name, conclusion, *, started=None, completed=None, run=1, attempt=2):
+    from server.github.pr_status import CheckDetail
+    return CheckDetail(name=name, conclusion=conclusion, started_at=started,
+                       completed_at=completed, run_id=run, run_attempt=attempt)
+
+
+def test_failure_superseded_by_a_later_running_check_of_the_same_rerun_attempt():
+    checks = [_cd("ci", "failure", completed="2026-12-10T17:11:43Z"),
+              _cd("tests", "pending", started="2026-12-10T17:21:14Z")]
+    assert superseded_failures(checks) == frozenset({"ci"})
+
+
+def test_attempt_one_is_never_a_rerun():
+    """Attempt 1 carrying on after an early red (a later job starts) is the same
+    attempt — the red is final."""
+    checks = [_cd("lint", "failure", completed="2026-12-10T16:32:00Z", attempt=1),
+              _cd("integration", "pending", started="2026-12-10T16:33:00Z", attempt=1)]
+    assert superseded_failures(checks) == frozenset()
+
+
+def test_a_different_runs_rerun_does_not_supersede():
+    checks = [_cd("ci", "failure", completed="2026-12-10T17:11:43Z", run=1),
+              _cd("tests", "pending", started="2026-12-10T17:21:14Z", run=2)]
+    assert superseded_failures(checks) == frozenset()
+
+
+def test_a_red_from_the_rerun_attempt_itself_is_not_superseded():
+    """The re-run's own job failed while a sibling it started alongside still runs:
+    that red is the retry's verdict, not one being replaced."""
+    checks = [_cd("shard-1", "failure", completed="2026-12-10T17:30:00Z"),
+              _cd("shard-2", "pending", started="2026-12-10T17:21:14Z")]
+    assert superseded_failures(checks) == frozenset()

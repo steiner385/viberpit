@@ -54,6 +54,32 @@ def is_required_ci_red(
     return checks == "failing" and merge_state_status != "UNSTABLE"
 
 
+def superseded_failures(checks_detail) -> frozenset[str]:
+    """Names of the failed checks a running re-run of their own workflow run replaces.
+
+    "Re-run failed jobs" keeps the run id and bumps ``runAttempt``, but GitHub only
+    creates a new check run for a job once it starts: a gate job (``ci``) that
+    ``needs`` the re-run job keeps its previous attempt's FAILURE in the rollup until
+    then, so the PR reads plainly red for the whole re-run (cairnea/KinDash#22707,
+    2026-12-10: 33 min). A failure is superseded when its run is on attempt >= 2 and
+    a check of that same run started after the failure completed and is still
+    running. Attempt 1 never qualifies — there a job starting after an early red is
+    the same attempt carrying on, and the red is final.
+    """
+    reruns: dict[int, list[str]] = {}
+    for c in checks_detail:
+        if (c.conclusion == "pending" and c.run_id is not None and c.started_at
+                and (c.run_attempt or 1) > 1):
+            reruns.setdefault(c.run_id, []).append(c.started_at)
+    if not reruns:
+        return frozenset()
+    # ISO-8601 UTC "Z" strings from one API compare correctly as strings.
+    return frozenset(
+        c.name for c in checks_detail
+        if c.conclusion == "failure" and c.run_id in reruns and c.completed_at
+        and any(started > c.completed_at for started in reruns[c.run_id]))
+
+
 def derive_open_stage(
     checks: str,
     merge_state_status: str | None,

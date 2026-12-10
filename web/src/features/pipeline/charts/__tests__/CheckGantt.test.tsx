@@ -507,11 +507,26 @@ describe('CheckGantt — spot-reclaim re-run marker (issue #46)', () => {
     expect(screen.queryByText(/re-run in progress/)).toBeNull();
   });
 
-  it('a FAILURE row never gets the marker even with the flag set (CANCELLED-only)', () => {
+  it('a FAILURE row never gets the spot-reclaim advice (CANCELLED-only)', () => {
     render(<CheckGantt stage="ci" checks={[
       check({ name: 'real-fail', conclusion: 'FAILURE', elapsedSeconds: 120, rerunInProgress: true }),
     ]} />);
-    expect(screen.queryByText(/re-run in progress/)).toBeNull();
+    expect(screen.queryByText(/likely spot reclaim/)).toBeNull();
+  });
+
+  // KinDash#22707: a FAILURE its own workflow run is re-running is not terminal.
+  it('a superseded FAILURE (flag set) reads "superseded — re-run in progress"', () => {
+    render(<CheckGantt stage="ci" checks={[
+      check({ name: 'ci', conclusion: 'FAILURE', elapsedSeconds: 8, rerunInProgress: true }),
+    ]} />);
+    expect(screen.getByText(/↻ superseded — re-run in progress/)).toBeInTheDocument();
+  });
+
+  it('a FAILURE without the flag stays a plain ✗', () => {
+    render(<CheckGantt stage="ci" checks={[
+      check({ name: 'real-fail', conclusion: 'FAILURE', elapsedSeconds: 120 }),
+    ]} />);
+    expect(screen.queryByText(/superseded/)).toBeNull();
   });
 
   it('the marker takes precedence over the flake annotation on a cancelled flaky row', () => {

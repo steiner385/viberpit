@@ -61,3 +61,44 @@ async def test_all_prs_joins_population_to_sessions():
     assert by_num[2].session_id is None
     # parked (urgency 0) sorts before ready
     assert [p.pr.number for p in result][0] == 1
+
+
+@pytest.mark.asyncio
+async def test_all_prs_links_a_live_automation_fix_session_by_origin_ref(isolated_db):
+    """cairnea/KinDash#22707: PR Doctor's fix session ran on a worker and never
+    authored the branch, so the PR read ``session: null`` while it was being fixed.
+    The live automation session whose origin_ref names the PR is linked as
+    ``fix_session``; an ended one, a human session and an issue ref are not."""
+    from datetime import datetime
+    from server.db import db_session
+    from server.db.models import Session as DbSession
+
+    orch = _orch()
+    orch._pr_population._cache["o/n"] = (
+        PullRequestInfo(number=1, url="u1", state="open", checks="failing",
+                        title="broken", repo="o/n", stage="parked"),
+        PullRequestInfo(number=2, url="u2", state="open", checks="failing",
+                        title="also broken", repo="o/n", stage="parked"),
+    )
+    async with db_session() as db:
+        db.add_all([
+            DbSession(id="fix1", name="pr-doctor fix o/n#1", account_name="a", cwd="/tmp",
+                      status="working", origin="pr-doctor", origin_ref="o/n#1",
+                      created_at=datetime(2026, 12, 10, 17, 18)),
+            DbSession(id="old", name="ended fix", account_name="a", cwd="/tmp",
+                      status="ended", origin="pr-doctor", origin_ref="o/n#2"),
+            DbSession(id="human", name="mine", account_name="a", cwd="/tmp",
+                      status="working", origin=None, origin_ref="o/n#2"),
+            DbSession(id="cons", name="consolidate", account_name="a", cwd="/tmp",
+                      status="working", origin="pr-doctor", origin_ref="consolidate:o/n:1,2"),
+        ])
+
+    by_num = {p.pr.number: p for p in await orch.all_prs()}
+    fix = by_num[1].fix_session
+    assert fix is not None and (fix.id, fix.origin, fix.status) == ("fix1", "pr-doctor", "working")
+    assert fix.started_at == "2026-12-10T17:18:00+00:00"
+    assert by_num[1].session_id is None  # authorship is a separate link
+    assert by_num[2].fix_session is None
+    # Survives the daemon→edge RPC round trip.
+    back = PipelinePr.from_dict(by_num[1].to_dict())
+    assert back.fix_session == fix

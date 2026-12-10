@@ -4,8 +4,11 @@ Field vocabulary mirrors plotroom@5166b52 frontend/src/types.ts (PrView,
 StageResult, CheckView). Phase-1 fields ViberPit can't populate yet are
 emitted as honest nulls/False — never fabricated.
 """
+from dataclasses import replace
+
 from server.github.merge_queue import QueueEntry
-from server.github.pr_status import CheckGroup, CheckRow, PipelinePr, PullRequestInfo
+from server.github.pr_status import (
+    CheckDetail, CheckGroup, CheckRow, FixSession, PipelinePr, PullRequestInfo)
 from server.pipeline.dashboard_state import check_view, dashboard_state, pr_view, queue_view, stage_result
 from server.pipeline.merge_train import MergeTrainState, TrainBuild
 
@@ -649,3 +652,65 @@ def test_dashboard_state_pr_doctor_cleared_group_members_are_not_failed():
     assert _failed_buckets(st) == {10: "group-failed"}
     by_num = {p["number"]: p for p in st["repos"][0]["prs"]}
     assert by_num[11]["stage"]["substate"] == "queue-blocked"
+
+
+# --- superseded red: a running re-run of the same workflow run (KinDash#22707) -----
+
+def _kd22707(*, rerun: CheckDetail | None) -> PullRequestInfo:
+    """KinDash#22707 at 17:30 UTC: attempt 1's ``ci`` gate FAILURE (17:11) is still
+    in the rollup — its attempt-2 check run is not created until the re-run job it
+    needs finishes — beside the attempt-2 re-run of ``pr-affected-tests``."""
+    checks = [CheckDetail(name="ci", conclusion="failure", started_at="2026-12-10T17:11:35Z",
+                          completed_at="2026-12-10T17:11:43Z", run_id=48593234460,
+                          run_attempt=2 if rerun else 1),
+              CheckDetail(name="lint", conclusion="success", started_at="2026-12-10T16:29:11Z",
+                          completed_at="2026-12-10T16:32:33Z", run_id=48593234460,
+                          run_attempt=2 if rerun else 1)]
+    if rerun:
+        checks.append(rerun)
+    head = CheckGroup(kind="head", total_seconds=0, cost_usd=None, checks=(
+        _row(name="ci", conclusion="failure"),
+        _row(name="pr-affected-tests", status="IN_PROGRESS", conclusion="pending",
+             required=False, overdue=True)))
+    return _pr(checks="failing", stage="parked", checks_detail=tuple(checks),
+               check_groups=(head,))
+
+
+_RERUN = CheckDetail(name="pr-affected-tests", conclusion="pending",
+                     started_at="2026-12-10T17:21:14Z", run_id=48593234460, run_attempt=2)
+
+
+def test_red_superseded_by_a_running_rerun_reads_ci_retrying_and_surfaces_overdue():
+    s = stage_result(_kd22707(rerun=_RERUN))
+    assert (s["stage"], s["substate"]) == ("ci", "retrying")
+    assert s["overdue"] is True  # the re-run is past its p50: on the row, not buried
+
+
+def test_superseded_check_row_is_marked_rerun_in_progress():
+    v = pr_view(PipelinePr(pr=_kd22707(rerun=_RERUN)))
+    by_name = {c["name"]: c for c in v["checks"]}
+    assert by_name["ci"]["rerunInProgress"] is True
+    assert by_name["pr-affected-tests"]["rerunInProgress"] is False
+
+
+def test_red_without_a_rerun_stays_ci_failed():
+    s = stage_result(_kd22707(rerun=None))
+    assert (s["stage"], s["substate"]) == ("parked", "ci-failed")
+
+
+def test_one_unsuperseded_red_keeps_the_pr_failed():
+    pr = _kd22707(rerun=_RERUN)
+    other = CheckDetail(name="deploy-preview", conclusion="failure",
+                        completed_at="2026-12-10T17:00:00Z", run_id=1, run_attempt=1)
+    pr = replace(pr, checks_detail=(*pr.checks_detail, other))
+    assert stage_result(pr)["substate"] == "ci-failed"
+
+
+def test_pr_view_carries_the_fix_session():
+    fix = FixSession(id="95df26cf", name="pr-doctor fix cairnea/KinDash#22707",
+                     origin="pr-doctor", status="working", started_at="2026-12-10T17:18:00+00:00")
+    v = pr_view(PipelinePr(pr=_pr(), fix_session=fix))
+    assert v["fixSession"] == {"id": "95df26cf", "name": "pr-doctor fix cairnea/KinDash#22707",
+                               "origin": "pr-doctor", "status": "working",
+                               "startedAt": "2026-12-10T17:18:00+00:00"}
+    assert pr_view(PipelinePr(pr=_pr()))["fixSession"] is None
