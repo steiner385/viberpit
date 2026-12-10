@@ -1343,6 +1343,37 @@ async def test_2912_dedupe_skip_is_reported_once_per_pr_kind_and_head(monkeypatc
     assert len(spawns) == 1
 
 
+@pytest.mark.asyncio
+async def test_dedupe_with_a_live_fix_session_reports_in_progress_not_skipped(
+        monkeypatch, tmp_path):
+    """cairnea/KinDash#22707: while the session PR Doctor dispatched at this head is
+    still working, the dedupe is a fix in flight — the feed must say so, linked to
+    the session, instead of "skipped … already dispatched" (which read as idle)."""
+    from server.db import db_session
+    from server.db.models import Session as DbSession
+    await _init_pr_doctor_db(tmp_path)
+    await _set_mode(monkeypatch, "auto")
+    pr = _pr(checks="failing", head_sha="sha1")
+    orch = _build_orch(pr, has_driver=False)
+    spawns: list[dict] = []
+    _install_spawn_recorder(orch, spawns)
+    _live(orch, None)
+
+    assert await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None) is True
+    sid = (await orch._pr_doctor_ctx.get_target_state("o/r#7"))["session_id"]
+    async with db_session() as db:
+        db.add(DbSession(id=sid, name="pr-doctor fix o/r#7", account_name="a",
+                         cwd="/tmp", status="working"))
+    for _ in range(3):
+        assert await orch._pr_doctor_step("o/r", "feat/x", pr, rec=None) is False
+    events = await orch._pr_doctor_ctx.list_events(target="o/r#7")
+    working = [e for e in events if e["kind"] == "in_progress"]
+    assert len(working) == 1 and working[0]["sessionId"] == sid
+    assert working[0]["detail"]["reason"] == "already_dispatched"
+    assert not [e for e in events if e["kind"] == "skipped"]
+    assert len(spawns) == 1
+
+
 # ---------------------------------------------------------------------------
 # #3592: the (kind, head) dedupe must not outlive the session it protects.
 # ---------------------------------------------------------------------------

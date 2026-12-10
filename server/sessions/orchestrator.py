@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from server.codex.driver import CodexAgentDriver
     from server.codex.replay import CodexThreadReplay
     from server.github.merge_queue import QueueEntry
-    from server.github.pr_status import PipelinePr
+    from server.github.pr_status import FixSession, PipelinePr
     from server.pipeline.merge_train import MergeTrainState
     from server.pipeline.track import StageModel
     from server.pm.feature_index import FeatureDocsRead
@@ -20978,7 +20978,8 @@ class SessionOrchestrator:
             if ended is None:
                 await self._pr_doctor_report_skip(
                     target, action.kind, info.head_sha, "already_dispatched",
-                    f"skipped {action.kind} fix for {target}: already dispatched at this head")
+                    f"skipped {action.kind} fix for {target}: already dispatched at this head",
+                    working=await self._pr_doctor_working_session(rearmed, action))
                 return False
             why = ("the earlier attempt finished and the PR is still stuck at the same head"
                    if isinstance(action, engine.Mechanical)
@@ -21435,18 +21436,48 @@ class SessionOrchestrator:
         return True
 
     async def _pr_doctor_report_skip(self, target: str, kind: str, head_sha: str,
-                                     reason: str, summary: str) -> None:
+                                     reason: str, summary: str, *,
+                                     working: str | None = None) -> None:
         """One info ``skipped`` event per (target, kind, head, reason) — a sweep
         re-judges every cycle, and a skip must be visible without flooding the
-        feed. In-memory: a restart reports a still-standing skip once more."""
+        feed. In-memory: a restart reports a still-standing skip once more.
+
+        *working* is the live session PR Doctor dispatched for this head: then
+        nothing was skipped — a fix is in flight — so the event is ``in_progress``
+        and linked to that session instead of reading as an idle doctor."""
         seen: set = self.__dict__.setdefault("_pr_doctor_skip_seen", set())
         key = (target, kind, head_sha, reason)
         if key in seen:
             return
         seen.add(key)
+        detail = {"reason": reason, "failure": kind, "head_sha": head_sha}
+        if working:
+            await self._pr_doctor_ctx.emit(
+                "info", f"{kind} fix in progress for {target}: session {working} "
+                        "is working on this head",
+                kind="in_progress", target=target, session_id=working, detail=detail)
+            return
         await self._pr_doctor_ctx.emit(
-            "info", summary, kind="skipped", target=target,
-            detail={"reason": reason, "failure": kind, "head_sha": head_sha})
+            "info", summary, kind="skipped", target=target, detail=detail)
+
+    async def _pr_doctor_working_session(self, rearmed: dict, action) -> str | None:
+        """The session PR Doctor dispatched at this head when it is still live, else
+        None. A Mechanical action has no session. Same liveness rule as
+        ``_pr_doctor_ended_session_redispatch``; a failed read is "unknown" → None."""
+        from server.automations import pr_doctor_engine as engine
+        from server.automations.claim_liveness import is_dead_status
+        sid = rearmed.get(engine.ACTED_SESSION)
+        if not sid or not isinstance(action, engine.SessionFix):
+            return None
+        try:
+            from sqlalchemy import select as sa_select
+            async with db_session() as db:
+                status = (await db.execute(sa_select(DbSession.status).where(
+                    DbSession.id == sid))).scalar_one_or_none()
+        except Exception:
+            log.debug("pr_doctor.working_session_read_failed sid=%s", sid, exc_info=True)
+            return None
+        return sid if status is not None and not is_dead_status(status) else None
 
     # Bounded, like the ETA fetch: the live read yields to an in-flight PR-status
     # refresh on the shared GitHub-App budget, but never waits on a wedged one.
@@ -25266,14 +25297,50 @@ class SessionOrchestrator:
                 sess_by_pr.setdefault((rec.repo, info.number), (rec.id, rec.name))
         order = {"parked": 0, "ci": 1, "ready": 2, "queue": 3, "merged": 4}
         models = await self.all_repos_stage_models()
+        fixers = await self._live_fix_sessions()
         out: list[PipelinePr] = []
         for repo, prs in self._pr_population.all().items():
             model = models.get(repo)
             for info in prs:
                 sid, sname = sess_by_pr.get((repo, info.number), (None, None))
                 states = tuple(place_pr_on_track(info, model)) if model else ()
-                out.append(PipelinePr(pr=info, session_id=sid, session_name=sname, node_states=states))
+                out.append(PipelinePr(pr=info, session_id=sid, session_name=sname, node_states=states,
+                                      fix_session=fixers.get((repo, info.number))))
         out.sort(key=lambda p: (order.get(p.pr.stage, 99), p.pr.number))
+        return out
+
+    async def _live_fix_sessions(self) -> "dict[tuple[str, int], FixSession]":
+        """``{(repo, number): FixSession}`` for each live automation-spawned session
+        whose ``origin_ref`` names a PR ("owner/name#N") — newest wins per PR.
+
+        Read from the shared DB, not ``_records``: a PR Doctor fix session usually
+        runs on a worker host, so the primary's in-memory records never see it, and
+        it does not author the PR's branch, so the ``prs_for`` join misses it too
+        (cairnea/KinDash#22707: ``session: null`` while the doctor was re-running
+        its flaky job). Fails open to ``{}`` — the board must render without it."""
+        from sqlalchemy import select as sa_select
+        from server.github.pr_status import FixSession
+        try:
+            async with db_session() as db:
+                rows = (await db.execute(sa_select(
+                    DbSession.id, DbSession.name, DbSession.origin, DbSession.origin_ref,
+                    DbSession.status, DbSession.created_at,
+                ).where(
+                    DbSession.origin.is_not(None),
+                    DbSession.origin_ref.is_not(None),
+                    DbSession.archived_at.is_(None),
+                    DbSession.status.not_in(INACTIVE_SESSION_STATUSES),
+                ).order_by(DbSession.created_at))).all()
+        except Exception:
+            log.debug("all_prs.fix_sessions_read_failed", exc_info=True)
+            return {}
+        out: dict[tuple[str, int], FixSession] = {}
+        for row in rows:
+            repo, sep, num = (row.origin_ref or "").rpartition("#")
+            if not sep or "/" not in repo or not num.isdigit():
+                continue
+            out[(repo, int(num))] = FixSession(id=row.id, name=row.name or "", origin=row.origin,
+                                               status=row.status, started_at=iso_utc(row.created_at))
         return out
 
     async def _pr_autofix_mode(self) -> str:

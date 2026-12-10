@@ -21,14 +21,14 @@ from server.pipeline.deploy_status import (
 )
 from server.pipeline.merge_sim import simulate_merge_eta
 from server.pipeline.merge_train import MergeTrainState
-from server.pipeline.stage import is_required_ci_red
+from server.pipeline.stage import is_required_ci_red, superseded_failures
 
 # Plotroom's default merge-queue batch size (config.example.json). Becomes a
 # real setting in Phase 4 (spec §5); a constant until then.
 DEFAULT_BATCH_SIZE = 6
 
 
-def check_view(row: CheckRow) -> dict:
+def check_view(row: CheckRow, superseded: frozenset[str] = frozenset()) -> dict:
     elapsed = row.duration_seconds
     expected = expected_low = expected_high = None
     if row.status == "COMPLETED":
@@ -49,7 +49,9 @@ def check_view(row: CheckRow) -> dict:
         "waitKind": None, "blockedOn": None, "waitingSeconds": None,
         "expectedRunnerWaitSeconds": None,
         "flakeRatePct": None, "likelyFlake": False,
-        "regressed": False, "regression": None, "rerunInProgress": False,
+        "regressed": False, "regression": None,
+        # A red a running re-run of its own workflow run replaces (stage.superseded_failures).
+        "rerunInProgress": conclusion == "FAILURE" and row.name in superseded,
     }
 
 
@@ -114,6 +116,14 @@ def _parked_substate(pr: PullRequestInfo) -> str | None:
     return None
 
 
+def rerun_supersedes_red(pr: PullRequestInfo) -> bool:
+    """Every failed check on the head is being replaced by a running re-run
+    (``superseded_failures``): the red is not terminal yet, so the board shows
+    "CI retrying" rather than "CI failed". One un-superseded red keeps it failed."""
+    failed = {c.name for c in pr.checks_detail if c.conclusion == "failure"}
+    return bool(failed) and failed <= superseded_failures(pr.checks_detail)
+
+
 def stage_result(
     pr: PullRequestInfo,
     timeline: dict | None = None,
@@ -136,6 +146,8 @@ def stage_result(
         substate = None
         if stage == "parked":
             substate = _parked_substate(pr)
+            if substate == "ci-failed" and rerun_supersedes_red(pr):
+                stage, substate = "ci", "retrying"
         elif stage == "ready":
             # Armed + BLOCKED + not queued = GitHub silently refused to enqueue
             # (e.g. a shadowed required check). Bucket with "failed" in the UI
@@ -148,9 +160,16 @@ def stage_result(
         if pr.eta_low_seconds is not None and pr.eta_high_seconds is not None
         else None
     )
+    overdue = pr.eta_overdue
+    if substate == "retrying":
+        # The re-run is the only thing that can clear the red, so a re-run past its
+        # history's p50 is the row's signal — not buried in the check drill-down.
+        head = next((g for g in pr.check_groups if g.kind == "head"), None)
+        overdue = overdue or bool(head and any(
+            c.overdue and c.status != "COMPLETED" for c in head.checks))
     return {"stage": stage, "substate": substate, "percent": pr.eta_percent,
             "etaSeconds": pr.eta_seconds, "etaRangeSeconds": rng,
-            "overdue": pr.eta_overdue,
+            "overdue": overdue,
             # Stale-while-revalidate caption (issue #671): a re-served last-good
             # ETA (fresh fetch failed) so the UI can mark it an estimate.
             "etaStale": pr.eta_stale,
@@ -187,6 +206,7 @@ def pr_view(
     # for merged PRs, stay None for open PRs even if a dict was passed. The
     # merged-stage refinement (SPEC §3) also consumes it, so gate both on merge.
     pr_timeline = timeline if (is_merged and timeline is not None) else None
+    superseded = superseded_failures(pr.checks_detail)
     stage = stage_result(pr, pr_timeline, in_queue=in_queue,
                          newest_prod_merged_at=newest_prod_merged_at,
                          env_categories=env_categories)
@@ -222,7 +242,7 @@ def pr_view(
         "stage": stage,
         "mergeStateStatus": pr.merge_state_status or None,
         "queueAheadCount": queue_ahead,
-        "checks": [check_view(c) for c in head.checks] if head else [],
+        "checks": [check_view(c, superseded) for c in head.checks] if head else [],
         "timeline": pr_timeline,
         "touchesWorkflows": bool(pr.touches_workflows),
         # Impact card is computed upstream only for workflow-touching PRs with a
@@ -236,6 +256,9 @@ def pr_view(
             {"id": p.session_id, "name": p.session_name, "fixable": fixable}
             if p.session_id else None
         ),
+        # A live automation session fixing this PR (PR Doctor), linked by origin_ref:
+        # the row reads "being fixed", not idle-red, while it works.
+        "fixSession": p.fix_session.to_dict() if p.fix_session else None,
     }
 
 

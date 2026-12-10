@@ -48,7 +48,9 @@ export interface CheckView {
   regression?: DurationRegressionInfo | null;
   /** Spot-reclaim ledger (issue #46): a CANCELLED check whose sha has a newer
    *  attempt running/queued — render '↻ re-run in progress — likely spot
-   *  reclaim, do nothing'. Optional to tolerate pre-upgrade payloads. */
+   *  reclaim, do nothing'. ViberPit also sets it on a FAILURE that a running
+   *  re-run of its own workflow run replaces (server stage.superseded_failures).
+   *  Optional to tolerate pre-upgrade payloads. */
   rerunInProgress?: boolean;
 }
 
@@ -112,6 +114,14 @@ export interface PrView {
   costDollarsPartial?: boolean;
   /** ViberPit extension (spec §6): the authoring ViberPit session, if any. */
   session?: { id: string; name: string; fixable: boolean } | null;
+  /** ViberPit extension: a live automation session (PR Doctor) fixing this PR,
+   *  linked by its origin_ref — independent of who authored the branch.
+   *  startedAt is ISO-8601 UTC. Optional to tolerate pre-upgrade payloads. */
+  fixSession?: FixSessionView | null;
+}
+
+export interface FixSessionView {
+  id: string; name: string; origin: string; status: string; startedAt: string | null;
 }
 
 /** Mirror of server estimator/queue.ts MergeEtaSimulation (issue #40). */

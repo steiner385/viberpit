@@ -44,15 +44,22 @@ class CheckDetail:
     # App lacks checks:read). PR Doctor ages a never-finishing check off these.
     started_at: str | None = None
     completed_at: str | None = None
+    # The Actions workflow run the CheckRun belongs to and that run's CURRENT attempt
+    # (None for a StatusContext or a non-Actions check). A re-run keeps the run id, so
+    # these tell a superseded red from a terminal one (``stage.superseded_failures``).
+    run_id: int | None = None
+    run_attempt: int | None = None
 
     def to_dict(self) -> dict:
         return {"name": self.name, "conclusion": self.conclusion,
-                "started_at": self.started_at, "completed_at": self.completed_at}
+                "started_at": self.started_at, "completed_at": self.completed_at,
+                "run_id": self.run_id, "run_attempt": self.run_attempt}
 
     @classmethod
     def from_dict(cls, d: dict) -> "CheckDetail":
         return cls(name=d.get("name", ""), conclusion=d.get("conclusion", ""),
-                   started_at=d.get("started_at"), completed_at=d.get("completed_at"))
+                   started_at=d.get("started_at"), completed_at=d.get("completed_at"),
+                   run_id=d.get("run_id"), run_attempt=d.get("run_attempt"))
 
 
 @dataclass(frozen=True)
@@ -248,12 +255,34 @@ class PullRequestInfo:
 
 
 @dataclass(frozen=True)
+class FixSession:
+    """A live automation-spawned session working on a PR (PR Doctor's fix session):
+    linked by its ``origin_ref`` ("owner/name#N"), not by authorship, so it shows on
+    the PR even when another session (or nobody) authored the branch."""
+    id: str
+    name: str
+    origin: str
+    status: str
+    started_at: str | None = None  # ISO-8601 UTC
+
+    def to_dict(self) -> dict:
+        return {"id": self.id, "name": self.name, "origin": self.origin,
+                "status": self.status, "startedAt": self.started_at}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "FixSession":
+        return cls(id=d["id"], name=d.get("name", ""), origin=d.get("origin", ""),
+                   status=d.get("status", ""), started_at=d.get("startedAt"))
+
+
+@dataclass(frozen=True)
 class PipelinePr:
     """A population PR plus the ViberPit session that authored it (if any)."""
     pr: PullRequestInfo
     session_id: str | None = None
     session_name: str | None = None
     node_states: "tuple[NodeStatus, ...]" = ()  # per-repo track placement
+    fix_session: FixSession | None = None
 
     def to_dict(self) -> dict:
         d = self.pr.to_dict()
@@ -262,17 +291,20 @@ class PipelinePr:
             if self.session_id else None
         )
         d["node_states"] = [s.to_dict() for s in self.node_states]
+        d["fixSession"] = self.fix_session.to_dict() if self.fix_session else None
         return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "PipelinePr":
         from server.pipeline.track import NodeStatus
         sess = d.get("session") or {}
+        fix = d.get("fixSession")
         return cls(
             pr=PullRequestInfo.from_dict(d),
             session_id=sess.get("id"),
             session_name=sess.get("name"),
             node_states=tuple(NodeStatus.from_dict(s) for s in d.get("node_states", [])),
+            fix_session=FixSession.from_dict(fix) if fix else None,
         )
 
 
@@ -307,7 +339,8 @@ _PR_NODE_FIELDS = (
     "      commits(last: 1) { nodes { commit { statusCheckRollup { state\n"
     "        contexts(first: 100) { nodes {\n"
     "          __typename\n"
-    "          ... on CheckRun { name conclusion startedAt completedAt }\n"
+    "          ... on CheckRun { name conclusion startedAt completedAt\n"
+    "            checkSuite { workflowRun { databaseId runAttempt } } }\n"
     "          ... on StatusContext { context state }\n"
     "        } }\n"
     "      } } } }"
@@ -609,9 +642,11 @@ def _checks_detail(pr: dict) -> tuple[CheckDetail, ...]:
         else:  # StatusContext
             name = c.get("context", "")
             raw = c.get("state", "")
+        run = (c.get("checkSuite") or {}).get("workflowRun") or {}
         out.append(CheckDetail(
             name=name, conclusion=_CONCLUSION_MAP.get(raw, raw.lower()),
-            started_at=c.get("startedAt"), completed_at=c.get("completedAt")))
+            started_at=c.get("startedAt"), completed_at=c.get("completedAt"),
+            run_id=run.get("databaseId"), run_attempt=run.get("runAttempt")))
     return tuple(out)
 
 

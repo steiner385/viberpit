@@ -48,6 +48,8 @@ function timeText(c: CheckView, kind: RowKind): string {
       if (c.conclusion === 'CANCELLED' && c.rerunInProgress) {
         return `${base} · ↻ re-run in progress — likely spot reclaim, do nothing`;
       }
+      // A red its own workflow run is re-running: the re-run decides, not this.
+      if (c.rerunInProgress) return `${base} · ↻ superseded — re-run in progress`;
       return c.likelyFlake ? base + flakeText(c) : base;
     }
     case 'skipped': return '–';

@@ -51,4 +51,32 @@ describe('PrRow ViberPit extras', () => {
     expect(screen.getByRole('link', { name: /fix-auth/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Fix' })).toBeNull()
   })
+
+  // KinDash#22707: PR Doctor's fix session never authored the branch, so the row
+  // showed no session while the doctor was re-running a flaky job.
+  const fixSession = { id: 'fx1', name: 'pr-doctor fix o/r#7', origin: 'pr-doctor',
+                       status: 'working', startedAt: '2026-12-10T17:18:00Z' }
+  it('links a live fix session and says who is fixing', () => {
+    wrap(<PrRow pr={pr({ session: null, fixSession })} hasDeploy={false} queueCulprit={null} />)
+    const link = screen.getByRole('link', { name: /PR doctor fixing · since/ })
+    expect(link).toHaveAttribute('href', '/sessions/fx1')
+  })
+  it('hides the manual Fix while an automation is already fixing', () => {
+    wrap(<PrRow pr={pr({ session: { id: 's1', name: 'fix-auth', fixable: true }, fixSession })}
+                hasDeploy={false} queueCulprit={null} onFixPr={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: 'Fix' })).toBeNull()
+    expect(screen.getByRole('link', { name: /fix-auth/ })).toBeInTheDocument()
+  })
+  it('a retrying row names the running re-run even when it is advisory', () => {
+    wrap(<PrRow pr={pr({ session: null, stage: { stage: 'ci', substate: 'retrying', percent: null,
+                  etaSeconds: null, etaRangeSeconds: null, overdue: true },
+                  checks: [{ name: 'pr-affected-tests', status: 'IN_PROGRESS', conclusion: null,
+                    isRequired: false, workflowName: 'CI', elapsedSeconds: 1980, expectedSeconds: 1500,
+                    url: null, expectedLowSeconds: null, expectedHighSeconds: null, waitKind: null,
+                    blockedOn: null, waitingSeconds: null, expectedRunnerWaitSeconds: null,
+                    flakeRatePct: null, likelyFlake: false }] })}
+                hasDeploy={false} queueCulprit={null} />)
+    expect(screen.getByText(/CI retrying · pr-affected-tests running 33m/)).toBeInTheDocument()
+    expect(screen.getByText('overdue')).toBeInTheDocument()
+  })
 })

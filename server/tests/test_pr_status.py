@@ -582,6 +582,30 @@ def test_parse_population_tolerates_null_check_contexts():
     assert CheckDetail(name="ci", conclusion="success") in pr.checks_detail
 
 
+def test_parse_population_carries_each_checks_workflow_run_and_attempt():
+    """The run id + current attempt feed ``stage.superseded_failures``: a re-run keeps
+    the run id, so they tell a replaced red from a terminal one (KinDash#22707)."""
+    assert "workflowRun { databaseId runAttempt }" in build_population_open_query("o/r")
+    run = {"databaseId": 48593234460, "runAttempt": 2}
+    pr_node = {
+        "number": 22707, "url": "u", "title": "t", "state": "OPEN", "isDraft": False,
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": {
+            "state": "FAILURE",
+            "contexts": {"nodes": [
+                {"__typename": "CheckRun", "name": "ci", "conclusion": "FAILURE",
+                 "completedAt": "2026-12-10T17:11:43Z", "checkSuite": {"workflowRun": run}},
+                {"__typename": "StatusContext", "context": "legacy", "state": "SUCCESS"},
+            ]},
+        }}}]},
+    }
+    resp = {"data": {"repo": {"pullRequests": {"nodes": [pr_node]}}, "merged": {"nodes": []}}}
+    (pr,) = parse_population_response(resp, "o/r")
+    ci, legacy = pr.checks_detail
+    assert (ci.run_id, ci.run_attempt) == (48593234460, 2)
+    assert (legacy.run_id, legacy.run_attempt) == (None, None)
+    assert CheckDetail.from_dict(ci.to_dict()) == ci
+
+
 def test_build_pr_detail_query_embeds_owner_name_and_number():
     q = build_pr_detail_query("acme/billing", 42)
     assert '"acme"' in q and '"billing"' in q
