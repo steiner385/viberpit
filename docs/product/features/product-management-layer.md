@@ -338,10 +338,14 @@ targeting an issue the digest already lists stands in for that item). `POST /api
 re-derives each id's action from current state and runs it through the path that owns it —
 `escalation_approval.approve_escalation`, `pm_hygiene.apply_pending` (the recommendations
 executor), `triage_accept.apply_accept` — each with its own audit, plus one `pm.digest.apply`
-row per call; per-id `{id, ok, step, error}`. Once a day per product (when its digest is non-empty
-and its `needs_you_automation` is not `off`, never in quiet hours) the hygiene tick sends one
-`decision_needed` push — "N items need you — M have a recommendation" — linking to the product's
-Needs-you tab, deduped on its `pm.digest.sent` audit row. The **Today's digest** card leads the
+row per call; per-id `{id, ok, step, error}`. Once a day per product (when its `needs_you_automation`
+is not `off` **or** Decision Escalation is on, and it has something to say; never in quiet hours)
+one `decision_needed` push goes out — "N items need you — M have a recommendation", plus Decision
+Escalation's held/dispatchable line for the product — linking to the product's Needs-you tab,
+deduped on its `pm.digest.sent` audit row. Both loops send it through one
+`digest.send_due_owner_digests` and one shared seam set (automation-jobs spec §9.1), so whichever
+ticks first sends and the other finds it sent; Decision Escalation's threshold pushes (starving,
+aged, blocking) stay separate urgent alerts under its `repeat_hours`. The **Today's digest** card leads the
 product and portfolio Needs-you tabs: each item with its recommendation as a button, evidence links,
 and **Approve all recommendations (N)** behind a dialog that lists each action. The assistant reads
 it with `get_owner_digest` and, operator tier only, applies it with `apply_owner_digest`.

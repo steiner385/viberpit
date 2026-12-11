@@ -236,3 +236,120 @@ def test_an_owner_recommendation_stands_in_even_for_an_item_with_its_own_action(
                                   "detail": {}})
     out = dg.assemble([held, rec], products=["p"], now=NOW)
     assert [i["id"] for i in out["products"][0]["items"]] == ["rec:r1"]
+
+
+# --- the one daily owner digest both engines send (automation-jobs spec §9.1) ------------------
+
+class _Seams:
+    """One shared seam set, as the orchestrator hands both loops."""
+
+    def __init__(self, view, *, quiet=False) -> None:
+        import asyncio
+        self.view = view
+        self.quiet = quiet
+        self.last: dict = {}
+        self.sent: list[tuple[str, str, str, str]] = []
+        self.recorded: list[tuple[str, dict]] = []
+        self.lock = asyncio.Lock()
+        self.loads = 0
+
+    async def in_quiet_hours(self, now):
+        return self.quiet
+
+    async def load(self):
+        self.loads += 1
+        return self.view
+
+    async def last_sent(self):
+        return dict(self.last)
+
+    async def notify(self, title, body, *, slug, url):
+        self.sent.append((title, body, slug, url))
+
+    async def record_sent(self, slug, detail):
+        self.recorded.append((slug, detail))
+        self.last[slug] = self.now
+
+    async def send(self, now, products_on, escalations=None):
+        self.now = now
+        return await dg.send_due_owner_digests(
+            now=now, products_on=products_on, escalations=escalations or {},
+            view_loader=self.load, notify=self.notify, last_sent=self.last_sent,
+            record_sent=self.record_sent, in_quiet_hours=self.in_quiet_hours, lock=self.lock)
+
+
+_TWO = [{"id": "hold:wi1", "recommendation": {"action": "approve_escalation"}},
+        {"id": "gate:x", "recommendation": None}]
+
+
+def _digest_view(**items_by_slug):
+    return {"products": [{"slug": s, "items": i} for s, i in items_by_slug.items()]}
+
+
+@pytest.mark.asyncio
+async def test_both_engines_calling_in_one_day_send_one_digest_per_product():
+    import asyncio
+    s = _Seams(_digest_view(p=_TWO, q=_TWO))
+    line = {"p": "1 held (1 decision), 0 dispatchable — why: starving"}
+    # hygiene and decision escalation tick at once: the shared lock serialises them
+    hygiene, escalation = await asyncio.gather(s.send(NOW, {"p", "q"}),
+                                               s.send(NOW, {"p"}, line))
+    assert sorted(hygiene + escalation) == ["p", "q"]
+    assert sorted(slug for _t, _b, slug, _u in s.sent) == ["p", "q"]
+    assert await s.send(NOW + timedelta(hours=6), {"p", "q"}, line) == []
+    assert len(s.sent) == 2
+    assert await s.send(NOW + timedelta(hours=24), {"p", "q"}, line) == ["p", "q"]
+
+
+@pytest.mark.asyncio
+async def test_hygiene_off_escalation_on_still_sends_with_the_escalation_line():
+    s = _Seams(_digest_view(p=_TWO))
+    line = "1 held (1 decision), 0 dispatchable — why: starving"
+    assert await s.send(NOW, {"p"}, {"p": line}) == ["p"]
+    ((title, body, slug, url),) = s.sent
+    assert (title, slug, url) == ("p: today's digest", "p", "/roadmap/p?tab=needs-you")
+    assert body == f"2 items need you — 1 has a recommendation\n{line}"
+    assert s.recorded[0][1]["escalation"] == line
+
+
+@pytest.mark.asyncio
+async def test_escalation_off_hygiene_on_sends_without_an_escalation_line():
+    s = _Seams(_digest_view(p=_TWO))
+    assert await s.send(NOW, {"p"}) == ["p"]
+    assert s.sent[0][1] == "2 items need you — 1 has a recommendation"
+    assert s.recorded[0][1]["total"] == 2 and s.recorded[0][1]["escalation"] is None
+
+
+@pytest.mark.asyncio
+async def test_only_products_on_and_with_something_to_say_are_sent():
+    s = _Seams(_digest_view(p=_TWO, q=[], r=_TWO))
+    assert await s.send(NOW, {"p", "q"}) == ["p"]          # r is off; q is empty
+    s2 = _Seams(_digest_view(q=[]))
+    assert await s2.send(NOW, {"q"}, {"q": "2 held"}) == ["q"]
+    assert s2.sent[0][1] == "2 held"                        # the line alone, no "0 items"
+    assert await _Seams(_digest_view(p=_TWO)).send(NOW, set()) == []
+
+
+@pytest.mark.asyncio
+async def test_quiet_hours_defer_the_digest_to_the_next_tick_after():
+    s = _Seams(_digest_view(p=_TWO), quiet=True)
+    assert await s.send(NOW, {"p"}) == []
+    assert s.sent == [] and s.recorded == [] and s.loads == 0
+    s.quiet = False
+    assert await s.send(NOW + timedelta(minutes=15), {"p"}) == ["p"]
+
+
+@pytest.mark.asyncio
+async def test_the_view_is_not_read_until_a_send_is_due(caplog):
+    import logging
+    s = _Seams(_digest_view(p=_TWO))
+    s.last["p"] = NOW - timedelta(hours=2)
+    assert await s.send(NOW, {"p"}) == [] and s.loads == 0
+
+    async def boom(*a, **k):
+        raise RuntimeError("push down")
+    s2 = _Seams(_digest_view(p=_TWO))
+    s2.notify = boom  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING):
+        assert await s2.send(NOW, {"p"}) == []
+    assert s2.recorded == [] and "digest_send_failed" in caplog.text

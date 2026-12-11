@@ -2288,6 +2288,10 @@ class SessionOrchestrator:
             fetch_deployments=lambda repos: asyncio.to_thread(
                 gh_deployments.fetch_deployments, repos))
         self._deploy_monitor_task: asyncio.Task | None = None
+        # The daily owner digest's seams, ONE set shared by Decision Escalation and
+        # Needs-you Hygiene: one digest per product per day, whichever sends first
+        # (automation-jobs spec §9.1).
+        owner_digest = self._owner_digest_seams()
         # Decision Escalation: one digest per product when its held items starve
         # dispatch, age, or block work (spec 2026-09-30 §5). Read-only; notifies only.
         from server.automations.decision_escalation import DecisionEscalationLoop
@@ -2299,7 +2303,8 @@ class SessionOrchestrator:
             quiet_window=self._decision_escalation_quiet_window,
             last_digests=self._decision_escalation_last_digests,
             record_digest=self._decision_escalation_record_digest,
-            notify=self._decision_escalation_notify)
+            notify=self._decision_escalation_notify,
+            owner_digest=owner_digest)
         self._decision_escalation_task: asyncio.Task | None = None
         # Needs-you Hygiene: the mechanical auto-resolves + the hourly needs-you
         # sample (design 2026-10-14 §2). Writes only through the issue seams.
@@ -2316,7 +2321,7 @@ class SessionOrchestrator:
             assess=self._needs_you_hygiene_assess,
             review_parked=self._needs_you_hygiene_review_parked,
             record_parked_run=self._needs_you_hygiene_record_parked_run,
-            digest=self._needs_you_hygiene_digest_seams(),
+            digest=owner_digest,
             regressed_alerts=self._needs_you_hygiene_regressed_seams())
         self._needs_you_hygiene_task: asyncio.Task | None = None
         # Milestones Refresh: release-milestone measurements every 10 min or on a
@@ -18929,17 +18934,21 @@ class SessionOrchestrator:
         from server.pm.parked_review import run_target
         await self._needs_you_hygiene_ctx.set_target_state(run_target(slug), run)
 
-    def _needs_you_hygiene_digest_seams(self):
-        """The daily owner digest push's seams (``needs_you_hygiene.DigestSeams``,
-        design §5): the quiet window and the ``decision_needed`` notify path decision
-        escalation uses, the digest's own composition, and its ``pm.digest.sent``
-        audit rows as the dedupe record."""
+    def _owner_digest_seams(self):
+        """The daily owner digest push's seams (``digest.OwnerDigestSeams``; design
+        2026-10-14 §5, automation-jobs spec §9.1), one instance for both loops that
+        send it: the quiet window and the ``decision_needed`` notify path decision
+        escalation uses, the digest's own composition, its ``pm.digest.sent`` audit
+        rows as the dedupe record, Decision Escalation's per-product lines, and the
+        lock that makes two loops ticking at once send one digest."""
         from types import SimpleNamespace
         return SimpleNamespace(in_quiet_hours=self._owner_digest_in_quiet_hours,
                                load=self._owner_digest_load,
                                last_sent=self._owner_digest_last_sent,
                                notify=self._owner_digest_notify,
-                               record_sent=self._owner_digest_record_sent)
+                               record_sent=self._owner_digest_record_sent,
+                               escalation_lines=self._owner_digest_escalation_lines,
+                               lock=asyncio.Lock())
 
     def _needs_you_hygiene_regressed_seams(self):
         """The regressed-unowned push's dedupe record (``needs_you_hygiene.
@@ -18975,6 +18984,14 @@ class SessionOrchestrator:
         from server.sessions.notify_rules import in_quiet_hours, localize_now
         start, end, tz = await self._decision_escalation_quiet_window()
         return in_quiet_hours(start, end, localize_now(now, tz))
+
+    async def _owner_digest_escalation_lines(self) -> dict:
+        """Decision Escalation's per-product digest lines from its last tick — none
+        while it is off (its loop may not have ticked since being turned off)."""
+        mode, _ = await self._decision_escalation_read_config()
+        if mode == "off":
+            return {}
+        return self._decision_escalation_loop.digest_lines()
 
     async def _owner_digest_load(self) -> dict:
         from server.api.pm_digest import load_digest

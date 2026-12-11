@@ -6,8 +6,32 @@ import { JOBS } from '../__fixtures__/jobs'
 import { AUTOMATIONS } from '../__fixtures__/automations'
 import { JobDetail } from './JobDetail'
 
+const inbox = vi.hoisted(() => ({
+  clusters: {
+    clusters: [{
+      id: 'c1', title: 'Composer loses the draft', count: 2, category: 'bug', impact: 'high',
+      firstReported: null, lastReported: null, themed: true, fingerprints: [], possiblyFixed: [],
+      members: [],
+    }],
+    total: 2, llm: 'done', digest: { count: 0, reports: [] },
+  } as unknown,
+  errors: [
+    { id: 'e1', title: 'KeyError in pm_sync', subtitle: '3 times today', url: null, actions: [] },
+    { id: 'e2', title: 'Muted: retry storm', actions: [], kind: 'maintenance' },
+  ] as unknown[],
+  seen: [] as string[],
+}))
+
 vi.mock('@/api/hooks', () => ({
   useSetJobLevel: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFeedbackClusters: (id: string) => {
+    inbox.seen.push(id)
+    return { data: inbox.clusters, isLoading: false, isError: false }
+  },
+  useAutomationActionable: (id: string) => {
+    inbox.seen.push(id)
+    return { data: inbox.errors, isLoading: false, isError: false }
+  },
 }))
 
 const CICD: Automation = {
@@ -71,5 +95,29 @@ describe('JobDetail', () => {
     mount()
     const link = screen.getByRole('link', { name: 'Advanced settings for CI/CD Doctor' })
     expect(link).toHaveAttribute('href', '/delivery/automations/cicd-doctor')
+  })
+
+  it('Report problems lists session reports and runtime errors in one tagged list', () => {
+    const problems = JOBS.find((j) => j.id === 'problems')!
+    render(<MemoryRouter><JobDetail job={problems} automations={AUTOMATIONS} /></MemoryRouter>)
+    expect(inbox.seen).toEqual(expect.arrayContaining(['session-feedback', 'error-triage']))
+    const list = screen.getByRole('list', { name: 'Problems' })
+    const rows = within(list).getAllByRole('listitem')
+    // Decisions only: settled housekeeping (a muted signature) is not a problem.
+    expect(rows).toHaveLength(2)
+    expect(within(rows[0]!).getByText('Session report')).toBeInTheDocument()
+    expect(within(rows[0]!).getByText('Composer loses the draft')).toBeInTheDocument()
+    expect(within(rows[0]!).getByText('2 reports')).toBeInTheDocument()
+    expect(within(rows[0]!).getByRole('link')).toHaveAttribute(
+      'href', '/delivery/automations/session-feedback?tab=needs-you')
+    expect(within(rows[1]!).getByText('Runtime error')).toBeInTheDocument()
+    expect(within(rows[1]!).getByText('KeyError in pm_sync')).toBeInTheDocument()
+    expect(within(rows[1]!).getByRole('link')).toHaveAttribute(
+      'href', '/delivery/automations/error-triage?tab=needs-you')
+  })
+
+  it('other jobs show no problems inbox', () => {
+    mount()
+    expect(screen.queryByRole('list', { name: 'Problems' })).not.toBeInTheDocument()
   })
 })

@@ -67,15 +67,6 @@ class IssueSeams(Protocol):
     def pm_remove_dependency(self) -> Callable[[str, str], Awaitable[dict]]: ...
 
 
-class DigestSeams(Protocol):
-    """What the daily owner digest push (§5) needs from the orchestrator."""
-    async def in_quiet_hours(self, now: datetime) -> bool: ...
-    async def load(self) -> dict: ...
-    async def last_sent(self) -> dict[str, datetime]: ...
-    async def notify(self, title: str, body: str, *, slug: str, url: str) -> None: ...
-    async def record_sent(self, slug: str, detail: dict) -> None: ...
-
-
 class RegressedAlertSeams(Protocol):
     """The dedupe record for the regressed-unowned push (#3402)."""
     async def last_alerted(self) -> dict[str, datetime]: ...
@@ -494,7 +485,7 @@ class NeedsYouHygieneLoop:
                  assess: Callable[[QueueRow], Awaitable[Mapping | None]] | None = None,
                  review_parked: Callable[[QueueRow], Awaitable[Mapping | None]] | None = None,
                  record_parked_run: Callable[[str, dict], Awaitable[None]] | None = None,
-                 digest: "DigestSeams | None" = None,
+                 digest: "dg.OwnerDigestSeams | None" = None,
                  regressed_alerts: "RegressedAlertSeams | None" = None,
                  now: Callable[[], datetime] | None = None) -> None:
         self._ctx = ctx
@@ -661,38 +652,24 @@ class NeedsYouHygieneLoop:
 
     async def _send_digests(self, products: list[h.ProductInputs], mode: str,
                             now: datetime) -> None:
-        """The daily owner digest push (§5): one ``decision_needed`` line per product
-        whose digest is non-empty and whose ``needs_you_automation`` is not off, at
-        most once per ``digest.DIGEST_INTERVAL`` (deduped on its ``pm.digest.sent``
-        audit row) and never inside quiet hours (deferred, not dropped)."""
+        """The daily owner digest push (§5; one digest shared with Decision
+        Escalation, automation-jobs spec §9.1): for every product whose
+        ``needs_you_automation`` is not off, plus every product Decision Escalation
+        has a line for, through ``digest.send_due_owner_digests`` — once a day per
+        product whichever loop is first, never inside quiet hours."""
         if self._digest is None:
             return
+        lines = await self._digest.escalation_lines()
         on = {p.slug for p in products if h.effective_mode(
-            mode, str(p.policy.get("needs_you_automation", "off"))) != "off"}
-        if not on or await self._digest.in_quiet_hours(now):
-            return
-        last = await self._digest.last_sent()
-        if not any(dg.digest_due(last.get(slug), now) for slug in on):
-            return   # the composition is a full map read: skip it until a send is due
-        view = await self._digest.load()
-        for product in view.get("products") or ():
-            slug = product.get("slug")
-            items = list(product.get("items") or ())
-            if slug not in on or not items or not dg.digest_due(last.get(slug), now):
-                continue
-            with_rec = sum(1 for i in items if i.get("recommendation"))
-            title, body = dg.summary_text(slug, len(items), with_rec)
-            try:
-                await self._digest.notify(title, body, slug=slug, url=dg.digest_path(slug))
-                await self._digest.record_sent(slug, {"slug": slug, "total": len(items),
-                                                      "withRecommendation": with_rec,
-                                                      "ids": [i.get("id") for i in items][:50]})
-            except Exception:
-                log.warning("needs_you_hygiene.digest_send_failed slug=%s", slug, exc_info=True)
-                continue
-            await self._ctx.emit("info", f"{slug}: sent the owner digest — {body}",
-                                 kind="hygiene_digest_sent", target=slug,
-                                 detail={"total": len(items), "withRecommendation": with_rec})
+            mode, str(p.policy.get("needs_you_automation", "off"))) != "off"} | set(lines)
+        sent = await dg.send_due_owner_digests(
+            now=now, products_on=on, escalations=lines, view_loader=self._digest.load,
+            notify=self._digest.notify, last_sent=self._digest.last_sent,
+            record_sent=self._digest.record_sent, in_quiet_hours=self._digest.in_quiet_hours,
+            lock=self._digest.lock)
+        for slug in sent:
+            await self._ctx.emit("info", f"{slug}: sent the owner digest",
+                                 kind="hygiene_digest_sent", target=slug)
 
     async def _remind_evidence(self, products: list[h.ProductInputs], mode: str,
                                now: datetime) -> None:

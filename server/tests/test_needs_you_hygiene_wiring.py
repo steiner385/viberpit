@@ -85,7 +85,8 @@ def test_the_loop_reviews_parked_issues_through_the_orchestrators_gh_seam(monkey
     from server.sessions import orchestrator as mod
     src = inspect.getsource(mod.SessionOrchestrator.__init__)
     assert "review_parked=self._needs_you_hygiene_review_parked" in src
-    assert "digest=self._needs_you_hygiene_digest_seams()" in src
+    assert "owner_digest = self._owner_digest_seams()" in src
+    assert "digest=owner_digest," in src and "owner_digest=owner_digest)" in src
     seen: dict = {}
 
     async def fake(ctx, row, *, gh_run, _config_dir=None, _query_fn=None):
@@ -119,6 +120,22 @@ def test_the_digest_push_reuses_the_decision_needed_notify_path():
         assert "_pm_decision_needed_notify" in inspect.getsource(
             getattr(mod.SessionOrchestrator, name))
     orch = mod.SessionOrchestrator.__new__(mod.SessionOrchestrator)
-    seams = mod.SessionOrchestrator._needs_you_hygiene_digest_seams(orch)
-    for name in ("in_quiet_hours", "load", "last_sent", "notify", "record_sent"):
+    seams = mod.SessionOrchestrator._owner_digest_seams(orch)
+    for name in ("in_quiet_hours", "load", "last_sent", "notify", "record_sent",
+                 "escalation_lines"):
         assert callable(getattr(seams, name))
+    assert isinstance(seams.lock, asyncio.Lock)
+
+
+def test_hygiene_attaches_escalation_lines_only_while_escalation_is_on():
+    """Spec §9.1: escalation off -> the digest carries no escalation line, even one
+    its loop computed before it was turned off."""
+    from types import SimpleNamespace
+    from server.sessions import orchestrator as mod
+    orch = mod.SessionOrchestrator.__new__(mod.SessionOrchestrator)
+    orch._decision_escalation_loop = SimpleNamespace(digest_lines=lambda: {"p": "2 held"})
+    for mode, want in (("notify", {"p": "2 held"}), ("off", {})):
+        async def read(mode=mode):
+            return mode, {}
+        orch._decision_escalation_read_config = read  # type: ignore[attr-defined]
+        assert asyncio.run(mod.SessionOrchestrator._owner_digest_escalation_lines(orch)) == want

@@ -1,13 +1,15 @@
 // A job's own page (automation-jobs spec §10): the dial, the promise, the
 // holding-back line, then every engine the job drives — Recommended beside
 // Current, highlighted where they differ (that is what makes the job Custom),
-// and `Advanced ›` into the engine's existing `AutomationDetail`.
+// and `Advanced ›` into the engine's existing `AutomationDetail`. Report problems
+// also lists what is waiting across its engines (spec §9.2).
 import { Link } from 'react-router-dom'
 import type { Automation, Job } from '@/api/automations'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/ui/Badge'
 import { SectionHeading } from '@/ui/SectionHeading'
 import { automationPath } from '../deliveryNavState'
+import { ProblemsInbox } from '../automation/FeedbackInbox'
 import { JobLevelControl } from './JobLevelControl'
 import { customLine, heldBackLine } from './jobText'
 
@@ -83,6 +85,12 @@ export function JobDetail({ job, automations }: JobDetailProps) {
           </table>
         </div>
       </section>
+      {job.id === 'problems' && (
+        <section className="space-y-2" aria-labelledby="job-problems">
+          <SectionHeading id="job-problems">Needs you</SectionHeading>
+          <ProblemsInbox />
+        </section>
+      )}
     </div>
   )
 }

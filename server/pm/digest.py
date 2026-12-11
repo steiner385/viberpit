@@ -30,20 +30,27 @@ auto-advance" stands). Every applicable action is re-derived from current state
 when applied (``POST /api/pm/digest/apply``) — the id names the item, never the
 action.
 
-Pure: no I/O.
+Pure: no I/O — except ``send_due_owner_digests``, the ONE daily owner digest push
+both Needs-you Hygiene and Decision Escalation delegate to (automation-jobs spec
+§9.1), which reaches the world only through the seams it is handed.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import asyncio
+import contextlib
+import logging
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Protocol
 
 from server.pm.closeout_assess import cut_text
 from server.pm.escalation import (ATTENTION_CHECKLIST, ATTENTION_DECISION,
                                   ATTENTION_EVIDENCE, ATTENTION_MODEL_APPROVAL,
                                   ATTENTION_OWNER_ACTION, HeldItem)
 from server.pm.holds import EvidenceRequest
+
+log = logging.getLogger(__name__)
 
 KIND_MODEL_APPROVAL = ATTENTION_MODEL_APPROVAL
 KIND_CHECKLIST = ATTENTION_CHECKLIST
@@ -411,3 +418,76 @@ def summary_text(slug: str, total: int, with_rec: int) -> tuple[str, str]:
 def digest_path(slug: str) -> str:
     """Where the push opens: the product's Needs-you tab, digest on top."""
     return f"/roadmap/{slug}?tab=needs-you"
+
+
+class OwnerDigestSeams(Protocol):
+    """What the daily owner digest push needs from the orchestrator — ONE instance,
+    shared by Needs-you Hygiene and Decision Escalation, so both send through one
+    quiet-hours check, one dedupe record and one lock."""
+    #: Serialises the due-check and the send, so two loops ticking at once still
+    #: send one digest per product.
+    lock: asyncio.Lock
+
+    async def in_quiet_hours(self, now: datetime) -> bool: ...
+    async def load(self) -> dict: ...
+    async def last_sent(self) -> dict[str, datetime]: ...
+    async def notify(self, title: str, body: str, *, slug: str, url: str) -> None: ...
+    async def record_sent(self, slug: str, detail: dict) -> None: ...
+    async def escalation_lines(self) -> dict[str, str]: ...
+
+
+def owner_digest_text(slug: str, total: int, with_rec: int,
+                      escalation: str | None) -> tuple[str, str]:
+    """The merged push's title and body: the needs-you summary line (when anything
+    is listed) and Decision Escalation's line for the product (when it has one)."""
+    title, summary = summary_text(slug, total, with_rec)
+    lines = ([summary] if total else []) + ([escalation] if escalation else [])
+    return title, "\n".join(lines)
+
+
+async def send_due_owner_digests(*, now: datetime, products_on: Iterable[str],
+                                 escalations: Mapping[str, str],
+                                 view_loader: Callable[[], Awaitable[dict]],
+                                 notify: Callable[..., Awaitable[None]],
+                                 last_sent: Callable[[], Awaitable[Mapping[str, datetime]]],
+                                 record_sent: Callable[[str, dict], Awaitable[None]],
+                                 in_quiet_hours: Callable[[datetime], Awaitable[bool]],
+                                 lock: asyncio.Lock | None = None) -> list[str]:
+    """Send the one daily owner digest (automation-jobs spec §9.1) for every product
+    in *products_on* — hygiene's ``needs_you_automation`` not off, or Decision
+    Escalation on — that is due (``digest_due`` on its newest ``pm.digest.sent``
+    row) and has something to say: listed items, or an *escalations* line. Never in
+    quiet hours (deferred, not dropped: nothing is recorded, so the next tick after
+    sends it). A failed push records nothing and is retried next tick. Answers the
+    slugs sent."""
+    on = set(products_on)
+    if not on:
+        return []
+    async with lock if lock is not None else contextlib.nullcontext():
+        if await in_quiet_hours(now):
+            return []
+        last = await last_sent()
+        due = sorted(slug for slug in on if digest_due(last.get(slug), now))
+        if not due:
+            return []   # the composition is a full map read: skip it until a send is due
+        view = await view_loader()
+        items_by_slug = {p.get("slug"): list(p.get("items") or ())
+                         for p in view.get("products") or ()}
+        sent: list[str] = []
+        for slug in due:
+            items = items_by_slug.get(slug) or []
+            line = escalations.get(slug) or None
+            if not items and not line:
+                continue
+            with_rec = sum(1 for i in items if i.get("recommendation"))
+            title, body = owner_digest_text(slug, len(items), with_rec, line)
+            try:
+                await notify(title, body, slug=slug, url=digest_path(slug))
+                await record_sent(slug, {"slug": slug, "total": len(items),
+                                         "withRecommendation": with_rec, "escalation": line,
+                                         "ids": [i.get("id") for i in items][:50]})
+            except Exception:
+                log.warning("owner_digest.digest_send_failed slug=%s", slug, exc_info=True)
+                continue
+            sent.append(slug)
+        return sent
