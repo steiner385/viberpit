@@ -114,7 +114,7 @@ function legendFor(input: HTMLElement): string | null {
 describe('AutomationPolicyCard', () => {
   it('renders every schema field with the default and the not-opted-in note when the policy is null', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: null })} />)
-    expect(screen.getByText(/Keep work moving is Off until you choose a level above/)).toBeInTheDocument()
+    expect(screen.getByText(/Keep work moving is Off until you choose a level for it/)).toBeInTheDocument()
     expect(screen.getByLabelText('Keep work moving')).toHaveValue('off')
     expect(screen.getByLabelText('Ladder top tier')).toHaveValue('fable')
     expect(screen.getByLabelText('Session model')).toHaveValue('auto')
@@ -136,7 +136,7 @@ describe('AutomationPolicyCard', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({
       automationPolicy: { trusted_authors: ['app/viberpit'] },
     })} />)
-    expect(screen.getByText(/Keep work moving is Off until you choose a level above/)).toBeInTheDocument()
+    expect(screen.getByText(/Keep work moving is Off until you choose a level for it/)).toBeInTheDocument()
   })
 
   it('adding a skip label sends the full list, additive to whatever is already there', () => {
@@ -161,7 +161,7 @@ describe('AutomationPolicyCard', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({
       automationPolicy: { dispatch: 'propose', queue_min_status: 'triaged' },
     })} />)
-    expect(screen.queryByText(/Keep work moving is Off until you choose a level above/)).toBeNull()
+    expect(screen.queryByText(/Keep work moving is Off until you choose a level for it/)).toBeNull()
     expect(screen.getByLabelText('Keep work moving')).toHaveValue('propose')
     expect(screen.getByLabelText('Minimum board status')).toHaveValue('triaged')
   })

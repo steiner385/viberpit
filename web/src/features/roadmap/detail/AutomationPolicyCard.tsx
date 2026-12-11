@@ -246,7 +246,7 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
           the fleet's trusted authors (#3449) and still has dispatch unset. */}
       {live && project.automationPolicy?.dispatch === undefined && (
         <p className="text-sm text-ink-muted">
-          Keep work moving is Off until you choose a level above.
+          Keep work moving is Off until you choose a level for it.
         </p>
       )}
       {/* A native fieldset disables every descendant control at once — ConfigInput

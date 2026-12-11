@@ -58,8 +58,6 @@ const ALLOWED: Record<string, string> = {
     'The verification link is the next element in the DOM after this sentence and the code, and its text is the URL itself.',
   '/src/features/delivery/automation/ConfigInput.tsx Select repositories above':
     'Shown in place of a per-repo field; the repositories field precedes it in the same form, and is named "Repositories".',
-  '/src/features/roadmap/detail/AutomationPolicyCard.tsx choose a level above':
-    'The note renders after the Jobs fieldset in DOM order, and the dial it points to is labelled "Keep work moving", the name the note itself uses.',
   '/src/features/sessions/transcript/SessionPlaceholder.tsx see the error above':
     'The error banner is rendered before the placeholder in SessionBody (DOM order), and is a live region.',
   '/src/features/settings/sections/HooksSection.tsx one below':
