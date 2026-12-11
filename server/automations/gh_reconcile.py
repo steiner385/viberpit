@@ -136,7 +136,7 @@ class GhReconcile:
                     "Status options with the spec vocabulary) — the ONLY mode that edits board "
                     "schema. With it off, a board still missing a field or Status option parks "
                     "instead of being repaired. Turn off once the status card has shown "
-                    "0 planned for two consecutive ticks.", essential=True),
+                    "0 planned for two consecutive ticks."),
         ConfigField("min_rate_remaining", "Minimum GraphQL budget", "int", 500,
                     "Skip the cycle when the GraphQL rateLimit.remaining is below this."),
     ]

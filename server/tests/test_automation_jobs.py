@@ -185,7 +185,7 @@ def test_essential_flag_serialized():
     assert ConfigField("k", "K", "int", 1, essential=True).to_dict()["essential"] is True
 
 
-def test_essentials_are_visible_editable_fields():
+def test_no_essential_field_is_deprecated():
     for a in registry.all():
         for f in a.config_schema:
             if f.essential:

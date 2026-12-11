@@ -44,7 +44,7 @@ class PrDoctor:
         ConfigField(key="enabled_repos", essential=True, label="Repositories",
                     type="repo-multiselect", default=[],
                     help="Limit to these repos (empty = all managed repos)."),
-        ConfigField(key="max_attempts", label="Max fix attempts", type="int", default=3,
+        ConfigField(key="max_attempts", essential=True, label="Max fix attempts", type="int", default=3,
                     help="Session-fix attempts per PR before giving up (0 = notify only)."),
         ConfigField(key="mechanical_attempts", label="Max branch-update attempts",
                     type="int", default=2, help="Mechanical (update-branch) attempts per PR."),
@@ -83,7 +83,7 @@ class PrDoctor:
                     help="Spawns a session to address @claude fix directives on Initiative PRs "
                          "(REVIEW.md policy, Phase 4 #806). The fix agent cannot approve the PR "
                          "— separation of duties applies."),
-        ConfigField(key="default_model", essential=True, label="Session model", type="enum",
+        ConfigField(key="default_model", label="Session model", type="enum",
                     default="auto", choices=AUTOMATION_MODEL_CHOICES,
                     help="Model for spawned fix/consolidation sessions. 'auto' "
                          "assesses each job's complexity and picks a tier; "

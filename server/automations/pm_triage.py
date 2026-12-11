@@ -144,7 +144,7 @@ class PmTriage:
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY
     config_schema = [
         ConfigField("batch_size", "Items per classify session", "int", 50,
-                    help="Open items classified in one session (design §6.1).", essential=True),
+                    help="Open items classified in one session (design §6.1)."),
         ConfigField("max_spawns_per_day", "Max classify sessions / day", "int",
                     _DEFAULT_MAX_SPAWNS_PER_DAY,
                     help="Safety cap on classify sessions spawned per rolling 24h.", essential=True),

@@ -349,10 +349,10 @@ class BacklogRunner:
                          "including proposals awaiting approval. A share of the global cap; quota "
                          "(push level) and the governor lower it, never raise it.",
                     surface="capacity"),
-        ConfigField(key="max_spawns_per_day", label="Daily budget", type="int", default=10,
+        ConfigField(key="max_spawns_per_day", essential=True, label="Daily budget", type="int", default=10,
                     help="Circuit-breaker: pause spawning past this many sessions per day.",
                     surface="capacity"),
-        ConfigField(key="max_issues_per_pr", essential=True, label="Max issues per PR", type="int", default=1,
+        ConfigField(key="max_issues_per_pr", label="Max issues per PR", type="int", default=1,
                     help="Bundle up to this many related issues into one PR. The "
                          "background grouping optimizer treats this as a hard cap, "
                          "not a target — only genuinely related issues share a PR."),
