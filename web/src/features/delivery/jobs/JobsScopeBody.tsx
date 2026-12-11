@@ -33,7 +33,7 @@ export function JobsScopeBody({ automations, selectedKey, onOpen }: JobsScopeBod
 
   return (
     <ScopeBody controls={jobs.length > 0 ? <UseRecommendedDialog jobs={jobs} /> : undefined}>
-      <JobsFirstVisitNote />
+      <JobsFirstVisitNote jobs={jobs} />
       {query.isError && (
         <QueryFailureBanner message="Could not load jobs." hasData={jobs.length > 0} onRetry={() => { void query.refetch() }} />
       )}

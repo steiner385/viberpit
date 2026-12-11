@@ -1,11 +1,17 @@
 // The one-time note over the Jobs list (automation-jobs spec §8): what "on"
 // means, said once, then gone for good once dismissed.
+import type { Job } from '@/api/automations'
 import { Banner } from '@/ui/Banner'
 import { useJobsFirstVisitDismissed } from './jobsFirstVisit'
 
-export function JobsFirstVisitNote() {
+export interface JobsFirstVisitNoteProps {
+  jobs: readonly Job[]
+}
+
+export function JobsFirstVisitNote({ jobs }: JobsFirstVisitNoteProps) {
   const [dismissed, dismiss] = useJobsFirstVisitDismissed()
-  if (dismissed) return null
+  // "These jobs are on" is false while no job is: say nothing rather than lie.
+  if (dismissed || !jobs.some((j) => j.rung !== 'Off')) return null
   return (
     <Banner tone="info" onDismiss={dismiss} title={
       'These jobs are on. Act means ViberPit does routine work inside your gates; '

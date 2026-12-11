@@ -13,6 +13,13 @@ export function changeLine(engines: readonly JobEngine[], c: Change): string {
   if (!e) return 'An engine changes level'
   const before = c.before === e.mode ? e.rung : e.rungs[c.before] ?? e.rung
   const after = e.rungs[c.after] ?? 'another level'
+  // Two modes can share a rung: "Watch → Watch" would show a no-op while the
+  // engine starts doing something else (the anti-lie rule, spec §3).
+  if (before === after) {
+    return c.after === e.recommendedMode
+      ? `${e.name}: stays ${after}, switches to its recommended setting`
+      : `${e.name}: stays ${after}, changes how it works at that level`
+  }
   return `${e.name}: ${before} → ${after}`
 }
 

@@ -45,8 +45,11 @@ export function JobDetail({ job, automations }: JobDetailProps) {
             </thead>
             <tbody>
               {job.engines.map((e) => {
-                // Two modes can share a rung, so the MODE decides; the cells show rungs.
-                const differs = e.mode !== e.recommendedMode || e.rung !== e.recommendedRung
+                // The server's rule (`custom`): the stored mode differs from what
+                // the job's CURRENT dial would write — the same engines the
+                // Custom chip names. A dial turned below the recommendation is
+                // not Custom.
+                const differs = e.custom
                 const status = automations.find((a) => a.id === e.id)?.status.text ?? ''
                 return (
                   <tr
@@ -56,7 +59,13 @@ export function JobDetail({ job, automations }: JobDetailProps) {
                   >
                     <td className="px-2 py-1.5 text-ink">{e.name}</td>
                     <td className="px-2 py-1.5">{e.recommendedRung}</td>
-                    <td className={cn('px-2 py-1.5', differs && 'font-medium')}>{e.rung}</td>
+                    <td className={cn('px-2 py-1.5', differs && 'font-medium')}>
+                      {e.rung}
+                      {/* Two modes share this rung: equal words, different behaviour. */}
+                      {differs && e.rung === e.recommendedRung && (
+                        <span className="block text-xs font-normal text-ink">same level, different setting</span>
+                      )}
+                    </td>
                     <td className="px-2 py-1.5 text-ink-muted">{status}</td>
                     <td className="px-2 py-1.5 text-right">
                       <Link

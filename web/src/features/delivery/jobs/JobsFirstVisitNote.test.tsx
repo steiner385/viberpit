@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
+import { JOBS } from '../__fixtures__/jobs'
 import { JobsFirstVisitNote } from './JobsFirstVisitNote'
 import { JOBS_FIRST_VISIT_KEY } from './jobsFirstVisit'
 
@@ -10,18 +11,23 @@ beforeEach(() => localStorage.clear())
 
 describe('JobsFirstVisitNote', () => {
   it('shows the spec §8 sentence verbatim', () => {
-    render(<JobsFirstVisitNote />)
+    render(<JobsFirstVisitNote jobs={JOBS} />)
     expect(screen.getByText(SENTENCE)).toBeInTheDocument()
   })
 
   it('dismiss persists under viberpit.jobs.firstVisitDismissed', () => {
     expect(JOBS_FIRST_VISIT_KEY).toBe('viberpit.jobs.firstVisitDismissed')
-    const { unmount } = render(<JobsFirstVisitNote />)
+    const { unmount } = render(<JobsFirstVisitNote jobs={JOBS} />)
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByText(SENTENCE)).not.toBeInTheDocument()
     expect(localStorage.getItem('viberpit.jobs.firstVisitDismissed')).toBe('true')
     unmount()
-    render(<JobsFirstVisitNote />)
+    render(<JobsFirstVisitNote jobs={JOBS} />)
+    expect(screen.queryByText(SENTENCE)).not.toBeInTheDocument()
+  })
+
+  it('is not shown while every job is Off — "These jobs are on" would be false', () => {
+    render(<JobsFirstVisitNote jobs={JOBS.map((j) => ({ ...j, rung: 'Off' as const }))} />)
     expect(screen.queryByText(SENTENCE)).not.toBeInTheDocument()
   })
 })

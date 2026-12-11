@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { ViewportProvider } from '@/shell/useViewport'
 import { JOBS } from '../__fixtures__/jobs'
 import { JobRow } from './JobRow'
+import { changeLine } from './jobText'
 
 const mutateAsync = vi.fn()
 vi.mock('@/api/hooks', () => ({
@@ -39,7 +40,7 @@ describe('JobRow', () => {
     expect(held).toHaveClass('text-ink')
     expect(held).not.toHaveClass('text-ink-muted')
     // On the row it describes, by engine NAME, never id.
-    expect(screen.getByText('Custom: CI/CD Doctor')).toBeInTheDocument()
+    expect(screen.getByText('Custom: CI/CD Doctor, Deploy monitor')).toBeInTheDocument()
     expect(screen.queryByText(/cicd-doctor/)).not.toBeInTheDocument()
     expect(screen.getByText(/rebased #3731/)).toBeInTheDocument()
     expect(screen.getByText(/4m ago/)).toBeInTheDocument()
@@ -77,6 +78,23 @@ describe('JobRow', () => {
     expect(mutateAsync).toHaveBeenCalledTimes(2)
     // Using the dial never opens the row.
     expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('a same-level change says what changes instead of "Watch → Watch"', async () => {
+    vi.useRealTimers()
+    mutateAsync.mockResolvedValue({
+      changes: [{ id: 'deploy-monitor', before: 'watch', after: 'file' }],
+      failures: [],
+    })
+    mount()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Land PRs level' }), { target: { value: 'Watch' } })
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Deploy monitor: stays Watch, switches to its recommended setting')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/Watch → Watch/)).not.toBeInTheDocument()
+    // Away from the recommendation, same rung: still not a no-op.
+    const monitor = { ...JOBS[0]!.engines[2]!, mode: 'file' }
+    expect(changeLine([monitor], { id: 'deploy-monitor', before: 'file', after: 'watch' }))
+      .toBe('Deploy monitor: stays Watch, changes how it works at that level')
   })
 
   it('cancel writes nothing', async () => {

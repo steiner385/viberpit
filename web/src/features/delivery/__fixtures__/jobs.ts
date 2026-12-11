@@ -8,7 +8,7 @@ export const JOBS: Job[] = [
     promise: 'Keep PRs green and mergeable; watch CI and deploys.',
     rung: 'Act',
     available: ['Off', 'Watch', 'Suggest', 'Act'],
-    custom: ['cicd-doctor'],
+    custom: ['cicd-doctor', 'deploy-monitor'],
     heldBack: ['CI auto-repair waits for you'],
     engines: [
       {
@@ -20,6 +20,12 @@ export const JOBS: Job[] = [
         id: 'cicd-doctor', name: 'CI/CD Doctor', mode: 'correct', rung: 'Act',
         recommendedMode: 'propose', recommendedRung: 'Watch', custom: true,
         rungs: { off: 'Off', propose: 'Watch', correct: 'Act' },
+      },
+      {
+        // Two modes on one rung: `file` (recommended) and `watch` are both Watch.
+        id: 'deploy-monitor', name: 'Deploy monitor', mode: 'watch', rung: 'Watch',
+        recommendedMode: 'file', recommendedRung: 'Watch', custom: true,
+        rungs: { off: 'Off', watch: 'Watch', file: 'Watch' },
       },
     ],
     lastAction: { text: 'rebased #3731', at: '2026-12-11T11:56:00Z', automationId: 'pr-doctor' },
