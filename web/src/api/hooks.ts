@@ -1936,9 +1936,14 @@ export function useCapacityBinding() {
   })
 }
 
-export function useAutomationEvents(id: string, enabled = true) {
+/** An automation's activity events, newest first; *params* narrows them server-side
+ *  (`kind`, `target`, `limit`) under its own cache entry beneath the engine's key. */
+export function useAutomationEvents(
+  id: string, enabled = true, params?: { kind?: string; target?: string; limit?: number },
+) {
   return useQuery<AutomationEvent[]>({
-    queryKey: QK.automationEvents(id), queryFn: () => fetchAutomationEvents(id),
+    queryKey: params ? [...QK.automationEvents(id), params] : QK.automationEvents(id),
+    queryFn: () => fetchAutomationEvents(id, params),
     enabled, staleTime: 10_000 })
 }
 

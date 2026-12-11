@@ -196,16 +196,24 @@ interface FiledProblem {
 /** How many recently filed issues the Filed group lists, both sources together. */
 export const FILED_ROWS = 10
 
-/** The event kinds both engines emit when an issue is filed for a problem (a
- *  regression re-files as a new issue); `detail.url` is that issue. */
-const FILED_KINDS: ReadonlySet<string> = new Set(['filed', 'regressed'])
-
-function filedFrom(source: ProblemSource, events: AutomationEvent[] | undefined): FiledProblem[] {
+function filedFrom(source: ProblemSource, kind: string, events: AutomationEvent[] | undefined): FiledProblem[] {
   return (events ?? []).flatMap((e, n) => {
     const url = e.detail?.url
-    if (!e.kind || !FILED_KINDS.has(e.kind) || typeof url !== 'string') return []
-    return [{ key: `${source}:${e.ts}:${n}`, source, title: e.summary, ts: e.ts, url }]
+    if (e.kind !== kind || typeof url !== 'string') return []
+    return [{ key: `${source}:${kind}:${e.ts}:${n}`, source, title: e.summary, ts: e.ts, url }]
   })
+}
+
+/** One engine's filed history: the event kinds it emits when an issue is filed for
+ *  a problem (a regression re-files as a new issue; `detail.url` is that issue),
+ *  each asked for by kind so the engine's other activity cannot crowd them out. */
+function useFiled(id: string, source: ProblemSource) {
+  const filed = useAutomationEvents(id, true, { kind: 'filed', limit: FILED_ROWS })
+  const regressed = useAutomationEvents(id, true, { kind: 'regressed', limit: FILED_ROWS })
+  return {
+    rows: [...filedFrom(source, 'filed', filed.data), ...filedFrom(source, 'regressed', regressed.data)],
+    isError: filed.isError || regressed.isError,
+  }
 }
 
 /** The Report problems job's one list (spec §9.2): what is pending — Session
@@ -213,12 +221,12 @@ function filedFrom(source: ProblemSource, events: AutomationEvent[] | undefined)
  *  recently filed from either, each source-tagged. Settling stays on each
  *  engine's own Needs you tab — the two engines keep their own dedupe, caps and
  *  actions; this only puts both in one place. Filed history is each engine's
- *  `filed` activity events (the newest of its last 100). */
+ *  `filed` and `regressed` activity events, read by kind (the newest few of each). */
 export function ProblemsInbox() {
   const reports = useFeedbackClusters(SESSION_FEEDBACK)
   const errors = useAutomationActionable(ERROR_TRIAGE)
-  const reportEvents = useAutomationEvents(SESSION_FEEDBACK)
-  const errorEvents = useAutomationEvents(ERROR_TRIAGE)
+  const reportFiled = useFiled(SESSION_FEEDBACK, 'Session report')
+  const errorFiled = useFiled(ERROR_TRIAGE, 'Runtime error')
   if (reports.isLoading || errors.isLoading) return <p className="text-sm text-ink-muted">Loading…</p>
   const needsYou = (id: string) => `${automationPath(id)}?tab=needs-you`
   const problems: Problem[] = [
@@ -232,10 +240,9 @@ export function ProblemsInbox() {
       detail: i.subtitle ?? null, href: needsYou(ERROR_TRIAGE),
     })),
   ]
-  const filed = [
-    ...filedFrom('Session report', reportEvents.data),
-    ...filedFrom('Runtime error', errorEvents.data),
-  ].sort((x, y) => y.ts.localeCompare(x.ts)).slice(0, FILED_ROWS)
+  const filed = [...reportFiled.rows, ...errorFiled.rows]
+    .sort((x, y) => y.ts.localeCompare(x.ts)).slice(0, FILED_ROWS)
+  const filedFailed = reportFiled.isError || errorFiled.isError
   const failed = [reports.isError && 'session reports', errors.isError && 'runtime errors'].filter(Boolean)
   return (
     <div className="space-y-3">
@@ -259,6 +266,7 @@ export function ProblemsInbox() {
             ))}
           </ul>
         )}
+      {filedFailed && <p className="text-sm text-danger">Could not load the filed issues.</p>}
       {filed.length > 0 && (
         <div className="space-y-2">
           <h3 id="problems-filed" className="text-xs font-medium text-ink-muted">Filed</h3>

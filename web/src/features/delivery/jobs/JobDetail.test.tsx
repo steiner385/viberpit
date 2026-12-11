@@ -32,6 +32,8 @@ const inbox = vi.hoisted(() => ({
     ],
   } as Record<string, unknown[]>,
   seen: [] as string[],
+  eventCalls: [] as { id: string; kind?: string; limit?: number }[],
+  eventsFail: false,
 }))
 
 vi.mock('@/api/hooks', () => ({
@@ -40,7 +42,14 @@ vi.mock('@/api/hooks', () => ({
     inbox.seen.push(id)
     return { data: inbox.clusters, isLoading: false, isError: false }
   },
-  useAutomationEvents: (id: string) => ({ data: inbox.events[id] ?? [], isLoading: false, isError: false }),
+  // The server filters by kind (`GET …/events?kind=`); the fake does the same, so a
+  // busy engine's other events can never crowd its filings out of the page.
+  useAutomationEvents: (id: string, _enabled?: boolean, params?: { kind?: string; limit?: number }) => {
+    inbox.eventCalls.push({ id, ...params })
+    if (inbox.eventsFail) return { data: undefined, isLoading: false, isError: true }
+    const all = (inbox.events[id] ?? []) as { kind: string }[]
+    return { data: params?.kind ? all.filter((e) => e.kind === params.kind) : all, isLoading: false, isError: false }
+  },
   useAutomationActionable: (id: string) => {
     inbox.seen.push(id)
     return { data: inbox.errors, isLoading: false, isError: false }
@@ -135,6 +144,29 @@ describe('JobDetail', () => {
     expect(within(filed[0]!).getByRole('link')).toHaveAttribute('href', 'https://github.com/o/r/issues/42')
     expect(within(filed[1]!).getByText('Session report')).toBeInTheDocument()
     expect(within(filed[1]!).getByRole('link')).toHaveAttribute('href', 'https://github.com/o/r/issues/41')
+  })
+
+  it('reads filed history by kind, so a busy engine cannot crowd its filings out', () => {
+    inbox.eventCalls = []
+    const problems = JOBS.find((j) => j.id === 'problems')!
+    render(<MemoryRouter><JobDetail job={problems} automations={AUTOMATIONS} /></MemoryRouter>)
+    const asked = inbox.eventCalls.map((c) => `${c.id}:${c.kind}`)
+    expect(new Set(asked)).toEqual(new Set([
+      'session-feedback:filed', 'session-feedback:regressed', 'error-triage:filed', 'error-triage:regressed',
+    ]))
+    expect(inbox.eventCalls.every((c) => c.limit === 10)).toBe(true)
+  })
+
+  it('says so when the filed history cannot load', () => {
+    inbox.eventsFail = true
+    try {
+      const problems = JOBS.find((j) => j.id === 'problems')!
+      render(<MemoryRouter><JobDetail job={problems} automations={AUTOMATIONS} /></MemoryRouter>)
+      expect(screen.getByText('Could not load the filed issues.')).toBeInTheDocument()
+      expect(screen.queryByRole('list', { name: 'Filed' })).not.toBeInTheDocument()
+    } finally {
+      inbox.eventsFail = false
+    }
   })
 
   it('other jobs show no problems inbox', () => {

@@ -156,7 +156,8 @@ describe('OnboardingWizard', () => {
   // — only when it will come true: no stored dispatch AND the Backlog Runner on.
   const PICKUP = 'This product will start picking up Ready issues.'
   const CHANGE = "You can change this on the product's Automation card once it's live."
-  const RUNNER_ON = [{ id: 'backlog-runner', enabled: true, mode: 'on' }]
+  // The server's published `paused` (disabled or mode off), never re-derived here.
+  const RUNNER_ON = [{ id: 'backlog-runner', enabled: true, mode: null, paused: false }]
   const awaitTriage = () => fetchOnboarding.mockResolvedValueOnce({
     state: 'classifying', action: { type: 'await_triage' },
     counts: BASE_COUNTS, mapPr: null,
@@ -176,8 +177,8 @@ describe('OnboardingWizard', () => {
 
   it.each([
     ['dispatch is stored, even Off', { dispatch: 'off' }, RUNNER_ON],
-    ['the Backlog Runner is disabled', {}, [{ id: 'backlog-runner', enabled: false, mode: 'on' }]],
-    ['the Backlog Runner is off', {}, [{ id: 'backlog-runner', enabled: true, mode: 'off' }]],
+    ['the Backlog Runner is paused', {}, [{ id: 'backlog-runner', enabled: false, mode: 'on', paused: true }]],
+    ['the Backlog Runner pause state is unknown', {}, [{ id: 'backlog-runner', enabled: true, mode: 'on' }]],
     ['the Backlog Runner is missing', {}, []],
     ['the project has not loaded', undefined, RUNNER_ON],
   ])('await_triage: no pickup line when %s', async (_, policy, automations) => {

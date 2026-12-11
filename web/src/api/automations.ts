@@ -192,6 +192,9 @@ export interface Job {
   lastAction: { text: string; at: string; automationId: string } | null
   /** Sum of its engines' actionable counts (paused engines park theirs); null when none is known. */
   needsYou: number | null
+  /** Keep work moving only (null on every other job): how many products the
+   *  runner dispatches for without asking. */
+  autoDispatchProducts: number | null
 }
 
 export interface JobChanges {

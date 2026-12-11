@@ -63,9 +63,10 @@ function AwaitTriage({ slug, counts }: { slug: string; counts: OnboardingCounts 
   // level (automation-jobs spec §7), and the Backlog Runner picks issues up only
   // while it is itself on. The line is shown only when both hold — a stored
   // choice (even Off) is kept, and announcing pickup by a stopped runner is false.
+  // "On" is the server's published `paused`; unknown says nothing.
   const runner = automations?.find((a) => a.id === 'backlog-runner')
   const startsDispatching = project !== undefined && project.automationPolicy?.dispatch === undefined
-    && runner !== undefined && runner.enabled && runner.mode !== 'off'
+    && runner?.paused === false
   return (
     <>
       <span className="text-sm text-ink-muted">Drain the triage queue, then go live.</span>
