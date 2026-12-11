@@ -4,7 +4,6 @@ import { ArrowLeft } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { usePageTitle } from '@/shell/usePageTitle'
 import { useInteractive } from '@/shell/InteractionContext'
-import { useToastAnchor } from '@/shell/toastInsets'
 
 export interface PageHeaderProps {
   title: string
@@ -44,10 +43,6 @@ export function PageHeader({ title, documentTitle, back, meta, actions, classNam
   // what the display is FOR.
   const interactive = useInteractive()
 
-  // A toast must never cover the title or the action cluster: the header
-  // publishes its bottom edge and the toaster starts below it (toastInsets).
-  const clearRef = useToastAnchor('clear')
-
   // Claim this page's `document.title` base for as long as the header is
   // mounted — `shell/usePageTitle` owns the slot/token/release mechanics, shared
   // with the pages that have no PageHeader (the Sessions pane, the empty panes).
@@ -55,7 +50,6 @@ export function PageHeader({ title, documentTitle, back, meta, actions, classNam
 
   return (
     <header
-      ref={clearRef}
       className={cn(
         // Below `sm`, a Back link, a mode select and a switch on one row can
         // collapse the title column to a sliver (measured: 79px at 375px,

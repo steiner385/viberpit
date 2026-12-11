@@ -66,7 +66,6 @@ import { SessionGoalText } from '@/features/sessions/SessionGoalText'
 import { SessionActions } from '@/features/sessions/SessionActions'
 import { useSessionListNav } from '@/shell/sessionListNav'
 import { engineBadge, tierLabel } from '@/session/modelName'
-import { useToastAnchor } from '@/shell/toastInsets'
 import { usePageTitle } from '@/shell/usePageTitle'
 import { useEnabledFleetHosts } from '@/api/fleet'
 import { RenameDialog } from './RenameDialog'
@@ -165,10 +164,6 @@ export function SessionHeader({
   // (no list, the session is not in it, or it is the only row) or both-set (it wraps).
   const hasNeighbors = prevId !== null || nextId !== null
 
-  // Back, the chevrons, the rename title and the actions menu all live here, so
-  // a toast starts below this bar (`shell/toastInsets.ts`).
-  const clearRef = useToastAnchor('clear')
-
   // The page contract (docs/ACCESSIBILITY.md §3): this bar is the session
   // page's header, so it claims `document.title` ("<session> — ViberPit") and
   // carries the page's one `h1`. The heading is visually hidden — the visible
@@ -179,7 +174,6 @@ export function SessionHeader({
 
   return (
     <div
-      ref={clearRef}
       data-region="session.header"
       className={cn(
         'flex items-center gap-2 px-3 py-2 flex-shrink-0',

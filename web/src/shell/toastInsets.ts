@@ -1,78 +1,90 @@
 import * as React from 'react'
 
 /**
- * Where a toast is allowed to sit, measured from the layout it must not cover.
+ * Where a toast pill is allowed to sit, measured from the layout it must not
+ * cover.
  *
  * ## The problem this solves
  *
  * Sonner positions its toaster against the VIEWPORT (`position: fixed`), but
  * every piece of chrome it wants to avoid — `TopBar`, `NavRail`, a pushed
- * drawer, the page header, the dock — is an in-flow flex item whose size is
- * never named anywhere (there is no `--header-height`). So the toaster could
- * only guess, and its guess landed the phone strip on the TopBar's Assistant
- * and Help buttons and the desktop card on the page header's action cluster.
+ * drawer, the dock — is an in-flow flex item whose size is never named
+ * anywhere. So the toaster could only guess. Pills used to sit top-right and
+ * covered page headers; they now sit bottom-left of the content band, which
+ * no header occupies, and only the dock and the list footer need clearing.
  *
  * ## The contract
  *
  * Two kinds of element register themselves here:
  *
  * - **`band`** — the one content band between the rail/drawer columns and
- *   below the TopBar and banners (`AppShell`'s list+main wrapper). Its top,
- *   left and right edges bound the toaster. There is exactly one.
- * - **`clear`** — a header a toast must never cover (`SessionHeader`, the
- *   list column's scope switch, `PageHeader`). The toaster's top edge is
- *   pushed below the LOWEST registered header's bottom. Register only chrome
- *   that lives at the top of the band: a header registered mid-page pushes
- *   every toast to mid-page, by design — it said "never cover me".
+ *   below the TopBar and banners (`AppShell`'s list+main wrapper). Its edges
+ *   bound the toaster. There is exactly one.
+ * - **`bottom`** — chrome pinned to the band's bottom edge that a pill must
+ *   sit above: the dock (`PromptDock`'s `app.dock`, the composer) and the
+ *   session list's footer. Only anchors that horizontally overlap the pill
+ *   column (`PILL_COLUMN_PX` from the band's left) count; the highest one
+ *   wins. Register the smallest element that covers the chrome.
  *
- * The result is published as `--toast-inset-top/left/right` on `:root`, in
- * px, and `AppToaster` folds them into sonner's `offset`/`mobileOffset`. CSS
- * variables rather than React state because `AppToaster` is mounted OUTSIDE
- * the app tree (`main.tsx`, outside `ErrorBoundary`): when the shell crashes
- * and unmounts, every anchor unregisters, the variables are removed, and the
- * toaster falls back to the safe-area viewport edge — exactly the surface a
- * crash report needs.
+ * The result is published as `--toast-inset-top/left/right/bottom` on `:root`,
+ * in px, and `AppToaster` folds them into sonner's `offset`/`mobileOffset`.
+ * `top` is simply the band's top, which is what the phone's top strip hangs
+ * from. CSS variables rather than React state because `AppToaster` is mounted
+ * OUTSIDE the app tree (`main.tsx`, outside `ErrorBoundary`): when the shell
+ * crashes and unmounts, every anchor unregisters, the variables are removed,
+ * and the toaster falls back to the safe-area viewport edge — exactly the
+ * surface a crash report needs.
  *
- * Re-measured on every register/unregister (route changes swap headers), on
- * `ResizeObserver` for each anchor (drawer push, rail toggle, keyboard up,
- * composer growth all change the band's box), and on window resize. Reads are
- * coalesced into one animation frame.
+ * Re-measured on every register/unregister, on `ResizeObserver` for each
+ * anchor (drawer push, rail toggle, keyboard up, composer growth all change
+ * the geometry), and on window resize. Reads are coalesced into one animation
+ * frame.
  */
 
-export type ToastAnchorRole = 'band' | 'clear'
+export type ToastAnchorRole = 'band' | 'bottom'
 
 export const TOAST_INSET_VARS = {
   top: '--toast-inset-top',
   left: '--toast-inset-left',
   right: '--toast-inset-right',
+  bottom: '--toast-inset-bottom',
 } as const
 
 export interface ToastInsets {
-  /** px from the viewport top to where a toast may start. */
+  /** px from the viewport top to the band's top edge (the phone strip's origin). */
   top: number
   /** px from the viewport left edge to the band's left edge. */
   left: number
   /** px from the viewport right edge to the band's right edge. */
   right: number
+  /** px from the viewport bottom up to where a pill may start: above the dock / list footer. */
+  bottom: number
 }
+
+/** Width of the band-left column pills occupy: a bottom anchor right of it covers no pill. */
+export const PILL_COLUMN_PX = 400
 
 /** Pure: the geometry, so the tests can pin it without a DOM. */
 export function computeToastInsets(
   band: DOMRect | null,
-  clears: readonly DOMRect[],
+  bottoms: readonly DOMRect[],
   viewportWidth: number,
+  viewportHeight: number,
 ): ToastInsets | null {
   if (!band) return null
-  let top = band.top
-  for (const c of clears) {
+  let floor = band.bottom
+  for (const b of bottoms) {
     // A zero-height rect is an element that is not laid out (`hidden` page,
-    // `display: none` head) — it covers nothing, so it clears nothing.
-    if (c.height > 0 && c.bottom > top) top = c.bottom
+    // `display: none`) — it covers nothing, so pills need not clear it.
+    if (b.height <= 0) continue
+    const overlapsColumn = b.left < band.left + PILL_COLUMN_PX && b.right > band.left
+    if (overlapsColumn && b.top < floor) floor = b.top
   }
   return {
-    top: Math.max(0, top),
+    top: Math.max(0, band.top),
     left: Math.max(0, band.left),
     right: Math.max(0, viewportWidth - band.right),
+    bottom: Math.max(0, viewportHeight - floor),
   }
 }
 
@@ -82,13 +94,13 @@ let frame: number | null = null
 
 function publish(): void {
   let band: DOMRect | null = null
-  const clears: DOMRect[] = []
+  const bottoms: DOMRect[] = []
   for (const [el, role] of anchors) {
     const r = el.getBoundingClientRect()
     if (role === 'band') band = r
-    else clears.push(r)
+    else bottoms.push(r)
   }
-  const insets = computeToastInsets(band, clears, window.innerWidth)
+  const insets = computeToastInsets(band, bottoms, window.innerWidth, window.innerHeight)
   const style = document.documentElement.style
   if (!insets) {
     for (const v of Object.values(TOAST_INSET_VARS)) style.removeProperty(v)
@@ -97,6 +109,7 @@ function publish(): void {
   style.setProperty(TOAST_INSET_VARS.top, `${Math.round(insets.top)}px`)
   style.setProperty(TOAST_INSET_VARS.left, `${Math.round(insets.left)}px`)
   style.setProperty(TOAST_INSET_VARS.right, `${Math.round(insets.right)}px`)
+  style.setProperty(TOAST_INSET_VARS.bottom, `${Math.round(insets.bottom)}px`)
 }
 
 function schedule(): void {

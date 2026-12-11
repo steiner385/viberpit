@@ -33,6 +33,17 @@ function useMediaQuery(query: string): boolean {
 }
 
 /**
+ * True where sonner swaps its pill column for a full-width strip (its own
+ * `max-width: 600px` breakpoint). `AppToaster` sits outside `ViewportProvider`
+ * (a crash must not unmount it), so this reads the query directly rather than
+ * the context; it lives here because this file is the one permitted layout
+ * media-query reader.
+ */
+export function useToastStrip(): boolean {
+  return useMediaQuery('(max-width: 600px)')
+}
+
+/**
  * Every layout mode, as a value — `AppShell`'s region-visibility matrix has to
  * enumerate them (7 regions × every mode), and a hand-written list in the test
  * would go stale the day a mode is added, leaving the new mode's whole column
