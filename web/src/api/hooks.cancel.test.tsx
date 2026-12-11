@@ -5,7 +5,7 @@
  *
  * Strategy: build a fresh QueryClient wired identically to production
  * (MutationCache + handleMutationError), mock the api.post to reject, and
- * assert toast.error is NOT called for the cancel hooks — while a control
+ * assert notify.error is NOT called for the cancel hooks — while a control
  * mutation WITHOUT the meta WOULD call it, proving the wiring works.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -21,9 +21,9 @@ import {
   useProposeMap, useClassify, useAcceptProposal, useRejectProposal, useDismissProposal,
 } from './hooks'
 
-// Mock sonner so toast.error is a spy we can assert on.
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
-import { toast } from 'sonner'
+// Mock the notify facade so notify.error is a spy we can assert on.
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 
 // Mock the api object so api.post rejects with an ApiRequestError.
 vi.mock('@/api/client', () => ({
@@ -82,7 +82,7 @@ describe('useCancelReauth — fire-and-forget cancel', () => {
     result.current.mutate('work')
     await waitFor(() => expect(result.current.isError).toBe(true))
 
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 })
 
@@ -95,7 +95,7 @@ describe('useCancelAddAccount — fire-and-forget cancel', () => {
     result.current.mutate()
     await waitFor(() => expect(result.current.isError).toBe(true))
 
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 })
 
@@ -127,7 +127,7 @@ describe('inline-owned mutations opt out of the global error toast', () => {
     result.current.mutate({} as never)
     await waitFor(() => expect(result.current.isError).toBe(true))
 
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 })
 
@@ -154,7 +154,7 @@ describe('optimistic triage mutations toast exactly once', () => {
     result.current.mutate({ id: 'p1' } as never)
     await waitFor(() => expect(result.current.isError).toBe(true))
 
-    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(notify.error).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -177,6 +177,6 @@ describe('positive control — mutation WITHOUT suppressErrorToast meta', () => 
     result.current.mutate()
     await waitFor(() => expect(result.current.isError).toBe(true))
 
-    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(notify.error).toHaveBeenCalledTimes(1)
   })
 })

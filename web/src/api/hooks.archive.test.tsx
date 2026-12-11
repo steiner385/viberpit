@@ -7,8 +7,8 @@ import { api } from './client'
 import type { Session } from './types'
 
 vi.mock('./client', () => ({ api: { del: vi.fn(), post: vi.fn() }, ApiRequestError: class extends Error {} }))
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 
 const s: Session = { id: 'sess-1', name: 'Foo', accountName: 'a', engine: 'claude_code', engineSessionId: null, status: 'idle', createdAt: 'x', prs: [] }
 
@@ -25,7 +25,7 @@ describe('useCloseSession — optimistic archive', () => {
     // optimistic removal is synchronous in onMutate
     await waitFor(() => expect(qc.getQueryData<Session[]>(QK.sessions)).toEqual([]))
     await waitFor(() => {
-      expect(toast.success).toHaveBeenCalledWith(
+      expect(notify.success).toHaveBeenCalledWith(
         'Archived Foo',
         expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) }),
       )
@@ -39,7 +39,7 @@ describe('useCloseSession — optimistic archive', () => {
     result.current.mutate('sess-1')
     await waitFor(() => {
       expect(qc.getQueryData<Session[]>(QK.sessions)).toEqual([s])
-      expect(toast.error).toHaveBeenCalledWith("Couldn't archive Foo")
+      expect(notify.error).toHaveBeenCalledWith("Couldn't archive Foo")
     })
   })
 })

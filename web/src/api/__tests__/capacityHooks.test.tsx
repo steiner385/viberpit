@@ -18,7 +18,7 @@ import {
 } from '@/api/hooks'
 
 vi.mock('@/ws/client', () => ({ useSessionSocket: () => ({ on: vi.fn(), off: vi.fn() }) }))
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 beforeEach(() => vi.restoreAllMocks())
 

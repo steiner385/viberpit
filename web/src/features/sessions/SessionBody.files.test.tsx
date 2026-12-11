@@ -33,7 +33,8 @@ vi.mock('@/features/sessions/transcript/TranscriptView', () => ({
 }))
 
 const { sessionsHook, toastError } = vi.hoisted(() => ({ sessionsHook: vi.fn(), toastError: vi.fn() }))
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: toastError }) }))
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
+vi.mock('@/shell/notify', () => ({ notify: Object.assign(vi.fn(), { error: toastError }) }))
 
 // Dev-server presence (D-18) lists the Browser tab; none here.
 vi.mock('@/api/devServers', () => ({ useSessionDevServers: () => ({ servers: null, refetch: () => {} }) }))

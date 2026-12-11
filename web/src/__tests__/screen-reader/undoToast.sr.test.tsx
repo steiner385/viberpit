@@ -88,10 +88,13 @@ describe('J5 — the archive toast', () => {
     expect(document.activeElement).toHaveTextContent('Undo')
   })
 
-  it('does not dismiss itself — still there, Undo still named, a minute later', async () => {
+  // The pill now leaves after PILL_DURATION_MS (8 s); WCAG SC 2.2.1 is met by the
+  // notification history, where the Undo entry persists. Within the pill window it
+  // must outlast sonner's default 4 s timeout, with Undo still named and reachable.
+  it('outlasts the default toast timeout — still there, Undo still named', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     await mountAndArchive()
-    await act(async () => { vi.advanceTimersByTime(60_000) })
+    await act(async () => { vi.advanceTimersByTime(6_000) })
     await settle()
     expect(screen.getByText('Archived Fix the login flow')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()

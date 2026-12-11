@@ -88,7 +88,7 @@ import { reconcileFlight } from '@/lib/promptFlight'
 import { isSessionsViewing, setSessionsViewing } from './sessionsViewing'
 import { reconcileSessions } from '@/session/reconcile'
 import { isAnySocketOpen } from '@/ws/socketState'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 
 // Plugin detail/browse prefixes: the parametrised keys below spread from these, so an
 // invalidation by prefix can't drift from the keys it is meant to match.
@@ -860,7 +860,7 @@ export function useRotateSession() {
       // Mid-move (D-17) the global toast already says "Moving to <host>…".
       if (apiErrorCode(e) === SESSION_MOVING) return
       const code = (e.body.detail as { code?: string } | null)?.code
-      toast.error(code === 'skipped:all_accounts_busy' ? 'No account has headroom right now' : `Couldn't rotate session`)
+      notify.error(code === 'skipped:all_accounts_busy' ? 'No account has headroom right now' : `Couldn't rotate session`)
     },
   })
 }
@@ -973,8 +973,7 @@ export function useCloseSession() {
       if (ctx?.prev) qc.setQueryData(QK.sessions, ctx.prev)
     },
     onSuccess: (_data, id, ctx) => {
-      toast.success(`Archived ${ctx?.removed?.name ?? 'session'}`, {
-        duration: Infinity, // SC 2.2.1: Undo must not expire; closeButton dismisses
+      notify.success(`Archived ${ctx?.removed?.name ?? 'session'}`, {
         action: {
           label: 'Undo',
           onClick: () => {
@@ -1000,8 +999,7 @@ export function useCloseSession() {
       const stillLive = current?.some((s) => s.id === id) ?? false
       if (!stillLive) {
         // Archive succeeded — daemon lost the response. Show success with undo.
-        toast.success(`Archived ${ctx?.removed?.name ?? 'session'}`, {
-          duration: Infinity, // SC 2.2.1: Undo must not expire; closeButton dismisses
+        notify.success(`Archived ${ctx?.removed?.name ?? 'session'}`, {
           action: {
             label: 'Undo',
             onClick: () => {
@@ -1013,7 +1011,7 @@ export function useCloseSession() {
           },
         })
       } else {
-        toast.error(`Couldn't archive ${ctx?.removed?.name ?? 'session'}`)
+        notify.error(`Couldn't archive ${ctx?.removed?.name ?? 'session'}`)
       }
     },
   })
@@ -1288,7 +1286,7 @@ export function useUnarchiveSession() {
       const serverMsg = e instanceof ApiRequestError && e.status === 507
         ? (e.body.detail as { message?: string } | null)?.message
         : undefined
-      toast.error(serverMsg ?? `Couldn't restore ${ctx?.removed?.name ?? 'session'}`)
+      notify.error(serverMsg ?? `Couldn't restore ${ctx?.removed?.name ?? 'session'}`)
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: QK.sessions })
@@ -1317,7 +1315,7 @@ export function usePermanentDeleteSession() {
     onError: (_e, _id, ctx) => {
       if (ctx?.prevArchived) qc.setQueryData(QK.archived, ctx.prevArchived)
       if (ctx?.prevSessions) qc.setQueryData(QK.sessions, ctx.prevSessions)
-      toast.error(`Couldn't delete ${ctx?.name ?? 'session'}`)
+      notify.error(`Couldn't delete ${ctx?.name ?? 'session'}`)
     },
     // No success toast on 204: the card leaves the list optimistically in onMutate,
     // which is the acknowledgement. A 202 is the exception — the server KEPT the
@@ -1334,7 +1332,7 @@ export function usePermanentDeleteSession() {
       }
       // `Session` carries no deleteState; the live row just comes back as it was.
       if (ctx?.prevSessions) qc.setQueryData(QK.sessions, ctx.prevSessions)
-      toast.info(state === 'stuck'
+      notify.info(state === 'stuck'
         ? `Delete stuck — ${ctx?.name ?? 'session'} needs manual cleanup`
         : `Deleting… the worktree for ${ctx?.name ?? 'session'} is still being removed`)
     },
@@ -1358,13 +1356,13 @@ export function useBulkUnarchiveSessions() {
     },
     onError: (_e, _ids, ctx) => {
       if (ctx?.prev) qc.setQueryData(QK.archived, ctx.prev)
-      toast.error(`Couldn't restore sessions`)
+      notify.error(`Couldn't restore sessions`)
     },
     onSuccess: (result) => {
       const n = result.succeeded.length
       const f = result.failed.length
-      if (f > 0) toast.error(`Restored ${n} · ${f} failed`)
-      else toast.success(`Restored ${n}`)
+      if (f > 0) notify.error(`Restored ${n} · ${f} failed`)
+      else notify.success(`Restored ${n}`)
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: QK.sessions })
@@ -1386,13 +1384,13 @@ export function useBulkArchiveSessions() {
     },
     onError: (_e, _ids, ctx) => {
       if (ctx?.prev) qc.setQueryData(QK.sessions, ctx.prev)
-      toast.error(`Couldn't archive sessions`)
+      notify.error(`Couldn't archive sessions`)
     },
     onSuccess: (result) => {
       const n = result.succeeded.length
       const f = result.failed.length
-      if (f > 0) toast.error(`Archived ${n} · ${f} failed`)
-      else toast.success(`Archived ${n}`)
+      if (f > 0) notify.error(`Archived ${n} · ${f} failed`)
+      else notify.success(`Archived ${n}`)
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: QK.sessions })
@@ -1408,8 +1406,8 @@ export function useResumeInterrupted() {
     onSuccess: (result) => {
       const n = result.succeeded.length
       const f = result.failed.length
-      if (f > 0) toast.error(`Resumed ${n} · ${f} skipped`)
-      else toast.success(`Resumed ${n}`)
+      if (f > 0) notify.error(`Resumed ${n} · ${f} skipped`)
+      else notify.success(`Resumed ${n}`)
     },
     onSettled: () => { qc.invalidateQueries({ queryKey: QK.sessions }) },
   })
@@ -1422,8 +1420,8 @@ export function useRotateStalled() {
     onSuccess: (result) => {
       const n = result.succeeded.length
       const f = result.failed.length
-      if (f > 0) toast.error(`Rotated ${n} · ${f} skipped`)
-      else toast.success(`Rotated ${n}`)
+      if (f > 0) notify.error(`Rotated ${n} · ${f} skipped`)
+      else notify.success(`Rotated ${n}`)
     },
     onSettled: () => { qc.invalidateQueries({ queryKey: QK.sessions }) },
   })
@@ -1478,8 +1476,8 @@ export function useBulkPermanentDeleteSessions() {
       const n = result.succeeded.length
       const f = result.failed.length
       const stopped = result.aborted ? ' · stopped' : ''
-      if (f > 0) toast.error(`Deleted ${n} · ${f} failed${stopped}`)
-      else toast.success(`Deleted ${n}${stopped}`)
+      if (f > 0) notify.error(`Deleted ${n} · ${f} failed${stopped}`)
+      else notify.success(`Deleted ${n}${stopped}`)
     },
     onSettled: () => {
       setProgress(null)
@@ -1837,7 +1835,7 @@ export function useFleetHostPatch() {
     },
     onError: (e) => {
       void qc.invalidateQueries({ queryKey: FLEET_HOSTS_KEY })
-      toast.error(extractMutationErrorMessage(e, 'Could not update the host'))
+      notify.error(extractMutationErrorMessage(e, 'Could not update the host'))
     },
   })
 }
@@ -2552,7 +2550,7 @@ export function useUpdateInitiative() {
       void qc.invalidateQueries({ queryKey: QK.initiative(slug) })
       void qc.invalidateQueries({ queryKey: QK.roadmapMap })
     },
-    onError: (e) => toast.error(extractMutationErrorMessage(e, 'Could not update the initiative')),
+    onError: (e) => notify.error(extractMutationErrorMessage(e, 'Could not update the initiative')),
     meta: PM_MUTATION_META,
   })
 }
@@ -2630,7 +2628,7 @@ export function useSyncProject() {
     onSuccess: (_d, slug) => {
       // The endpoint is a 202 — the loop picks the request up on its next
       // tick — so without this the button read as "nothing happened".
-      toast.success(`Sync requested for ${slug}`)
+      notify.success(`Sync requested for ${slug}`)
       void qc.invalidateQueries({ queryKey: QK.roadmapMap })
       void qc.invalidateQueries({ queryKey: QK.project(slug) })
     },
@@ -2900,7 +2898,7 @@ export function useUpdateProductPolicy(slug: string) {
     },
     onError: async (e) => {
       if (e.status === 409) await qc.invalidateQueries({ queryKey: QK.project(slug) })
-      toast.error(extractMutationErrorMessage(e, 'Could not update the automation policy'))
+      notify.error(extractMutationErrorMessage(e, 'Could not update the automation policy'))
     },
     meta: PM_MUTATION_META,
   })
@@ -2932,7 +2930,7 @@ export function useUpdateProject(slug: string) {
     },
     onError: async (e) => {
       if (e.status === 409) await qc.invalidateQueries({ queryKey: QK.project(slug) })
-      toast.error(extractMutationErrorMessage(e, 'Could not update the product'))
+      notify.error(extractMutationErrorMessage(e, 'Could not update the product'))
     },
     meta: PM_MUTATION_META,
   })
@@ -3073,7 +3071,7 @@ export function useCreateEdge(slug: string) {
       void qc.invalidateQueries({ queryKey: QK.roadmapMap })
       void qc.invalidateQueries({ queryKey: ['pm', 'deps', slug] })
     },
-    onError: (e) => toast.error(extractMutationErrorMessage(e, 'Could not add the dependency')),
+    onError: (e) => notify.error(extractMutationErrorMessage(e, 'Could not add the dependency')),
     meta: PM_MUTATION_META,
   })
 }
@@ -3095,7 +3093,7 @@ export function useDeleteEdge(slug: string) {
     },
     onError: (e, _edgeId, ctx) => {
       if (ctx?.prev) qc.setQueryData(key, ctx.prev)
-      toast.error(extractMutationErrorMessage(e, 'Could not remove the dependency'))
+      notify.error(extractMutationErrorMessage(e, 'Could not remove the dependency'))
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: QK.roadmapMap })
@@ -3179,7 +3177,7 @@ export function useAbandonMapChanges(slug: string) {
       void qc.invalidateQueries({ queryKey: QK.roadmapMap })
       void qc.invalidateQueries({ queryKey: QK.project(slug) })
     },
-    onError: (e) => toast.error(mapChangesErrorMessage(e, 'Could not abandon the map changes')),
+    onError: (e) => notify.error(mapChangesErrorMessage(e, 'Could not abandon the map changes')),
     meta: PM_MUTATION_META,
   })
 }
@@ -3193,7 +3191,7 @@ export function useRebaseMapChanges(slug: string) {
       void qc.invalidateQueries({ queryKey: QK.roadmapMap })
       void qc.invalidateQueries({ queryKey: QK.project(slug) })
     },
-    onError: (e) => toast.error(mapChangesErrorMessage(e, 'Could not rebase the PR')),
+    onError: (e) => notify.error(mapChangesErrorMessage(e, 'Could not rebase the PR')),
     meta: PM_MUTATION_META,
   })
 }
@@ -3354,7 +3352,7 @@ export function useTriageLive() {
  * rather than twice.
  */
 
-/** Stays until dismissed (WCAG SC 2.2.1) — same shape as the archive toast in
+/** Undo stays reachable in the notification history (WCAG SC 2.2.1) — same shape as the archive notice in
  *  `useCloseSession`. `ids` are the landed proposal ids; every one is undone. */
 function triageUndoToast(qc: QueryClient, message: string, ids: string[], projectSlug?: string) {
   const refresh = () => {
@@ -3362,14 +3360,13 @@ function triageUndoToast(qc: QueryClient, message: string, ids: string[], projec
     void qc.invalidateQueries({ queryKey: QK.roadmapMap })
     if (projectSlug) void qc.invalidateQueries({ queryKey: QK.onboarding(projectSlug) })
   }
-  toast.success(message, {
-    duration: Infinity, // SC 2.2.1: Undo must not expire; closeButton dismisses
+  notify.success(message, {
     action: {
       label: 'Undo',
       onClick: () => {
         void Promise.allSettled(ids.map((id) => undoProposal(id))).then((results) => {
           const failed = results.filter((r) => r.status === 'rejected')
-          if (failed.length) toast.error(failed.length === ids.length ? 'Could not undo' : `Could not undo ${failed.length} of ${ids.length}`)
+          if (failed.length) notify.error(failed.length === ids.length ? 'Could not undo' : `Could not undo ${failed.length} of ${ids.length}`)
           refresh()
         })
       },
@@ -3396,7 +3393,7 @@ export function useAcceptProposal(projectSlug?: string) {
     },
     onError: (e, _v, ctx) => {
       if (ctx?.prev) qc.setQueryData(key, ctx.prev)
-      toast.error(extractMutationErrorMessage(e, 'Could not accept proposal'))
+      notify.error(extractMutationErrorMessage(e, 'Could not accept proposal'))
     },
     // Accepting a proposal homes a work item on a capability: the map's
     // awaiting-triage and issue counts both move, and the onboarding wizard's
@@ -3440,7 +3437,7 @@ function useResolveProposal(
     },
     onError: (e, _v, ctx) => {
       if (ctx?.prev) qc.setQueryData(key, ctx.prev)
-      toast.error(extractMutationErrorMessage(e, failure))
+      notify.error(extractMutationErrorMessage(e, failure))
     },
     onSuccess: (_res, vars) => {
       void qc.invalidateQueries({ queryKey: QK.roadmapMap })
@@ -3485,7 +3482,7 @@ export function useAcceptBulk(projectSlug?: string) {
     },
     onError: (e, _ids, ctx) => {
       if (ctx?.prev) qc.setQueryData(key, ctx.prev)
-      toast.error(extractMutationErrorMessage(e, 'Could not accept selection'))
+      notify.error(extractMutationErrorMessage(e, 'Could not accept selection'))
     },
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: QK.roadmapMap })
@@ -3524,7 +3521,7 @@ function useResolveBulk<R extends { results: BulkSweepRow[] }>(
     },
     onError: (e, _ids, ctx) => {
       if (ctx?.prev) qc.setQueryData(key, ctx.prev)
-      toast.error(extractMutationErrorMessage(e, failure))
+      notify.error(extractMutationErrorMessage(e, failure))
     },
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: QK.roadmapMap })
@@ -3565,7 +3562,7 @@ export function useUpdateOverlay() {
       void qc.invalidateQueries({ queryKey: ['pm', 'leaves'] })
       void qc.invalidateQueries({ queryKey: QK.roadmapMap })
     },
-    onError: (e) => toast.error(extractMutationErrorMessage(e, 'Could not update work item')),
+    onError: (e) => notify.error(extractMutationErrorMessage(e, 'Could not update work item')),
     meta: PM_MUTATION_META,
   })
 }
@@ -3581,7 +3578,7 @@ export function useUndoProposal(projectSlug?: string) {
       void qc.invalidateQueries({ queryKey: QK.roadmapMap })
       if (projectSlug) void qc.invalidateQueries({ queryKey: QK.onboarding(projectSlug) })
     },
-    onError: (e) => toast.error(extractMutationErrorMessage(e, 'Could not undo')),
+    onError: (e) => notify.error(extractMutationErrorMessage(e, 'Could not undo')),
     meta: PM_MUTATION_META,
   })
 }
@@ -3634,11 +3631,11 @@ function useDecisionMutation<V extends { id: string }>(
     onError: (e) => {
       // No snapshot to restore: the list is cached under N keys, so rollback is
       // the refetch `onSettled` already issues.
-      toast.error(extractMutationErrorMessage(e, failure))
+      notify.error(extractMutationErrorMessage(e, failure))
     },
     onSuccess: () => {
       invalidateAfterDecision(qc)
-      toast.success(success)
+      notify.success(success)
     },
     onSettled: () => void qc.invalidateQueries({ queryKey: QK.decisions }),
     meta: PM_MUTATION_META,

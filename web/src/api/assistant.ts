@@ -6,7 +6,7 @@
 // /assistant/history, POST /assistant/session/{id}/resume and GET
 // /assistant/gaps.
 import * as React from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './client'
 import type { ApiRequestError } from '@/api/client'
@@ -233,7 +233,7 @@ export function useAssistantNoticeToasts(drawerOpen: boolean) {
     for (const n of data?.notices ?? []) {
       if (seen.current.has(n.id)) continue
       seen.current.add(n.id)
-      if (!drawerOpen) toast(n.title, { description: n.body || undefined })
+      if (!drawerOpen) notify.info(n.title, { description: n.body || undefined })
     }
   }, [data, drawerOpen])
 }

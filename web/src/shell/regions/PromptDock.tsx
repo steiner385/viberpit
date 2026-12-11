@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import { useToastAnchor } from '@/shell/toastInsets'
 import { useNavigate } from 'react-router-dom'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { DispatchBar, type DispatchRequest } from '@/features/sessions/list/DispatchBar'
 import { DispatchError } from '@/features/sessions/list/dispatchError'
 import { SessionComposer } from '@/features/sessions/composer/SessionComposer'
@@ -278,10 +278,10 @@ function NewSessionBar({
           onSuccess: (session) => {
             if (repo) setLastRepo(repo)
             if (session.usageUnverified) {
-              toast("Couldn't verify account usage — started anyway.")
+              notify.warning("Couldn't verify account usage — started anyway.")
             }
             if (session.status === 'queued') {
-              toast(`Queued — ${session.queueStallReason?.message ?? 'waiting for capacity. Use Start now in the queue to override.'}`)
+              notify.info(`Queued — ${session.queueStallReason?.message ?? 'waiting for capacity. Use Start now in the queue to override.'}`)
             }
             openSession(session.id, initialPrompt)
             resolve()

@@ -1,10 +1,10 @@
 import { renderHook, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
-vi.mock('sonner', () => ({ toast: vi.fn() }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 vi.mock('@/api/client', () => ({ api: { get: vi.fn(), post: vi.fn() } }))
 import { api } from '@/api/client'
 import {
@@ -102,20 +102,20 @@ describe('assistant notice toasts (#3183)', () => {
     url: null, watchId: 'w1', createdAt: '2026-10-28T00:00:00Z', read: false }
 
   it('toasts an unread notice once while the drawer is closed', async () => {
-    vi.mocked(toast).mockClear()
+    vi.mocked(notify.info).mockClear()
     vi.mocked(api.get).mockResolvedValue({ unread: 1, notices: [notice] })
     const { rerender } = renderHook(({ open }) => useAssistantNoticeToasts(open),
       { wrapper: wrap(), initialProps: { open: false } })
-    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(notify.info).toHaveBeenCalledTimes(1))
     rerender({ open: false })
-    expect(toast).toHaveBeenCalledTimes(1)
+    expect(notify.info).toHaveBeenCalledTimes(1)
   })
 
   it('stays quiet while the drawer is open — the attach replay shows it', async () => {
-    vi.mocked(toast).mockClear()
+    vi.mocked(notify.info).mockClear()
     vi.mocked(api.get).mockResolvedValue({ unread: 1, notices: [notice] })
     renderHook(() => useAssistantNoticeToasts(true), { wrapper: wrap() })
     await waitFor(() => expect(api.get).toHaveBeenCalled())
-    expect(toast).not.toHaveBeenCalled()
+    expect(notify.info).not.toHaveBeenCalled()
   })
 })

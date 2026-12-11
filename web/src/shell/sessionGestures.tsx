@@ -29,7 +29,7 @@
  * `onDetach` identity change, which is every render of `MainPaneSession`.
  */
 import * as React from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import type { PromptRowMenus } from '@/features/sessions/composer/PromptRow'
 import type { ComposerAttach } from '@/features/sessions/composer/Composer'
 import { hasSessionDraft, replaceSessionDraft } from '@/features/sessions/composer/useSessionDraft'
@@ -186,7 +186,7 @@ export function useComposerAttach(): ((path: string) => void) | undefined {
   const attach = React.useCallback((path: string) => {
     // No composer mounted (the dock is hidden) — say so rather than drop the click.
     if (ref?.current) ref.current.attachFile(path)
-    else toast.error('No message box to attach to')
+    else notify.error('No message box to attach to')
   }, [ref])
   return ref ? attach : undefined
 }

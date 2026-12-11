@@ -12,12 +12,12 @@ import {
 } from './queryClient'
 import { clientLogger } from '@/obs/logger'
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 
 // Minimal stand-in for a TanStack Mutation — handleMutationError only reads options.meta.
-function fakeMutation(meta?: Record<string, unknown>) {
-  return { options: { meta } } as unknown as Mutation<unknown, unknown, unknown>
+function fakeMutation(meta?: Record<string, unknown>, mutationKey?: unknown[]) {
+  return { options: { meta, mutationKey } } as unknown as Mutation<unknown, unknown, unknown>
 }
 
 beforeEach(() => {
@@ -49,14 +49,23 @@ describe('handleMutationError', () => {
   it('shows an error toast with the extracted message', () => {
     const err = new ApiRequestError(404, { detail: { code: 'not_found', message: 'Session not found' } })
     handleMutationError(err, fakeMutation())
-    expect(toast.error).toHaveBeenCalledTimes(1)
-    expect(toast.error).toHaveBeenCalledWith('Session not found')
+    expect(notify.error).toHaveBeenCalledTimes(1)
+    expect(notify.error).toHaveBeenCalledWith('Session not found', { id: undefined })
+  })
+
+  it('passes id "mutation:<JSON mutationKey>" when the mutation has a key, none otherwise', () => {
+    const err = new ApiRequestError(404, { detail: { code: 'not_found', message: 'Session not found' } })
+    handleMutationError(err, fakeMutation(undefined, ['sessions', 'archive']))
+    expect(notify.error).toHaveBeenLastCalledWith('Session not found', { id: 'mutation:["sessions","archive"]' })
+    handleMutationError(err, fakeMutation())
+    const opts = vi.mocked(notify.error).mock.lastCall?.[1]
+    expect(opts?.id).toBeUndefined()
   })
 
   it('does not toast when the mutation opts out via meta.suppressErrorToast', () => {
     const err = new ApiRequestError(404, { detail: { code: 'not_found', message: 'Session not found' } })
     handleMutationError(err, fakeMutation({ suppressErrorToast: true }))
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 })
 
@@ -128,7 +137,7 @@ describe('handleMutationError forwarding', () => {
 
   it('still toasts a 4xx refusal — only the log level changes', () => {
     handleMutationError(new ApiRequestError(409, { detail: { message: 'all accounts at/above usage ceiling' } }), fakeMutation())
-    expect(toast.error).toHaveBeenCalledWith('all accounts at/above usage ceiling')
+    expect(notify.error).toHaveBeenCalledWith('all accounts at/above usage ceiling', { id: undefined })
   })
 
   // A 503 with app.py's daemon_unavailable/daemon_outcome_unknown code is the deploy
@@ -159,6 +168,6 @@ describe('handleMutationError forwarding', () => {
   it('still toasts a transient 503 outage — only the log level changes', () => {
     const err = new ApiRequestError(503, { detail: 'System is restarting — session creation will be available shortly', code: 'daemon_unavailable' })
     handleMutationError(err, fakeMutation())
-    expect(toast.error).toHaveBeenCalledWith('System is restarting — session creation will be available shortly')
+    expect(notify.error).toHaveBeenCalledWith('System is restarting — session creation will be available shortly', { id: undefined })
   })
 })

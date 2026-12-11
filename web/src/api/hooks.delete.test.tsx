@@ -7,8 +7,8 @@ import { api } from './client'
 import type { ArchivedSession, Session } from './types'
 
 vi.mock('./client', () => ({ api: { del: vi.fn(), post: vi.fn() }, ApiRequestError: class extends Error {} }))
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 
 const arch: ArchivedSession = { id: 'a-1', name: 'Bar', account: 'a', cwd: '/x', repo: null, engine: 'claude_code', engineSessionId: null, permissionMode: 'interactive', createdAt: 'x', archivedAt: 'y' }
 
@@ -24,7 +24,7 @@ describe('usePermanentDeleteSession — optimistic', () => {
     result.current.mutate('a-1')
     await waitFor(() => expect(qc.getQueryData<ArchivedSession[]>(QK.archived)).toEqual([]))
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(toast.success).not.toHaveBeenCalled()
+    expect(notify.success).not.toHaveBeenCalled()
   })
 
   it('rolls back and error-toasts on failure', async () => {
@@ -34,7 +34,7 @@ describe('usePermanentDeleteSession — optimistic', () => {
     result.current.mutate('a-1')
     await waitFor(() => {
       expect(qc.getQueryData<ArchivedSession[]>(QK.archived)).toEqual([arch])
-      expect(toast.error).toHaveBeenCalledWith("Couldn't delete Bar")
+      expect(notify.error).toHaveBeenCalledWith("Couldn't delete Bar")
     })
   })
 })
@@ -51,8 +51,8 @@ describe('usePermanentDeleteSession — 202 keeps the row (FR-404)', () => {
     result.current.mutate('a-1')
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(qc.getQueryData<ArchivedSession[]>(QK.archived)).toEqual([{ ...arch, deleteState: 'pending' }])
-    expect(toast.info).toHaveBeenCalledWith(expect.stringMatching(/Deleting…/))
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.info).toHaveBeenCalledWith(expect.stringMatching(/Deleting…/))
+    expect(notify.error).not.toHaveBeenCalled()
   })
 
   it('restores the archived row with deleteState=stuck and says it needs manual cleanup', async () => {
@@ -62,7 +62,7 @@ describe('usePermanentDeleteSession — 202 keeps the row (FR-404)', () => {
     result.current.mutate('a-1')
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(qc.getQueryData<ArchivedSession[]>(QK.archived)).toEqual([{ ...arch, deleteState: 'stuck' }])
-    expect(toast.info).toHaveBeenCalledWith(expect.stringMatching(/stuck.*manual cleanup/i))
+    expect(notify.info).toHaveBeenCalledWith(expect.stringMatching(/stuck.*manual cleanup/i))
   })
 
   it('restores a live row too when the server kept it', async () => {
@@ -82,7 +82,7 @@ describe('usePermanentDeleteSession — 202 keeps the row (FR-404)', () => {
     result.current.mutate('a-1')
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(qc.getQueryData<ArchivedSession[]>(QK.archived)).toEqual([])
-    expect(toast.info).not.toHaveBeenCalled()
+    expect(notify.info).not.toHaveBeenCalled()
   })
 })
 
@@ -106,7 +106,7 @@ describe('useUnarchiveSession — optimistic', () => {
     result.current.mutate('a-1')
     await waitFor(() => {
       expect(qc.getQueryData<ArchivedSession[]>(QK.archived)).toEqual([arch])
-      expect(toast.error).toHaveBeenCalledWith("Couldn't restore Bar")
+      expect(notify.error).toHaveBeenCalledWith("Couldn't restore Bar")
     })
   })
 })
