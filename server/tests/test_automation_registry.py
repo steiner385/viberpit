@@ -157,3 +157,34 @@ def test_new_row_on_existing_install_stays_disabled(tmp_path, monkeypatch):
     for a in registry.all():
         if a.id != "pr-doctor":
             assert rows[a.id][:2] == (False, None), a.id
+
+
+def test_in_memory_database_is_never_a_fresh_install(monkeypatch):
+    """The edge's DB-less fallback (``sqlite+aiosqlite:///:memory:``, server/app.py) is
+    empty on every boot; seeding it would start every engine at Act on a dev run or a
+    branch screenshot server with the shell's real GitHub credentials."""
+    from server.automations.registry import registry
+    from server.db import init_db
+
+    async def run():
+        await init_db(db_url="sqlite+aiosqlite:///:memory:")
+        monkeypatch.setattr(registry, "seed_recommended_on_fresh_install", True)
+        await registry.ensure_rows()
+        return await _rows()
+
+    rows = asyncio.run(run())
+    assert set(rows) == {a.id for a in registry.all()}
+    assert {v[:2] for v in rows.values()} == {(False, None)}
+
+
+@pytest.mark.parametrize("url, in_memory", [
+    ("sqlite+aiosqlite:///:memory:", True),
+    ("sqlite+aiosqlite://", True),
+    ("sqlite+aiosqlite:///file:x?mode=memory&cache=shared&uri=true", True),
+    ("sqlite+aiosqlite:////tmp/viberpit.db", False),
+    ("postgresql+asyncpg://u@h/viberpit", False),
+])
+def test_is_in_memory_db_reads_the_requested_url(monkeypatch, url, in_memory):
+    import server.db as db
+    monkeypatch.setattr(db, "_requested_db_url", url)
+    assert db.is_in_memory_db() is in_memory

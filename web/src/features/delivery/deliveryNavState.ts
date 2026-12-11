@@ -72,6 +72,12 @@ export function automationsView(pathname: string, search: string): AutomationsVi
 }
 export const automationsViewPath = (view: AutomationsView) =>
   view === 'jobs' ? DELIVERY_PATH : `${DELIVERY_PATH}?view=engines`
+/** Where an open item's Back link goes: its scope's list, and for Automations the
+ *  view the list column shows beside the item (`automationsView`) — so an engine
+ *  opened from All engines goes back to All engines, a job back to Jobs. */
+export function deliveryBackPath(scope: DeliveryScope, pathname: string, search: string): string {
+  return scope === 'automations' ? automationsViewPath(automationsView(pathname, search)) : deliveryPath(scope)
+}
 /** A job opens from the search (`?job=`), the way Roadmap's inbox proposal
  *  does: a job is not an engine, so it takes no `automationId`-shaped route. */
 export const jobPath = (id: string) => `${DELIVERY_PATH}?job=${encodeURIComponent(id)}`

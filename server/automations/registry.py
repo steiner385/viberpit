@@ -4,7 +4,7 @@ from __future__ import annotations
 from sqlalchemy import select
 
 from viberpit import brand
-from server.db import db_session
+from server.db import db_session, is_in_memory_db
 from server.db.models import Automation as AutomationRow
 
 from .base import DEFAULT_WORK_CLASS, Automation, ConfigSchema, operator_triggered, work_class_of
@@ -100,10 +100,16 @@ class AutomationRegistry:
         with a ladder starts enabled at its recommended mode (automation-jobs spec §8).
         On an existing install an absent row (an engine added since) is created
         disabled, so an upgrade never switches anything on. Operator-triggered
-        origins have no control loop and are always created disabled."""
+        origins have no control loop and are always created disabled.
+
+        An in-memory database is never a fresh install: it is the edge's fallback
+        when no ``VIBERPIT_DB_URL`` is set (a dev run, a branch screenshot server),
+        is empty on every boot, and must not start every engine at Act there with
+        the shell's real GitHub credentials."""
         async with db_session() as db:
             existing = set((await db.execute(select(AutomationRow.id))).scalars().all())
-            fresh = not existing and self.seed_recommended_on_fresh_install
+            fresh = (not existing and self.seed_recommended_on_fresh_install
+                     and not is_in_memory_db())
             for a in self._by_id.values():
                 if a.id in existing:
                     continue

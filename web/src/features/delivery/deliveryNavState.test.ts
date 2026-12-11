@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   AUTOMATION_ROUTE, CAPACITY_KEY, CAPACITY_ROUTE, CI_REPO_ROUTE, DELIVERY_PATH, automationKey, automationPath,
-  automationsView, automationsViewPath, capacityPath, ciRepoKey, ciRepoPath, jobKey, jobPath,
+  automationsView, automationsViewPath, deliveryBackPath, capacityPath, ciRepoKey, ciRepoPath, jobKey, jobPath,
   deliveryOpenItem, deliveryPath, deliveryScope, deliveryScopeForSearch, keyForDeliveryItem,
 } from './deliveryNavState'
 
@@ -60,6 +60,14 @@ describe('deliveryNavState', () => {
     expect(automationsView('/delivery', '?view=bogus')).toBe('jobs')
     // An engine's own page belongs to the full list, where its row is highlighted.
     expect(automationsView('/delivery/automations/pr-doctor', '')).toBe('engines')
+  })
+  it('Back from an open item returns to the list view it was opened from', () => {
+    // An engine (opened from All engines) goes back to All engines, not Jobs.
+    expect(deliveryBackPath('automations', '/delivery/automations/pr-doctor', '')).toBe('/delivery?view=engines')
+    // A job goes back to Jobs; an explicit view in the address wins.
+    expect(deliveryBackPath('automations', '/delivery', '?job=prs')).toBe('/delivery')
+    expect(deliveryBackPath('automations', '/delivery', '?job=prs&view=engines')).toBe('/delivery?view=engines')
+    expect(deliveryBackPath('ci', '/delivery/ci/o/r', '')).toBe('/delivery?scope=ci')
     expect(automationsView('/delivery/automations/pr-doctor', '?view=jobs')).toBe('jobs')
   })
   it('a job opens from ?job= on the automations scope only', () => {

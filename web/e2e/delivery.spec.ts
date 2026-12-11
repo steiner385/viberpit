@@ -189,16 +189,12 @@ test.describe('Delivery — phone', () => {
     // F5: exercise the real Back link (page-migration §2.2), not the browser's
     // own history button — they are not the same affordance, and only one of
     // them is what a reader without a hardware Back button actually has.
-    // Back lands on the scope's front list, which is the Jobs view (#3738); the
-    // segment keeps All engines one tap away.
     await page.getByRole('link', { name: 'Back to Automations' }).click()
     await expect.poll(() => pathOf(page)).toBe('/delivery')
-    const views = page.getByRole('navigation', { name: 'Automations view' })
-    await expect(views.getByRole('link', { name: 'Jobs' })).toHaveAttribute('aria-current', 'page')
-    await expect(page.locator('[data-page-variant]')).toBeHidden()
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Delivery')
-    await views.getByRole('link', { name: 'All engines' }).click()
+    // Back returns to the view the engine was opened from: All engines.
+    await expect(page).toHaveURL(/\/delivery\?view=engines$/)
     await expect(list).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Delivery')
   })
 })
 
@@ -243,6 +239,10 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       await expect(jobs.getByRole('listitem')).toHaveCount(6)
       const note = page.getByText(/^These jobs are on\. Act means ViberPit does routine work inside your gates;/)
       await expect(note).toBeVisible()
+      // Every engine is at its recommendation already: nothing for it to do.
+      await expect(page.getByRole('button', { name: 'Use recommended' })).toHaveCount(0)
+      // Each row names its job in text, beside its dial.
+      await expect(jobs.getByText('Keep work moving', { exact: true })).toBeVisible()
       if (process.env.AJ_SHOTS) {
         await page.screenshot({ path: `${process.env.AJ_SHOTS}/delivery-jobs-first-visit-${viewport.width}.png` })
       }

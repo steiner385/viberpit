@@ -26,7 +26,7 @@ import { AutomationDetail } from './automation/AutomationDetail'
 import { engineBadge } from './automation/engineBadge'
 import { CapacityDetail } from './capacity/CapacityDetail'
 import { CiRepoDetail, WINDOWS, type CiWindow } from './ci/CiRepoDetail'
-import { deliveryOpenItem, deliveryPath, deliveryScope, type DeliveryScope } from './deliveryNavState'
+import { deliveryBackPath, deliveryOpenItem, deliveryPath, deliveryScope, type DeliveryScope } from './deliveryNavState'
 import { DeliveryWelcome } from './DeliveryWelcome'
 import { JobDetail } from './jobs/JobDetail'
 
@@ -97,7 +97,7 @@ export function DeliveryPage() {
   const { mode: viewportMode } = useViewport()
   const back = item && viewportMode !== 'desktop'
     ? {
-      to: deliveryPath(scopeOf(item)),
+      to: deliveryBackPath(scopeOf(item), pathname, search),
       label: `Back to ${scopeLabel[scopeOf(item)]}`,
     }
     : undefined

@@ -14,7 +14,7 @@ import { JOBS_ID_SCOPE, jobKey } from '../deliveryNavState'
 import { JobRow } from './JobRow'
 import { JobsFirstVisitNote } from './JobsFirstVisitNote'
 import { UseRecommendedDialog } from './UseRecommendedDialog'
-import { jobStatusText } from './jobText'
+import { allAtRecommended, jobStatusText } from './jobText'
 
 export interface JobsScopeBodyProps {
   /** The engine rows the list column already holds, for each job's status text. */
@@ -32,8 +32,12 @@ export function JobsScopeBody({ automations, selectedKey, onOpen }: JobsScopeBod
   const { containerRef, rovingKey, onKeyDown } = useRovingRows(ids, selectedId, JOBS_ID_SCOPE)
 
   return (
-    <ScopeBody controls={jobs.length > 0 ? <UseRecommendedDialog jobs={jobs} /> : undefined}>
+    <ScopeBody>
       <JobsFirstVisitNote jobs={jobs} />
+      {/* After the note, which says what "on" means; absent when it would change nothing. */}
+      {jobs.length > 0 && !allAtRecommended(jobs) && (
+        <div><UseRecommendedDialog jobs={jobs} /></div>
+      )}
       {query.isError && (
         <QueryFailureBanner message="Could not load jobs." hasData={jobs.length > 0} onRetry={() => { void query.refetch() }} />
       )}

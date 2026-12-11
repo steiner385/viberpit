@@ -59,6 +59,21 @@ describe('JobRow', () => {
     expect(screen.getByText(/4m ago/)).toBeInTheDocument()
   })
 
+  it('shows the job name as row text, with the dial a fixed narrow control beside it', () => {
+    mount()
+    const row = screen.getByRole('listitem')
+    // Text content, not just the open button's aria-label ("Open job Land PRs").
+    const label = within(row).getByText('Land PRs', { selector: 'span' })
+    const dial = within(row).getByRole('combobox', { name: 'Land PRs level' })
+    expect(dial).toHaveClass('w-24', 'shrink-0')
+    expect(dial).not.toHaveClass('w-full')
+    // The name and the dial share the row's first line; status lines follow it.
+    const firstLine = screen.getByTestId('card-identity')
+    expect(firstLine).toContainElement(label)
+    expect(firstLine).toContainElement(dial)
+    expect(firstLine.compareDocumentPosition(within(row).getByText('2 repairing')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('offers only the available rungs', () => {
     mount(JOBS[1]!)
     const select = screen.getByRole('combobox', { name: 'Report problems level' })

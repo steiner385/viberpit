@@ -366,7 +366,8 @@ describe('DeliveryPage', () => {
     // Review focus 5.
     stubMatchMedia(LAYOUT_MODE_QUERIES.phone)
     mount('/delivery/automations/pr-doctor')
-    expect(screen.getByRole('link', { name: 'Back to Automations' })).toHaveAttribute('href', '/delivery')
+    // An engine page belongs to the All engines view, so Back returns there.
+    expect(screen.getByRole('link', { name: 'Back to Automations' })).toHaveAttribute('href', '/delivery?view=engines')
     cleanup()
     mount('/delivery/ci/o/r')
     expect(screen.getByRole('link', { name: 'Back to CI health' })).toHaveAttribute('href', '/delivery?scope=ci')

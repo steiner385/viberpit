@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 
 import { ApiRequestError } from '@/api/client'
-import { productPath } from '@/features/roadmap/roadmapNavState'
 
 import { OnboardingWizard } from '../OnboardingWizard'
 
@@ -14,8 +13,9 @@ const proposeConstitution = vi.fn().mockResolvedValue({ sessionId: null })
 const fetchOnboarding = vi.fn()
 const advanceMap = vi.fn().mockResolvedValue({ onboardingState: 'map_merged' })
 const advanceLive = vi.fn().mockResolvedValue({ onboardingState: 'live' })
-// Unanswered unless a test answers it: the wizard's other steps never read it.
+// Unanswered unless a test answers them: the wizard's other steps never read them.
 const fetchProject = vi.fn<(...a: unknown[]) => Promise<unknown>>(() => new Promise(() => {}))
+const fetchAutomations = vi.fn<(...a: unknown[]) => Promise<unknown>>(() => new Promise(() => {}))
 
 vi.mock('@/api/pm', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/pm')>()),
@@ -25,6 +25,11 @@ vi.mock('@/api/pm', async (importOriginal) => ({
   proposeConstitution: (...a: unknown[]) => proposeConstitution(...a),
   advanceMap: (...a: unknown[]) => advanceMap(...a),
   advanceLive: (...a: unknown[]) => advanceLive(...a),
+}))
+
+vi.mock('@/api/automations', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/automations')>()),
+  fetchAutomations: (...a: unknown[]) => fetchAutomations(...a),
 }))
 
 vi.mock('@/api/roadmap', async (importOriginal) => ({
@@ -147,32 +152,45 @@ describe('OnboardingWizard', () => {
     await waitFor(() => expect(advanceLive).toHaveBeenCalledWith('viberpit'))
   })
 
-  // The final step states the newly-live dispatch default (automation-jobs spec §7).
-  const PICKUP = 'This product will start picking up Ready issues'
+  // The final step states the newly-live dispatch default (automation-jobs spec §7)
+  // — only when it will come true: no stored dispatch AND the Backlog Runner on.
+  const PICKUP = 'This product will start picking up Ready issues.'
+  const CHANGE = "You can change this on the product's Automation card once it's live."
+  const RUNNER_ON = [{ id: 'backlog-runner', enabled: true, mode: 'on' }]
   const awaitTriage = () => fetchOnboarding.mockResolvedValueOnce({
     state: 'classifying', action: { type: 'await_triage' },
     counts: BASE_COUNTS, mapPr: null,
   })
+  const pickupLine = () => screen.queryByText((_, el) => el?.tagName === 'P' && el.textContent?.includes(PICKUP) === true)
 
-  it('await_triage: says the product will start picking up Ready issues, with a Change link to its jobs', async () => {
+  it('await_triage: says the product will start picking up Ready issues and where to change it once live', async () => {
     awaitTriage()
     fetchProject.mockResolvedValueOnce({ slug: 'viberpit', automationPolicy: { trusted_authors: [] } })
+    fetchAutomations.mockResolvedValueOnce(RUNNER_ON)
     renderWizard()
-    const line = await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent?.startsWith(PICKUP) === true)
-    const change = within(line).getByRole('link', { name: 'Change' })
-    expect(change).toHaveAttribute('href', `${productPath('viberpit')}?tab=automation`)
+    const line = await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent?.includes(PICKUP) === true)
+    expect(line.textContent?.replace(/\s+/g, ' ')).toBe(`${PICKUP} ${CHANGE}`)
+    // No link: pre-live, the Automation card's controls are locked.
+    expect(within(line).queryByRole('link')).toBeNull()
   })
 
   it.each([
-    ['dispatch is stored, even Off', { dispatch: 'off' }],
-    ['the project has not loaded', undefined],
-  ])('await_triage: no pickup line when %s', async (_, policy) => {
+    ['dispatch is stored, even Off', { dispatch: 'off' }, RUNNER_ON],
+    ['the Backlog Runner is disabled', {}, [{ id: 'backlog-runner', enabled: false, mode: 'on' }]],
+    ['the Backlog Runner is off', {}, [{ id: 'backlog-runner', enabled: true, mode: 'off' }]],
+    ['the Backlog Runner is missing', {}, []],
+    ['the project has not loaded', undefined, RUNNER_ON],
+  ])('await_triage: no pickup line when %s', async (_, policy, automations) => {
     awaitTriage()
     if (policy) fetchProject.mockResolvedValueOnce({ slug: 'viberpit', automationPolicy: policy })
+    fetchAutomations.mockResolvedValueOnce(automations)
     renderWizard()
     await screen.findByRole('button', { name: /go live/i })
+    await waitFor(() => expect(fetchAutomations).toHaveBeenCalled())
     await waitFor(() => expect(fetchProject).toHaveBeenCalled())
-    expect(screen.queryByText(new RegExp(PICKUP))).toBeNull()
+    // Let both answers land before asserting the absence.
+    await new Promise((r) => setTimeout(r, 0))
+    expect(pickupLine()).toBeNull()
   })
 
   it('register: says plainly that no repository is attached', async () => {

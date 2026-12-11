@@ -2538,6 +2538,52 @@ def test_advance_live_seeds_dispatch_only_when_absent(stored, expected):
         assert (after != revision) is (policy != stored)
 
 
+def test_advance_live_seed_patches_only_dispatch_and_is_audited(monkeypatch):
+    """The seed patches ``dispatch`` alone: a stored BARE trusted author is never
+    re-bound, so going live makes no GitHub lookup — here one that would fail — and
+    still lands ``dispatch: auto``. The seed is one system ``pm.project.policy`` audit."""
+    from server.db import db_session
+    from sqlalchemy import select
+    from server.db.models import AuditEvent, Project
+    from server.pm import github_identity
+
+    async def _lookup_fails(login):
+        raise RuntimeError("GitHub is down")
+    monkeypatch.setattr(github_identity, "resolve_github_user_id", _lookup_fails)
+
+    with _client_with_stubbed_seams() as c:
+        _register(c, "Viberpit", repo="o/r")
+
+        async def _prime():
+            async with db_session() as db:
+                p = (await db.execute(select(Project).where(
+                    Project.slug == "viberpit"))).scalar_one()
+                p.onboarding_state = "classifying"
+                p.automation_policy = {"trusted_authors": ["someone"]}
+        assert c.portal is not None
+        c.portal.call(_prime)
+
+        r = c.post("/api/pm/projects/viberpit/advance-live", headers=IDENTITY_HEADERS)
+        assert r.status_code == 200, r.text
+
+        async def _read():
+            async with db_session() as db:
+                p = (await db.execute(select(Project).where(
+                    Project.slug == "viberpit"))).scalar_one()
+                audits = (await db.execute(select(AuditEvent).where(
+                    AuditEvent.type == "pm.project.policy"))).scalars().all()
+                return p.onboarding_state, p.automation_policy, [
+                    (a.identity, a.detail) for a in audits]
+        state, policy, audits = c.portal.call(_read)
+        assert state == "live"
+        assert policy == {"trusted_authors": ["someone"], "dispatch": "auto"}
+        assert len(audits) == 1
+        identity, detail = audits[0]
+        assert identity == "system"
+        assert detail["slug"] == "viberpit" and detail["reason"] == "onboarding_live"
+        assert detail["changes"]["dispatch"] == {"before": "off", "after": "auto"}
+
+
 def test_triage_undo_restores_overlay_and_pending():
     """Controller ruling: the seed's starting triageState is 'unclassified', not
     the literal 'proposed' — read the pre-accept overlay and assert undo restores

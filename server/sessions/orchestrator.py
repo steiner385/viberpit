@@ -17122,11 +17122,14 @@ class SessionOrchestrator:
 
         The same transaction seeds the product's policy through
         ``seed_live_dispatch`` (automation-jobs spec §7): a product whose owner never
-        chose a ``dispatch`` starts at ``auto``; a stored one is left alone. A seed
-        that cannot be written never holds the product back from ``live``."""
+        chose a ``dispatch`` starts at ``auto``; a stored one is left alone. Only that
+        one key is patched — the rest of the stored policy (bare trusted authors
+        included) is never re-bound, so going live makes no GitHub request. The seed
+        is audited as a system ``pm.project.policy`` write. A seed that cannot be
+        written never holds the product back from ``live``."""
         from sqlalchemy import select
         from server.automations.product_policy import (
-            PolicyEditConflict, patch_project_policy, seed_live_dispatch)
+            PolicyEditConflict, patch_project_policy, policy_changes, seed_live_dispatch)
         from server.db.models import Project
         async with db_session() as db:
             proj = (await db.execute(select(Project).where(
@@ -17134,10 +17137,12 @@ class SessionOrchestrator:
             if proj is not None and proj.onboarding_state in ("map_merged", "classifying"):
                 proj.onboarding_state = "live"
                 await db.flush()
-                seeded = seed_live_dispatch(proj.automation_policy)
-                if seeded != proj.automation_policy:
+                before = proj.automation_policy
+                seeded = seed_live_dispatch(before)
+                if seeded != before:
                     try:
-                        await patch_project_policy(db, proj, seeded)
+                        after = await patch_project_policy(
+                            db, proj, {"dispatch": seeded["dispatch"]})
                     except PolicyEditConflict:
                         # The owner wrote the policy in between: their write stands.
                         log.info("pm_advance_live: %s policy changed concurrently; "
@@ -17145,6 +17150,10 @@ class SessionOrchestrator:
                     except ValueError:
                         log.warning("pm_advance_live: %s stored policy is invalid; "
                                     "dispatch not seeded", slug, exc_info=True)
+                    else:
+                        await record_audit(db, "pm.project.policy", SYSTEM_IDENTITY, {
+                            "slug": slug, "policy": after, "reason": "onboarding_live",
+                            "changes": policy_changes(before, after)})
                 await db.commit()
 
     def pm_map_changes(self) -> "MapChangesService":

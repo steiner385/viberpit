@@ -52,3 +52,10 @@ export function customLine(job: Pick<Job, 'custom' | 'engines'>): string {
   const names = job.custom.map((id) => job.engines.find((e) => e.id === id)?.name).filter(Boolean)
   return `Custom: ${names.join(', ')}`
 }
+
+/** Whether every engine already runs at its recommendation — mode and rung, so a
+ *  disabled engine (rung Off) holding its recommended mode still counts as off it.
+ *  "Use recommended" would change nothing then, so it is not offered. */
+export function allAtRecommended(jobs: readonly Pick<Job, 'engines'>[]): boolean {
+  return jobs.every((j) => j.engines.every((e) => e.mode === e.recommendedMode && e.rung === e.recommendedRung))
+}

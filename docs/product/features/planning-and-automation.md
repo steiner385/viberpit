@@ -44,12 +44,15 @@ each dial says what is held back.
 **Defaults.**
 - **Fresh install** (the `automation` table empty at startup): `ensure_rows` creates every
   engine enabled at its recommended mode, and the first visit to Automations shows a one-time
-  note saying the jobs are on.
+  note saying the jobs are on. An in-memory database (the edge's fallback with no
+  `VIBERPIT_DB_URL`) never counts as fresh, so a dev or screenshot boot starts nothing.
 - **Existing install**: nothing is overwritten. An engine added in an upgrade starts disabled.
-  **Use recommended** shows the diff and applies it only on confirm.
+  **Use recommended** (offered only while some engine is off its recommendation) shows the
+  diff and applies it only on confirm.
 - **Newly-live product**: when onboarding reaches `live`, the product's `dispatch` becomes
   `auto` (Keep work moving at Act) unless a value is already stored; a stored `off` stays `off`.
-  The wizard's last step says so and links to the product's Jobs section. Existing products
-  keep their stored value.
+  The wizard's last step says so while the Backlog Runner is on, and that it can be changed
+  on the product's Automation card once live. The seed patches only `dispatch` and is audited
+  as a system `pm.project.policy` write. Existing products keep their stored value.
 
 See the [product hierarchy and maintenance rules](../README.md).
