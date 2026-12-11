@@ -11,13 +11,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
 vi.mock('@/ws/client', () => ({ useSessionSocket: () => ({ on: vi.fn(), off: vi.fn() }) }))
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 vi.mock('@/api/pm', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/pm')>()
   return { ...actual, editMapChanges: vi.fn(), abandonMapChanges: vi.fn(), rebaseMapChanges: vi.fn() }
 })
 
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { ApiRequestError } from '@/api/client'
 import {
   QK, useEditMapChanges, useAbandonMapChanges, useRebaseMapChanges, mapChangesErrorMessage,
@@ -67,7 +67,7 @@ describe('useEditMapChanges', () => {
     expect(mocked.editMapChanges).toHaveBeenCalledWith('kindash', { op: 'rename', slug: 'dictation', title: 'X' })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: QK.roadmapMap })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: QK.project('kindash') })
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 
   // All three callers (both dialogs and the links editor) render the mapped
@@ -88,8 +88,8 @@ describe('useEditMapChanges', () => {
     })
 
     await waitFor(() => expect(result.current.isError).toBe(true))
-    expect(toast.error).not.toHaveBeenCalled()
-    expect(toast.success).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
+    expect(notify.success).not.toHaveBeenCalled()
   })
 })
 
@@ -123,7 +123,7 @@ describe('useAbandonMapChanges', () => {
     })
 
     await waitFor(() => expect(result.current.isError).toBe(true))
-    expect(toast.error).toHaveBeenCalledWith('Could not abandon the map changes')
+    expect(notify.error).toHaveBeenCalledWith('Could not abandon the map changes')
   })
 })
 
@@ -156,7 +156,7 @@ describe('useRebaseMapChanges', () => {
     })
 
     await waitFor(() => expect(result.current.isError).toBe(true))
-    expect(toast.error).toHaveBeenCalledWith('PR is not behind base')
+    expect(notify.error).toHaveBeenCalledWith('PR is not behind base')
   })
 })
 

@@ -5,8 +5,8 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 import { MessageActions } from './MessageActions'
 import type { Turn } from '@/session/reducer'
 import { api, ApiRequestError } from '@/api/client'
@@ -43,7 +43,7 @@ describe('MessageActions', () => {
     render(<MessageActions turn={turn} />)
     await userEvent.click(screen.getByRole('button', { name: /^Message actions/ }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Copy as Markdown' }))
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('Copied'))
+    await waitFor(() => expect(notify.success).toHaveBeenCalledWith('Copied', { pill: true }))
     expect(writeText).toHaveBeenCalledWith('a\n\nb')
   })
 
@@ -54,8 +54,8 @@ describe('MessageActions', () => {
     render(<MessageActions turn={turn} />)
     await userEvent.click(screen.getByRole('button', { name: /^Message actions/ }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Copy as Markdown' }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't copy"))
-    expect(toast).not.toHaveBeenCalled()
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith("Couldn't copy"))
+    expect(notify.success).not.toHaveBeenCalled()
   })
 
   it('has no trigger when there is nothing to copy', () => {
@@ -111,7 +111,7 @@ describe('MessageActions — Fork from here', () => {
       atTurnId: 't1', mode: 'reply', requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     })
     // The copy is a lazy chunk: the toast follows the navigation by one import.
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('Forked — files start from the current worktree, not this message'))
+    await waitFor(() => expect(notify.success).toHaveBeenCalledWith('Forked — files start from the current worktree, not this message', { pill: true }))
     expect(localStorage.getItem(storageKey('draft.child-1'))).toBeNull()
   })
 
@@ -160,9 +160,9 @@ describe('MessageActions — Fork from here', () => {
     }))
     host(<MessageActions turn={reply1} />)
     await chooseFork(/Message actions — reply/)
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
       'Too many sessions are running — fork once one finishes'))
-    expect(toast).not.toHaveBeenCalled()
+    expect(notify.success).not.toHaveBeenCalled()
     expect(screen.queryByText(/open session/)).toBeNull()
   })
 
@@ -172,13 +172,13 @@ describe('MessageActions — Fork from here', () => {
     }))
     host(<MessageActions turn={reply1} />)
     await chooseFork(/Message actions — reply/)
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(REAUTH_MESSAGE))
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(REAUTH_MESSAGE))
   })
 
   it("falls back to the server's message for a code it does not map", async () => {
     vi.spyOn(api, 'post').mockRejectedValue(new ApiRequestError(409, { detail: 'model blocked by policy' }))
     host(<MessageActions turn={reply1} />)
     await chooseFork(/Message actions — reply/)
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('model blocked by policy'))
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith('model blocked by policy'))
   })
 })

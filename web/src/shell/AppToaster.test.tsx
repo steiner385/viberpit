@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { stubMatchMedia } from '@/test/matchMedia'
 import { AppToaster } from './AppToaster'
 import { TOAST_INSET_VARS } from './toastInsets'
 
@@ -21,25 +22,36 @@ function toasterProps(): Record<string, unknown> {
 
 type Offset = Record<'top' | 'left' | 'right' | 'bottom', string | undefined>
 
+const PHONE = '(max-width: 600px)'
+
 describe('AppToaster — placement', () => {
-  it('sits top-right, at the top of the content band', () => {
-    expect(toasterProps().position).toBe('top-right')
-  })
-
-  it('measures every edge from the band and header insets, on desktop and on a phone', () => {
+  it('desktop: bottom-left of the content band, above the dock, at most three pills', () => {
+    stubMatchMedia([])
     const props = toasterProps()
-    for (const offset of [props.offset, props.mobileOffset] as Offset[]) {
-      expect(offset.top).toContain(`var(${TOAST_INSET_VARS.top}`)
-      expect(offset.left).toContain(`var(${TOAST_INSET_VARS.left}`)
-      expect(offset.right).toContain(`var(${TOAST_INSET_VARS.right}`)
-      // Never the bottom band: NavBar, dock and bottom-sheet dialogs live there.
-      expect(offset.bottom).toBeUndefined()
-    }
+    const offset = props.offset as Offset
+    expect(props.position).toBe('bottom-left')
+    expect(offset.left).toContain(`var(${TOAST_INSET_VARS.left}`)
+    expect(offset.bottom).toContain(`var(${TOAST_INSET_VARS.bottom}`)
+    expect(props.visibleToasts).toBe(3)
+    expect(props.expand).toBe(false)
   })
 
-  it('falls back to the safe-area top when the shell (and its insets) are gone', () => {
-    const offset = toasterProps().mobileOffset as Offset
-    expect(offset.top).toMatch(/max\(.*env\(safe-area-inset-top/)
+  it('phone: a strip at the top of the band', () => {
+    stubMatchMedia([PHONE])
+    const props = toasterProps()
+    const mobile = props.mobileOffset as Offset
+    expect(props.position).toBe('top-center')
+    expect(mobile.top).toContain(`var(${TOAST_INSET_VARS.top}`)
+    expect(mobile.left).toContain(`var(${TOAST_INSET_VARS.left}`)
+    expect(mobile.right).toContain(`var(${TOAST_INSET_VARS.right}`)
+  })
+
+  it('falls back to the safe-area viewport edge when the shell (and its insets) are gone', () => {
+    stubMatchMedia([])
+    expect((toasterProps().offset as Offset).bottom).toMatch(/max\(.*env\(safe-area-inset-bottom/)
+    cleanup()
+    stubMatchMedia([PHONE])
+    expect((toasterProps().mobileOffset as Offset).top).toMatch(/max\(.*env\(safe-area-inset-top/)
   })
 
   it('offers a close button so a toast never has to be waited out', () => {

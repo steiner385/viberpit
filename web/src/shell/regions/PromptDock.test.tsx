@@ -107,14 +107,11 @@ const fakePost = vi.fn(async (path: string, body?: unknown): Promise<unknown> =>
   return {}
 })
 
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
+
 // `ApiRequestError` stays REAL: the 409 branch below narrows on `err.status`,
 // and a stubbed error class would let a broken narrowing pass.
-const toastMock = vi.hoisted(() => vi.fn())
-vi.mock('sonner', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('sonner')>()
-  return { ...actual, toast: Object.assign(toastMock, actual.toast) }
-})
-
 vi.mock('@/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/client')>()
   return {
@@ -580,7 +577,7 @@ describe('PromptDock — dispatch', () => {
 
   it('toasts why a queued session is waiting', async () => {
     const user = userEvent.setup()
-    toastMock.mockClear()
+    vi.mocked(notify.info).mockClear()
     POST_SESSIONS = async () =>
       session({
         id: 'q-1',
@@ -593,7 +590,21 @@ describe('PromptDock — dispatch', () => {
     await user.keyboard('{Enter}')
 
     await waitFor(() =>
-      expect(toastMock).toHaveBeenCalledWith(expect.stringMatching(/Queued.*M/)),
+      expect(notify.info).toHaveBeenCalledWith(expect.stringMatching(/Queued.*M/)),
+    )
+  })
+
+  it('pills the fail-open "could not verify usage" warning so it is noticed at start time', async () => {
+    const user = userEvent.setup()
+    vi.mocked(notify.warning).mockClear()
+    POST_SESSIONS = async () => session({ id: 'u-1', usageUnverified: true })
+    renderAt('/sessions')
+
+    await user.type(await screen.findByLabelText('New session prompt'), 'go')
+    await user.keyboard('{Enter}')
+
+    await waitFor(() =>
+      expect(notify.warning).toHaveBeenCalledWith(expect.stringMatching(/verify account usage/), { pill: true }),
     )
   })
 

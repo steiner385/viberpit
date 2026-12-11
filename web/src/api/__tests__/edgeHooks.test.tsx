@@ -12,13 +12,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
 vi.mock('@/ws/client', () => ({ useSessionSocket: () => ({ on: vi.fn(), off: vi.fn() }) }))
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 vi.mock('@/api/pm', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/pm')>()
   return { ...actual, deleteEdge: vi.fn(), createEdge: vi.fn() }
 })
 
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { QK, useDeleteEdge } from '@/api/hooks'
 import type { Project } from '@/api/pm'
 import * as pm from '@/api/pm'
@@ -71,7 +71,7 @@ describe('useDeleteEdge', () => {
     await act(async () => { release?.() })
 
     await waitFor(() => expect(edgeIds(qc)).toEqual(['e1', 'e2']))
-    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(notify.error).toHaveBeenCalledTimes(1)
   })
 
   it('leaves the chip gone when the delete succeeds', async () => {
@@ -85,6 +85,6 @@ describe('useDeleteEdge', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(mocked.deleteEdge).toHaveBeenCalledWith('kindash', 'e1')
     expect(edgeIds(qc)).toEqual(['e2'])
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 })

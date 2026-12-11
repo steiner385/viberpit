@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { useOnboarding, useTriage } from '@/api/hooks'
 
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 vi.mock('@/api/pm', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/pm')>()),
@@ -76,11 +76,11 @@ describe('pm hooks', () => {
   it('useSyncProject toasts on success — a 202 with no feedback read as "nothing happened"', async () => {
     const pm = await import('@/api/pm')
     vi.mocked(pm.requestProjectSync).mockResolvedValueOnce({ requested: true })
-    const { toast } = await import('sonner')
+    const { notify } = await import('@/shell/notify')
     const { useSyncProject } = await import('@/api/hooks')
     const { result } = renderHook(() => useSyncProject(), { wrapper: wrap() })
     result.current.mutate('viberpit')
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(toast.success).toHaveBeenCalledWith('Sync requested for viberpit')
+    expect(notify.success).toHaveBeenCalledWith('Sync requested for viberpit')
   })
 })

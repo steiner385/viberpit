@@ -7,8 +7,8 @@ import { api } from './client'
 import type { ArchivedSession, BatchResult } from './types'
 
 vi.mock('./client', () => ({ api: { post: vi.fn() }, ApiRequestError: class extends Error {} }))
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 
 const mk = (id: string): ArchivedSession => ({ id, name: id, account: 'a', cwd: '/x', repo: null, engine: 'claude_code', engineSessionId: null, permissionMode: 'interactive', createdAt: 'x', archivedAt: 'y' })
 
@@ -33,7 +33,7 @@ describe('useBulkUnarchiveSessions — optimistic', () => {
     vi.mocked(api.post).mockResolvedValue({ succeeded: ['a', 'b'], failed: [] } as BatchResult)
     const { result } = renderHook(() => useBulkUnarchiveSessions(), { wrapper })
     result.current.mutate(['a', 'b'])
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Restored 2'))
+    await waitFor(() => expect(notify.success).toHaveBeenCalledWith('Restored 2'))
   })
 
   it('toasts Restored <n> · <f> failed with variant error on partial failure', async () => {
@@ -42,7 +42,7 @@ describe('useBulkUnarchiveSessions — optimistic', () => {
     vi.mocked(api.post).mockResolvedValue(partialResult)
     const { result } = renderHook(() => useBulkUnarchiveSessions(), { wrapper })
     result.current.mutate(['a', 'b', 'c'])
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Restored 2 · 1 failed'))
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith('Restored 2 · 1 failed'))
   })
 })
 
@@ -80,7 +80,7 @@ describe('useBulkPermanentDeleteSessions — chunked', () => {
     vi.mocked(api.post).mockResolvedValue({ succeeded: ['a', 'b'], failed: [{ id: 'c', error: 'busy' }] } as BatchResult)
     const { result } = renderHook(() => useBulkPermanentDeleteSessions(), { wrapper })
     result.current.mutate(['a', 'b', 'c'])
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Deleted 2 · 1 failed'))
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith('Deleted 2 · 1 failed'))
   })
 
   it('counts a thrown chunk as failed and continues with later chunks', async () => {
@@ -93,7 +93,7 @@ describe('useBulkPermanentDeleteSessions — chunked', () => {
     result.current.mutate(ids)
     await waitFor(() => expect(result.current.isPending).toBe(false))
     expect(api.post).toHaveBeenCalledTimes(2)
-    expect(toast.error).toHaveBeenCalledWith('Deleted 5 · 10 failed')
+    expect(notify.error).toHaveBeenCalledWith('Deleted 5 · 10 failed')
   })
 
   it('reports progress and clears it when done', async () => {

@@ -13,7 +13,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
 vi.mock('@/ws/client', () => ({ useSessionSocket: () => ({ on: vi.fn(), off: vi.fn() }) }))
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 vi.mock('@/api/triage', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/triage')>()
   return {
@@ -33,7 +33,7 @@ vi.mock('@/api/triage', async (importOriginal) => {
   }
 })
 
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import {
   QK, useAcceptProposal, useAcceptBulk, useRejectBulk, useAcceptDecision, useRejectDecision,
   useUpdateOverlay, useUndoProposal, useDismissProposal, useDismissBulk, useRejectProposal,
@@ -91,7 +91,7 @@ describe('useAcceptProposal optimistic rollback', () => {
 
     // Once the rejection settles, the optimistic removal is rolled back.
     await waitFor(() => expect(rowIds(qc)).toEqual(['p1', 'p2']))
-    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(notify.error).toHaveBeenCalledTimes(1)
   })
 
   it('leaves the row removed when accept succeeds', async () => {
@@ -106,7 +106,7 @@ describe('useAcceptProposal optimistic rollback', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(rowIds(qc)).toEqual(['p2'])
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 
   it('forwards edits to the fetcher', async () => {
@@ -139,7 +139,7 @@ describe('useAcceptBulk', () => {
     await waitFor(() => expect(rowIds(qc)).toEqual([]))
     await act(async () => { release?.() })
     await waitFor(() => expect(rowIds(qc)).toEqual(['p1', 'p2']))
-    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(notify.error).toHaveBeenCalledTimes(1)
   })
 
   it('reports how many were accepted', async () => {
@@ -154,7 +154,7 @@ describe('useAcceptBulk', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(mocked.acceptBulk).toHaveBeenCalledWith(['p1', 'p2'])
-    expect(toast.success).toHaveBeenCalledWith('Accepted 2', expect.objectContaining({ duration: Infinity }))
+    expect(notify.success).toHaveBeenCalledWith('Accepted 2', expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) }))
     expect(rowIds(qc)).toEqual([])
   })
 })
@@ -174,7 +174,7 @@ describe('useRejectBulk', () => {
     await waitFor(() => expect(rowIds(qc)).toEqual([]))
     await act(async () => { release?.() })
     await waitFor(() => expect(rowIds(qc)).toEqual(['p1', 'p2']))
-    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(notify.error).toHaveBeenCalledTimes(1)
   })
 
   it('reports how many were rejected, with an undo that covers only the landed ids', async () => {
@@ -190,9 +190,9 @@ describe('useRejectBulk', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(mocked.rejectBulk).toHaveBeenCalledWith(['p1', 'p2'])
-    expect(toast.success).toHaveBeenCalledWith('Rejected 1', expect.objectContaining({ duration: Infinity }))
+    expect(notify.success).toHaveBeenCalledWith('Rejected 1', expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) }))
     // The toast's Undo puts back what landed — not the id the server refused.
-    const call = vi.mocked(toast.success).mock.calls.at(-1)!
+    const call = vi.mocked(notify.success).mock.calls.at(-1)!
     await act(async () => { (call[1] as unknown as { action: { onClick: () => void } }).action.onClick() })
     await waitFor(() => expect(mocked.undoProposal).toHaveBeenCalledTimes(1))
     expect(mocked.undoProposal).toHaveBeenCalledWith('p1')
@@ -207,7 +207,7 @@ describe('useRejectBulk', () => {
     const { result } = renderHook(() => useRejectBulk(), { wrapper: makeWrapper(qc) })
     await act(async () => { result.current.mutate(['p1']) })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(toast.success).not.toHaveBeenCalled()
+    expect(notify.success).not.toHaveBeenCalled()
   })
 })
 
@@ -224,8 +224,8 @@ describe('useDismissProposal', () => {
     await waitFor(() => expect(rowIds(qc)).toEqual(['p2']))
     await act(async () => { release?.() })
     await waitFor(() => expect(rowIds(qc)).toEqual(['p1', 'p2']))
-    expect(toast.error).toHaveBeenCalledTimes(1)
-    expect(toast.success).not.toHaveBeenCalled()
+    expect(notify.error).toHaveBeenCalledTimes(1)
+    expect(notify.success).not.toHaveBeenCalled()
   })
 
   it('a landed dismiss offers the same 6 s Undo through the one undo endpoint', async () => {
@@ -237,11 +237,11 @@ describe('useDismissProposal', () => {
     expect(mocked.dismissProposal).toHaveBeenCalledWith('p1')
     expect(mocked.rejectProposal).not.toHaveBeenCalled()
     expect(rowIds(qc)).toEqual(['p2'])
-    expect(toast.success).toHaveBeenCalledWith(
-      'Dismissed', expect.objectContaining({ duration: Infinity, action: expect.objectContaining({ label: 'Undo' }) }),
+    expect(notify.success).toHaveBeenCalledWith(
+      'Dismissed', expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) }),
     )
     mocked.undoProposal.mockResolvedValueOnce({ id: 'p1', status: 'pending', workItemId: 'w1', triageState: 'proposed' })
-    const call = vi.mocked(toast.success).mock.calls.at(-1)![1] as unknown as { action: { onClick: () => void } }
+    const call = vi.mocked(notify.success).mock.calls.at(-1)![1] as unknown as { action: { onClick: () => void } }
     await act(async () => { call.action.onClick() })
     expect(mocked.undoProposal).toHaveBeenCalledWith('p1')
   })
@@ -254,7 +254,7 @@ describe('useDismissProposal', () => {
     await act(async () => { await result.current.mutateAsync({ id: 'p1' }) })
     expect(mocked.rejectProposal).toHaveBeenCalledWith('p1')
     expect(mocked.dismissProposal).not.toHaveBeenCalled()
-    expect(toast.success).toHaveBeenCalledWith('Rejected', expect.anything())
+    expect(notify.success).toHaveBeenCalledWith('Rejected', expect.anything())
   })
 })
 
@@ -271,7 +271,7 @@ describe('useDismissBulk', () => {
     await waitFor(() => expect(rowIds(qc)).toEqual([]))
     await act(async () => { release?.() })
     await waitFor(() => expect(rowIds(qc)).toEqual(['p1', 'p2']))
-    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(notify.error).toHaveBeenCalledTimes(1)
   })
 
   it('reports how many were dismissed, with an undo over only the landed ids', async () => {
@@ -285,8 +285,8 @@ describe('useDismissBulk', () => {
     await act(async () => { result.current.mutate(['p1', 'p2']) })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(mocked.dismissBulk).toHaveBeenCalledWith(['p1', 'p2'])
-    expect(toast.success).toHaveBeenCalledWith('Dismissed 1', expect.objectContaining({ duration: Infinity }))
-    const call = vi.mocked(toast.success).mock.calls.at(-1)!
+    expect(notify.success).toHaveBeenCalledWith('Dismissed 1', expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) }))
+    const call = vi.mocked(notify.success).mock.calls.at(-1)!
     await act(async () => { (call[1] as unknown as { action: { onClick: () => void } }).action.onClick() })
     await waitFor(() => expect(mocked.undoProposal).toHaveBeenCalledTimes(1))
     expect(mocked.undoProposal).toHaveBeenCalledWith('p1')
@@ -299,7 +299,7 @@ describe('useDismissBulk', () => {
     const { result } = renderHook(() => useDismissBulk(), { wrapper: makeWrapper(qc) })
     await act(async () => { result.current.mutate(['p1']) })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(toast.success).not.toHaveBeenCalled()
+    expect(notify.success).not.toHaveBeenCalled()
   })
 })
 
@@ -318,7 +318,7 @@ describe('useUpdateOverlay', () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(mocked.updateOverlay).toHaveBeenCalledWith('w1', { triageState: 'classified' })
-    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(notify.error).toHaveBeenCalledTimes(1)
   })
 
   it('invalidates triage, every leaves list and the map on success — a score reorders leaves lists, a capability change moves counts on the map', async () => {
@@ -353,13 +353,13 @@ describe('undo', () => {
     const { result } = renderHook(() => useAcceptProposal(), { wrapper: makeWrapper(qc) })
     await act(async () => { await result.current.mutateAsync({ id: 'p1' }) })
 
-    expect(toast.success).toHaveBeenCalledWith(
+    expect(notify.success).toHaveBeenCalledWith(
       'Accepted',
-      expect.objectContaining({ duration: Infinity, action: expect.objectContaining({ label: 'Undo' }) }),
+      expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) }),
     )
 
     mocked.undoProposal.mockResolvedValueOnce({ id: 'p1', status: 'pending', workItemId: 'w1', triageState: 'proposed' })
-    const call = vi.mocked(toast.success).mock.calls.at(-1)![1] as unknown as { action: { onClick: () => void } }
+    const call = vi.mocked(notify.success).mock.calls.at(-1)![1] as unknown as { action: { onClick: () => void } }
     await act(async () => { call.action.onClick() })
     expect(mocked.undoProposal).toHaveBeenCalledWith('p1')
   })
@@ -375,7 +375,7 @@ describe('undo', () => {
     const { result } = renderHook(() => useAcceptBulk(), { wrapper: makeWrapper(qc) })
     await act(async () => { await result.current.mutateAsync(['p1', 'p2', 'c']) })
 
-    const call = vi.mocked(toast.success).mock.calls.at(-1)!
+    const call = vi.mocked(notify.success).mock.calls.at(-1)!
     expect(call[0]).toBe('Accepted 2')
 
     mocked.undoProposal.mockResolvedValue({ id: 'x', status: 'pending', workItemId: null, triageState: 'proposed' })
@@ -391,7 +391,7 @@ describe('undo', () => {
     await act(async () => { await result.current.mutateAsync('p1').catch(() => undefined) })
 
     expect(mocked.undoProposal).toHaveBeenCalledWith('p1')
-    expect(toast.error).toHaveBeenCalled()
+    expect(notify.error).toHaveBeenCalled()
   })
 })
 
@@ -433,7 +433,7 @@ describe('decision proposals', () => {
     expect(decisionIds(qc)).toEqual(['d2'])
     // A plain confirmation, never the `{ action: { label: 'Undo' } }` shape the
     // triage accept above carries.
-    expect(toast.success).toHaveBeenCalledWith('Decision recorded')
+    expect(notify.success).toHaveBeenCalledWith('Decision recorded')
   })
 
   it('refetches the list (rollback) and toasts once when the accept fails', async () => {
@@ -449,7 +449,7 @@ describe('decision proposals', () => {
 
     // Rollback is a refetch, not a snapshot restore (the list lives under N keys).
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: QK.decisions })
-    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(notify.error).toHaveBeenCalledTimes(1)
     // …and the global MutationCache toast stays silenced, so it is said ONCE.
     expect(qc.getMutationCache().getAll().at(-1)?.options.meta)
       .toEqual({ suppressErrorToast: true })

@@ -12,7 +12,7 @@
  * server the way `/model` does and runs the same set-model action as the effort ▾.
  */
 import { useCallback } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { useSessions, useSetFastMode } from '@/api/hooks'
 import type { SessionRuntime } from '@/session/useSessionRuntime'
 
@@ -28,7 +28,7 @@ export function useFastCommand(
     if (name !== 'fast' || !ours) { onCommand(name, args); return }
     const arg = args.trim().toLowerCase()
     const enabled = arg === '' ? !fastOn : arg === 'on' ? true : arg === 'off' ? false : null
-    if (enabled === null) { toast('Usage: /fast [on|off]'); return }
+    if (enabled === null) { notify.warning('Usage: /fast [on|off]', { pill: true }); return }
     mutate({ id: sessionId, enabled })
   }, [ours, fastOn, onCommand, mutate, sessionId])
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy } from 'lucide-react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { copyText } from '@/lib/copyText'
 import { cn } from '@/lib/utils'
 
@@ -30,7 +30,7 @@ export function CopyableBlock({ text, children, className }: Props) {
 
   async function onCopy() {
     if (!(await copyText(text))) {
-      toast.error("Couldn't copy")
+      notify.error("Couldn't copy")
       return
     }
     setCopied(true)

@@ -9,13 +9,13 @@ import { renderHook, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 const navigate = vi.fn()
 vi.mock('react-router-dom', async (orig) => ({
   ...(await orig<typeof import('react-router-dom')>()),
   useNavigate: () => navigate,
 }))
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { api } from '@/api/client'
 import type { Command } from '@/session/events'
 import type { Turn } from '@/session/reducer'
@@ -56,7 +56,7 @@ describe('useForkCommand', () => {
     const { rt, onCommand } = rtWith([{ id: 't1', role: 'assistant', blocks: [] }])
     const { result } = renderHook(() => useForkCommand(rt), { wrapper })
     act(() => result.current('fork', ''))
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('Nothing to fork yet — /fork needs a finished reply'))
+    await waitFor(() => expect(notify.warning).toHaveBeenCalledWith('Nothing to fork yet — /fork needs a finished reply', { pill: true }))
     expect(post).not.toHaveBeenCalled()
     expect(onCommand).not.toHaveBeenCalled()
   })

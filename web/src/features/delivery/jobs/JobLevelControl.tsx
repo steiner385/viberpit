@@ -2,7 +2,7 @@
 // lists what moving it would write before anything is written (spec §5.2 —
 // moving a dial writes engine modes). Shared by the list row and the detail.
 import { useState } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import type { Job, JobChanges, Rung } from '@/api/automations'
 import { useSetJobLevel } from '@/api/hooks'
 import { ConfirmDialog } from '@/ui/ConfirmDialog'
@@ -24,7 +24,7 @@ export function JobLevelControl({ job, size = 'sm' }: JobLevelControlProps) {
       const r = await setLevel.mutateAsync({ jobId: job.id, level, dryRun: true })
       setPlan({ level, changes: r.changes })
     } catch (e) {
-      toast.error(`Could not plan ${job.label}: ${(e as Error).message}`)
+      notify.error(`Could not plan ${job.label}: ${(e as Error).message}`)
     }
   }
 
@@ -32,9 +32,9 @@ export function JobLevelControl({ job, size = 'sm' }: JobLevelControlProps) {
     if (!plan) return
     try {
       const r = await setLevel.mutateAsync({ jobId: job.id, level: plan.level })
-      if (r.failures.length) toast.error(`${job.label}: could not change ${failureNames(job.engines, r.failures)}`)
+      if (r.failures.length) notify.error(`${job.label}: could not change ${failureNames(job.engines, r.failures)}`)
     } catch (e) {
-      toast.error(`Could not set ${job.label}: ${(e as Error).message}`)
+      notify.error(`Could not set ${job.label}: ${(e as Error).message}`)
     }
     setPlan(null)
   }

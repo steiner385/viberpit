@@ -2,7 +2,7 @@
 // The click asks the server for the diff (a dry run) and shows it; nothing is
 // written until Apply — one audited event server-side.
 import { useRef, useState } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import type { Job, JobChanges } from '@/api/automations'
 import { useApplyRecommended } from '@/api/hooks'
 import { Button } from '@/ui/Button'
@@ -26,16 +26,16 @@ export function UseRecommendedDialog({ jobs }: UseRecommendedDialogProps) {
       const r = await apply.mutateAsync({ dryRun: true })
       setPlan(r.changes)
     } catch (e) {
-      toast.error(`Could not plan the recommended levels: ${(e as Error).message}`)
+      notify.error(`Could not plan the recommended levels: ${(e as Error).message}`)
     }
   }
 
   async function confirm() {
     try {
       const r = await apply.mutateAsync({})
-      if (r.failures.length) toast.error(`Could not change ${failureNames(engines, r.failures)}`)
+      if (r.failures.length) notify.error(`Could not change ${failureNames(engines, r.failures)}`)
     } catch (e) {
-      toast.error(`Could not apply the recommended levels: ${(e as Error).message}`)
+      notify.error(`Could not apply the recommended levels: ${(e as Error).message}`)
     }
     setPlan(null)
   }

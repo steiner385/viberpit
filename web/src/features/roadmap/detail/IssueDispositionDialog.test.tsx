@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { IssueDispositionDialog } from './IssueDispositionDialog'
 
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 const detail = {
   id: 'w1', repo: 'o/r', number: 1, title: 'Account warning', body: '**Check credentials** <script>alert(1)</script>', state: 'open', url: 'https://github.com/o/r/issues/1', version: 'v1',

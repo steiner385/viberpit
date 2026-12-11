@@ -8,7 +8,7 @@ import type { HeldItem } from '@/api/roadmap'
 import { HeldIssueCard } from './HeldIssueCard'
 import { IssueDispositionContext } from './IssueDispositionContext'
 
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 const h = vi.hoisted(() => ({
   release: vi.fn(), approve: vi.fn(),

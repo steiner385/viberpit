@@ -6,7 +6,7 @@ import { useResumeInterrupted } from '../hooks'
 import { api } from '../client'
 
 vi.mock('../client', () => ({ api: { post: vi.fn(), get: vi.fn() }, ApiRequestError: class {} }))
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 function wrapper({ children }: { children: ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })

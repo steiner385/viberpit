@@ -18,7 +18,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { matchPath } from 'react-router-dom'
 import { Loader2 } from 'lucide-react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { cn } from '@/lib/utils'
 import type { WorktreeDiscardResult, WorktreePreflight } from '@/api/types'
 import { useDiscardWorktree, useWorktreePreflight } from '@/api/worktreeHooks'
@@ -87,22 +87,30 @@ function Refs({ refs, restore }: { refs: readonly string[]; restore: string | nu
 }
 
 /** A failure that arrives after the dialog is gone (the card unmounted mid-request)
- *  still says why, with the refs — up until dismissed when there are any. */
+ *  still says why, with the refs (pilled; plain text in the history drawer). */
 function toastFailure(f: ReturnType<typeof worktreeError>) {
   const kept = f.refs.length > 0 || f.restore !== null
-  toast.error(f.text, {
+  const historyText = kept
+    ? [f.refs.length > 0 ? `Saved: ${f.refs.join(', ')}.` : null, f.restore ? `Restore: ${f.restore}` : null]
+      .filter(Boolean).join(' ')
+    : undefined
+  notify.error(f.text, {
     description: kept ? <span className="block"><Refs refs={f.refs} restore={f.restore} /></span> : undefined,
-    duration: kept ? Infinity : 8000,
+    historyText,
+    pill: true,
   })
 }
 
-/** The page is about to leave the session, so the outcome rides a toast that stays
- *  until dismissed whenever there is something to restore. */
+/** The page is about to leave the session, so the outcome rides a pill, with a
+ *  plain-text copy in the history drawer. */
 function toastDiscarded(res: WorktreeDiscardResult) {
   const branch = res.branch ? (res.branchDeleted ? ` and branch ${res.branch}` : '') : ''
   const kept = res.branch && !res.branchDeleted ? ` Branch ${res.branch} was kept.` : ''
   const restore = res.restoreCommand
-  toast.success(`Discarded — worktree${branch} removed`, {
+  const historyText = res.recoveryRefs.length > 0
+    ? `Saved: ${res.recoveryRefs.join(', ')}.${kept}${restore ? ` Restore: ${restore}` : ''}`
+    : `Nothing needed saving.${kept}`
+  notify.success(`Discarded — worktree${branch} removed`, {
     description: (
       <span className="block space-y-1">
         {res.recoveryRefs.length > 0
@@ -110,9 +118,10 @@ function toastDiscarded(res: WorktreeDiscardResult) {
           : `Nothing needed saving.${kept}`}
       </span>
     ),
-    // Up until dismissed while there is something to restore: the toast is the only
+    // Pilled, and kept as plain text for the history drawer: this is the only
     // copy of where the work went once the page has left the session.
-    duration: restore ? Infinity : 8000,
+    historyText,
+    pill: true,
   })
 }
 

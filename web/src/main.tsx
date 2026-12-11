@@ -25,11 +25,12 @@ createRoot(document.getElementById('root')!).render(
             as outside `<ErrorBoundary>`. Both are deliberate. Outside the
             boundary, because a crash anywhere in the app tree must not unmount
             the one surface left to report it. Outside the router is safe
-            because nothing in the toast path uses a router hook: every call
-            site passes a string to `toast()` / `toast.error()`, so no toast
-            renders a `<Link>` or reads `useNavigate`. If a toast ever needs to
-            navigate, it has to move inside the router, not the other way
-            round. `AppToaster.test.tsx` pins this ordering. */}
+            because nothing in the pill path uses a router hook: every call
+            site goes through `notify`, and the pill carries only its title
+            string (and an optional action button). Rich JSX descriptions
+            render in the history drawer, which sits inside the router. If a
+            pill ever needs to navigate, it has to move inside the router, not
+            the other way round. `AppToaster.test.tsx` pins this ordering. */}
         <ErrorBoundary>
           <App />
         </ErrorBoundary>

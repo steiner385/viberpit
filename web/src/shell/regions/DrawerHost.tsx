@@ -7,6 +7,7 @@ import { useViewport } from '@/shell/useViewport'
 import { AssistantSheet } from '@/features/assistant/AssistantSheet'
 import { AssistantGestureProvider, useAssistantGestureHandle } from '@/shell/assistantGestures'
 import { HelpSheet } from './HelpSheet'
+import { NotificationsSheet } from './NotificationsSheet'
 
 /**
  * `app.drawer` — ONE `Sheet`, its content chosen by `?drawer=` (sub-spec B §4.2).
@@ -49,6 +50,7 @@ import { HelpSheet } from './HelpSheet'
 
 const DRAWERS: Record<DrawerName, { title: string; content: ReactNode }> = {
   help: { title: 'Help & Shortcuts', content: <HelpSheet /> },
+  notifications: { title: 'Notifications', content: <NotificationsSheet /> },
   assistant: { title: 'Assistant', content: <AssistantSheet /> },
 }
 

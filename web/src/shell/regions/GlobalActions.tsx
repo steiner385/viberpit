@@ -6,10 +6,11 @@ import { useAssistantNotices } from '@/api/assistant'
 import { useOpenDrawer } from '@/shell/drawerParam'
 import { useTheme, type ThemeChoice } from '@/shell/theme'
 import { NavItem } from './NavItem'
+import { NotificationsBell } from './NotificationsBell'
 
 /**
  * The shell's global actions — the controls that belong to the app rather than
- * to a section: Assistant, Help, Theme.
+ * to a section: Notifications, Assistant, Help, Theme.
  *
  * They appear in `NavRail`'s bottom cluster on tablet/desktop and in `NavBar`'s
  * More sheet on phone. This is the same reason `NavItem` exists: the list, the
@@ -67,6 +68,7 @@ export function GlobalActions({ showLabel = false, layout = 'menu' }: {
 
   return (
     <>
+      <NotificationsBell showLabel={showLabel} />
       <NavItem
         onClick={() => openDrawer('assistant')}
         icon={Sparkles}

@@ -467,8 +467,8 @@ function AppShellInner() {
   const pageHidden = listVisible && mode !== 'desktop'
 
   // The list+main wrapper is the toaster's band: below the TopBar and banners,
-  // right of the rail, left of a pushed drawer. Toasts sit at its top edge and
-  // never on the chrome around it (`shell/toastInsets.ts`).
+  // right of the rail, left of a pushed drawer. Toasts sit in its bottom-left corner
+  // and never on the chrome around it (`shell/toastInsets.ts`).
   const toastBandRef = useToastAnchor('band')
 
   // A repo/branch from the palette narrows the ACTIVE list, so that list has to

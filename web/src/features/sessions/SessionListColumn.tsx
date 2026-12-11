@@ -117,9 +117,9 @@ export function SessionListColumn({
   // The live poll is untouched either way: two queries, never merged (D4).
   const { data: archived = [] } = useArchivedSessions()
 
-  // On a phone this column IS the content band, so the scope switch is the
-  // header a toast must clear (`shell/toastInsets.ts`).
-  const clearRef = useToastAnchor('clear')
+  // Pills sit above the foot (New Session), which is the chrome at the band's
+  // bottom edge here (`shell/toastInsets.ts`).
+  const footRef = useToastAnchor('bottom')
 
   return (
     // `overflow-hidden`: this column is a stack of `shrink-0` bands around one
@@ -135,7 +135,7 @@ export function SessionListColumn({
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
       {/* Fixed head: the scope switch stays above the scroll band in both
           scopes, so switching never moves the control that switched. */}
-      <div ref={clearRef} className="shrink-0 p-2">
+      <div className="shrink-0 p-2">
         <ScopeSegment
           scope={scope}
           activeCount={state.sessions.length}
@@ -191,7 +191,7 @@ export function SessionListColumn({
           every time the column is on screen at all: `app.list` is only shown
           there with no item open, so the button was never useful on a phone. */}
       {scope === 'live' && !newSelected && (
-        <div className="shrink-0 p-2">
+        <div ref={footRef} className="shrink-0 p-2">
           <button
             type="button"
             onClick={onNew}

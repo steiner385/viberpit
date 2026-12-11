@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { Check } from 'lucide-react'
 import { useBacklogGroups, useDispatchBacklogGroup } from '@/api/hooks'
 import { dispatchStartedText, type BacklogGroup } from '@/api/automations'
@@ -92,8 +92,8 @@ export function BacklogGroupsPanel({
       const r = await dispatch.mutateAsync(group.refs)
       if (r.status === 'spawned') {
         // The new session may open on another page, so success has no
-        // reliable inline owner here — keep the toast for it.
-        toast.success(dispatchStartedText(r))
+        // reliable inline owner here — keep the notification for it.
+        notify.success(dispatchStartedText(r))
         if (r.session_id) onOpenSession?.(r.session_id)
       } else {
         setError(`Dispatch failed: ${r.status}`)

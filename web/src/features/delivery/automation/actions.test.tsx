@@ -1,7 +1,7 @@
 // web/src/features/delivery/automation/actions.test.tsx
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act, within, waitFor } from '@testing-library/react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { AutomationActions } from './actions'
 import { OUTCOME_TTL_MS } from './useActionJobs'
 
@@ -17,14 +17,14 @@ vi.mock('@/api/automations', async (orig) => ({
   ...(await orig<typeof import('@/api/automations')>()),
   fetchPrDoctorJob,
 }))
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 beforeEach(() => {
   mutateAsync.mockReset()
   fetchPrDoctorJob.mockReset()
-  vi.mocked(toast.success).mockClear()
-  vi.mocked(toast.warning).mockClear()
-  vi.mocked(toast.error).mockClear()
+  vi.mocked(notify.success).mockClear()
+  vi.mocked(notify.warning).mockClear()
+  vi.mocked(notify.error).mockClear()
 })
 afterEach(() => { vi.useRealTimers() })
 
@@ -182,8 +182,8 @@ describe('AutomationActions', () => {
       // keel#65's refusal settles first — on keel's row only, and its toast says so.
       expect(await within(rowOf(KEEL)).findByText(/not a trusted author/)).toBeInTheDocument()
       expect(within(rowOf(KINDASH)).queryByText(/not a trusted author/)).toBeNull()
-      expect(toast.warning).toHaveBeenCalledWith(
-        `${KEEL}: Not fixing: the PR's author is not a trusted author`)
+      expect(notify.warning).toHaveBeenCalledWith(
+        `${KEEL}: Not fixing: the PR's author is not a trusted author`, { pill: true })
       expect(within(rowOf(KINDASH)).getByRole('button', { name: /Queued…/ })).toBeDisabled()
 
       await act(async () => {
@@ -192,7 +192,7 @@ describe('AutomationActions', () => {
       })
       expect(within(rowOf(KINDASH)).getByText('Spawned fix session')).toBeInTheDocument()
       expect(within(rowOf(KEEL)).queryByText('Spawned fix session')).toBeNull()
-      expect(toast.success).toHaveBeenCalledWith(`${KINDASH}: Spawned fix session`)
+      expect(notify.success).toHaveBeenCalledWith(`${KINDASH}: Spawned fix session`)
     })
 
     it('still reports a job whose button a refetch removed', async () => {
@@ -215,7 +215,7 @@ describe('AutomationActions', () => {
           status: 'ready', phase: 'ready', level: 'ok', message: 'Spawned fix session' }))
       })
       expect(within(rowOf(KINDASH)).getByText('Spawned fix session')).toBeInTheDocument()
-      expect(toast.success).toHaveBeenCalledWith(`${KINDASH}: Spawned fix session`)
+      expect(notify.success).toHaveBeenCalledWith(`${KINDASH}: Spawned fix session`)
     })
 
     it('never adopts an answer about another target', async () => {
@@ -238,7 +238,7 @@ describe('AutomationActions', () => {
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'File now' })) })
       expect(screen.getByText('Could not file')).toBeInTheDocument()
       // Not a PR ref → the toast names the item by its title.
-      expect(toast.error).toHaveBeenCalledWith('a signature: Could not file')
+      expect(notify.error).toHaveBeenCalledWith('a signature: Could not file')
       await act(async () => { vi.advanceTimersByTime(OUTCOME_TTL_MS + 1) })
       expect(screen.queryByText('Could not file')).toBeNull()
     })

@@ -28,4 +28,28 @@ export default defineConfig([
     plugins: { viberpit: { rules: { 'no-raw-palette': noRawPalette } } },
     rules: { 'viberpit/no-raw-palette': 'error' },
   },
+  {
+    // Every notification goes through the facade so it lands in the bell history.
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: [
+      'src/shell/notify.ts',
+      'src/shell/AppToaster.tsx',
+      'src/shell/notify.test.ts',
+      'src/shell/AppToaster.test.tsx',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'sonner',
+              message:
+                "Use notify from '@/shell/notify' — see docs/superpowers/specs/2026-12-11-notification-bell-design.md",
+            },
+          ],
+        },
+      ],
+    },
+  },
 ])

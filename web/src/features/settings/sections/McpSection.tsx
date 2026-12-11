@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { useConfig, useLibraryMcp, useTestMcp } from '@/api/hooks'
 import { apiErrorCode } from '@/api/client'
 import type { LibraryMcpServer } from '@/api/types'
@@ -79,8 +79,8 @@ export function McpSection() {
     const params = new URLSearchParams(window.location.search)
     const signedIn = params.get('signedIn')
     const signInError = params.get('signInError')
-    if (signedIn) toast.success(`Signed in to ${signedIn} — every account and runner can use it now.`)
-    if (signInError !== null) toast.error(signInErrorMessage(signInError))
+    if (signedIn) notify.success(`Signed in to ${signedIn} — every account and runner can use it now.`)
+    if (signInError !== null) notify.error(signInErrorMessage(signInError))
     if (['pasteBack', 'signedIn', 'signInError'].some((k) => params.has(k))) {
       window.history.replaceState(window.history.state, '', window.location.pathname)
     }

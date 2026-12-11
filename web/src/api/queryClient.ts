@@ -1,6 +1,6 @@
 /**
  * queryClient — the app's single TanStack Query client, wired with a global
- * MutationCache.onError so any failed mutation surfaces a sonner error toast.
+ * MutationCache.onError so any failed mutation surfaces an error notification.
  *
  * A mutation can opt out of the global toast by setting
  * `meta: { suppressErrorToast: true }`. It should do so whenever its caller renders
@@ -8,7 +8,7 @@
  * exists for failures that have no visible owner, not as a second copy of one.
  */
 import { QueryClient, MutationCache, type Mutation } from '@tanstack/react-query'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { ApiRequestError, apiErrorCode } from '@/api/client'
 import { clientLogger } from '@/obs/logger'
 import { sessionMovingMessage } from '@/api/sessionMove'
@@ -85,7 +85,8 @@ export function handleMutationError(
   if (isDeliberateRefusal(error) || isExpectedTransientOutage(error)) clientLogger.info(`mutation: ${message}`, extra)
   else clientLogger.error(`mutation: ${message}`, extra)
   if (mutation.options.meta?.suppressErrorToast) return
-  toast.error(message)
+  const { mutationKey } = mutation.options
+  notify.error(message, { id: mutationKey === undefined ? undefined : `mutation:${JSON.stringify(mutationKey)}` })
 }
 
 /**

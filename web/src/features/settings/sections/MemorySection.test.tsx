@@ -14,8 +14,8 @@ import MemorySection from './MemorySection'
 
 // The app's MutationCache toasts a failed mutation unless it opts out; the
 // section says every save failure inline, so it must opt out.
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 
 const COPY = 'Applies to new sessions. Running sessions keep the instructions they started with.'
 const PROPAGATION = 'Sessions on other hosts can take up to 10 minutes to see this change'
@@ -33,7 +33,7 @@ afterEach(() => { appQueryClient.clear() })
 
 beforeEach(() => {
   vi.restoreAllMocks()
-  vi.mocked(toast.error).mockClear()
+  vi.mocked(notify.error).mockClear()
   getReply = { status: 200, body: { text: '# Mine\n', etag: 'e1', exists: true } }
   putReplies = []
   fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (_url, init) => {
@@ -185,7 +185,7 @@ describe('MemorySection', () => {
     await userEvent.type(editor(), 'y')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByText(inline)).toBeInTheDocument()
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 
   it('a missing file shows an empty editor and Save creates it', async () => {

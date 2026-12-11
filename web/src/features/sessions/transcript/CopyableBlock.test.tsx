@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { CopyableBlock } from './CopyableBlock'
 import { BashResult } from './BashResult'
 import { GenericResult } from './GenericResult'
 import { MarkdownDoc } from './MarkdownDoc'
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 describe('CopyableBlock', () => {
   beforeEach(() => {
@@ -28,7 +28,7 @@ describe('CopyableBlock', () => {
     document.execCommand = vi.fn().mockReturnValue(false)
     render(<CopyableBlock text="x"><pre>x</pre></CopyableBlock>)
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't copy"))
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith("Couldn't copy"))
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
   })
 

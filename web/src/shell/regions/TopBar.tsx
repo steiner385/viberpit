@@ -3,10 +3,11 @@ import { BrandMark, Wordmark } from '@/shell/BrandMark'
 import { useAssistantNotices } from '@/api/assistant'
 import { useOpenDrawer } from '@/shell/drawerParam'
 import { NavItem } from './NavItem'
+import { NotificationsBell } from './NotificationsBell'
 
 /**
- * `app.rail` on phone, top half: brand on the left, Assistant and Help on the
- * right. Pairs with `NavBar` (see its note on why `app.rail` appears twice on
+ * `app.rail` on phone, top half: brand on the left, Notifications, Assistant
+ * and Help on the right. Pairs with `NavBar` (see its note on why `app.rail` appears twice on
  * phone and what `data-rail` is for).
  *
  * It deliberately renders NO `h1`. The page title is the page's own `h1`, owned
@@ -39,6 +40,7 @@ export function TopBar() {
       <BrandMark size={22} />
       <Wordmark className="text-base font-bold tracking-tight" />
       <div className="flex-1" />
+      <NotificationsBell />
       <NavItem
         onClick={() => openDrawer('assistant')}
         icon={Sparkles}

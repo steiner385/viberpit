@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { DispatchBar, type DispatchRequest } from '@/features/sessions/list/DispatchBar'
 import { DispatchError } from '@/features/sessions/list/dispatchError'
 import { SessionComposer } from '@/features/sessions/composer/SessionComposer'
@@ -19,6 +19,7 @@ import { isPendingSessionId } from '@/lib/pendingSessions'
 import { NAV_BY_ID } from '@/shell/navDefs'
 import { useOpenSessionId } from '@/shell/openSessionId'
 import { useComposerAttachRegistration, usePromptRowMenusRegistration } from '@/shell/sessionGestures'
+import { useToastAnchor } from '@/shell/toastInsets'
 import { sessionOpenState } from '@/session/sessionNavState'
 import type { SessionListState } from '@/features/sessions/useSessionListState'
 import { createSessionFailureMessage, describeCreateSessionFailure } from '@/features/sessions/createSessionFailure'
@@ -120,6 +121,8 @@ export interface PromptDockProps {
  */
 export function PromptDock(props: PromptDockProps) {
   const openSessionId = useOpenSessionId()
+  // Toast pills sit above the dock (`shell/toastInsets.ts`).
+  const dockRef = useToastAnchor('bottom')
   return (
     // `tiny:` (index.css, #3561): at 400% zoom the dock would keep ~165px and
     // leave the list 8px. Capped, it scrolls internally and stays reachable.
@@ -127,7 +130,7 @@ export function PromptDock(props: PromptDockProps) {
     // bar's last row (pickers sit above it), so a top-anchored cap showed the
     // pickers and hid the textarea below the fold (short-viewport.spec.ts,
     // 852×240). Its only child, so the visual order is unchanged.
-    <div data-region="app.dock" className="shrink-0 tiny:flex tiny:max-h-[34vh] tiny:flex-col-reverse tiny:overflow-y-auto">
+    <div ref={dockRef} data-region="app.dock" className="shrink-0 tiny:flex tiny:max-h-[34vh] tiny:flex-col-reverse tiny:overflow-y-auto">
       {openSessionId ? <LiveComposer /> : <NewSessionBar {...props} />}
     </div>
   )
@@ -275,10 +278,10 @@ function NewSessionBar({
           onSuccess: (session) => {
             if (repo) setLastRepo(repo)
             if (session.usageUnverified) {
-              toast("Couldn't verify account usage — started anyway.")
+              notify.warning("Couldn't verify account usage — started anyway.", { pill: true })
             }
             if (session.status === 'queued') {
-              toast(`Queued — ${session.queueStallReason?.message ?? 'waiting for capacity. Use Start now in the queue to override.'}`)
+              notify.info(`Queued — ${session.queueStallReason?.message ?? 'waiting for capacity. Use Start now in the queue to override.'}`)
             }
             openSession(session.id, initialPrompt)
             resolve()

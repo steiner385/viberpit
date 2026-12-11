@@ -7,7 +7,7 @@ import { QK, useUpdateProductPolicy } from '@/api/hooks'
 import type { Project } from '@/api/pm'
 
 vi.mock('@/ws/client', () => ({ useSessionSocket: () => ({ on: vi.fn(), off: vi.fn() }) }))
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 beforeEach(() => vi.restoreAllMocks())
 

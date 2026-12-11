@@ -11,8 +11,8 @@ import { render, renderHook, screen, waitFor, act } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 import { api, ApiRequestError } from '@/api/client'
 import type { RewindResult } from '@/api/hooks'
 import type { Turn } from '@/session/reducer'
@@ -111,7 +111,7 @@ describe('Rewind to here', () => {
     mockApi({ preview: new ApiRequestError(409, { detail: { code: 'REWIND_SPLITS_TOOL_CALL', message: 'server text' } }) })
     host(<MessageActions turn={prompt} />)
     await choose('Rewind to here')
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
       "Can't rewind here — it would split a tool call from its result"))
     expect(screen.queryByRole('dialog')).toBeNull()
   })
@@ -122,7 +122,7 @@ describe('Rewind to here', () => {
     await choose('Rewind to here')
     await screen.findByText('src/a.ts')
     await userEvent.click(screen.getByRole('button', { name: 'Rewind' }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
       'Too many changed files to back up for undo, so nothing was rewound'))
   })
 
@@ -130,7 +130,7 @@ describe('Rewind to here', () => {
     mockApi({ preview: new ApiRequestError(409, { detail: { code: 'SOMETHING_NEW', message: 'server text' } }) })
     host(<MessageActions turn={prompt} />)
     await choose('Rewind to here')
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('server text'))
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith('server text'))
   })
 })
 
@@ -230,22 +230,22 @@ describe('the rewind divider', () => {
     expect(await screen.findByText('Rewound — 2 files restored')).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Undo rewind' }))
     expect(post).toHaveBeenCalledWith('/sessions/s1/rewind/undo', { rewindId: 'r1' })
-    expect(toast).not.toHaveBeenCalled()
+    expect(notify.warning).not.toHaveBeenCalled()
   })
 
   it('lists the paths an undo left alone', async () => {
     vi.spyOn(api, 'post').mockResolvedValue({ ok: true, skipped: ['link/a.txt', 'b.txt'] })
     host(<RewindDividerSlot marker={marker} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Undo rewind' }))
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(
-      'Rewind undone — these files were left as they are: link/a.txt, b.txt'))
+    await waitFor(() => expect(notify.warning).toHaveBeenCalledWith(
+      'Rewind undone — these files were left as they are: link/a.txt, b.txt', { pill: true }))
   })
 
   it('an expired undo says so and drops the divider', async () => {
     vi.spyOn(api, 'post').mockRejectedValue(new ApiRequestError(409, { detail: { code: 'REWIND_UNDO_EXPIRED', message: 'x' } }))
     host(<RewindDividerSlot marker={marker} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Undo rewind' }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
       "This rewind can't be undone any more — a message was sent since"))
     expect(onExpired).toHaveBeenCalledWith('r1')
   })
@@ -255,7 +255,7 @@ describe('the rewind divider', () => {
       code: 'REWIND_FAILED', message: 'x', failed: ['src/a.ts', 'src/b.ts'] } }))
     host(<RewindDividerSlot marker={marker} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Undo rewind' }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
       "Couldn't finish undoing — your backup is kept; try Undo again. Not restored: src/a.ts, src/b.ts"))
     expect(onExpired).not.toHaveBeenCalled()
   })
@@ -299,7 +299,7 @@ describe('useRewind(sessionId).start — the export Rewind & retry reuses', () =
     act(() => { void rewind!.start(prompt, { edit: false }) })
     await screen.findByText('src/a.ts')
     await userEvent.click(screen.getByRole('button', { name: 'Rewind' }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
       "Couldn't finish the rewind — some files may not have been restored"))
   })
 

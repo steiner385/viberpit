@@ -4,7 +4,7 @@
 // map-changes branch and PR on the first edit and appends to it after that; the
 // new capability is proposed until that PR merges.
 import { useRef, useState } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import type { ProductNode } from '@/api/roadmap'
 import type { MapChangeInput } from '@/api/pm'
 import { useEditMapChanges, mapChangesErrorMessage } from '@/api/hooks'
@@ -71,8 +71,8 @@ export function NewCapabilityDialog({ product, open, onClose, parentSlug }: {
     // R8c-10: it does NOT navigate to the new capability. The commit lands at
     // once, but the MAP only learns about it on the next pm-sync pass, so its
     // page would show "Not found — may have been renamed" for that whole window
-    // and a retry would 422 `slug_taken`. The toast says where it went instead.
-    toast.success(
+    // and a retry would 422 `slug_taken`. The notification says where it went instead.
+    notify.success(
       `Added "${trimmedTitle}" — it appears on the map at the next sync, in PR #${result.pointer.prNumber ?? '…'}`,
     )
   }
