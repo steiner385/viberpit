@@ -58,6 +58,9 @@ vi.mock('@/api/client', async (importOriginal) => {
           return { defaultPermissionMode: 'interactive', thinkingCollapsed: false, repoRoot: null }
         }
         if (path === '/daemon/health') return { available: true }
+        // The Files tab's listing is an object; `[]` crashed `FileList` into the
+        // route error boundary, and that detour timed the Files-tab case out on CI.
+        if (/^\/sessions\/[^/]+\/files\?/.test(path)) return { files: [], truncated: false }
         return []
       }),
       post: vi.fn(async () => ({})),

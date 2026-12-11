@@ -77,6 +77,29 @@ export const SEED_PIPELINE = {
   repos: [{ repo: 'demo-org/demo-repo', hasDeploy: false, prs: [], queue: null }],
 } as const
 
+/**
+ * One job dial for Delivery's default Jobs view (#3738), so the route renders its
+ * level select and Use recommended rather than an empty state: the gates measure
+ * the page a user actually lands on. Shape: `Job` in `src/api/automations.ts`
+ * (kept inline: Playwright's transform cannot resolve the `@/` alias).
+ */
+export const SEED_JOBS = [{
+  id: 'prs',
+  label: 'Land PRs',
+  promise: 'Keep PRs green and mergeable; watch CI and deploys.',
+  rung: 'Watch',
+  available: ['Off', 'Watch', 'Suggest', 'Act'],
+  custom: [],
+  heldBack: ['Merging waits for you'],
+  engines: [{
+    id: 'pr-doctor', name: 'PR doctor', mode: 'observe', rung: 'Watch',
+    recommendedMode: 'observe', recommendedRung: 'Watch', custom: false,
+    rungs: { off: 'Off', observe: 'Watch', propose: 'Suggest', auto: 'Act' },
+  }],
+  lastAction: null,
+  needsYou: null,
+}] as const
+
 type Json = unknown
 /** Per-path response overrides; a path not listed falls through to the seeded default. */
 export type SeedOverrides = Record<string, Json>
@@ -103,6 +126,7 @@ function seededResponse(path: string, overrides: SeedOverrides): Json {
     case '/api/x11/metrics': return { enabled: false }
     case '/api/deploy/status':
       return { pending: null, deploy: { running: false, phases: {}, error: null, warnings: [], targetSha: '' } }
+    case '/api/automations/jobs': return SEED_JOBS
     case '/api/github/repos': return [{ nameWithOwner: 'demo-org/demo-repo', defaultBranch: 'main' }]
     // One installed plugin: Settings › Plugins renders its enable control (`ui/Switch`).
     case '/api/library/plugins':

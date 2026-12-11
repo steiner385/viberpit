@@ -386,7 +386,9 @@ const FORWARD_END: Record<Route['name'], string> = {
  * the Sections rail (left), the list column, then the page; on a phone the top
  * bar, the list or the page, then the Sections bar at the bottom. Sessions ends
  * back in its list — that is list mode, the loop pinned in `FORWARD_END`. A list
- * screen's own landmarks (scope nav, search) name the innermost one.
+ * screen's own landmarks (scope nav, search) name the innermost one. Delivery
+ * opens on its Jobs view, whose `Jobs | All engines` segment stands where the
+ * engine list's search does (#3738).
  */
 const SECTIONS = 'navigation "Sections"'
 const LANDMARK_ORDER: Record<'desktop' | 'phone', Record<Route['name'], string[]>> = {
@@ -394,14 +396,14 @@ const LANDMARK_ORDER: Record<'desktop' | 'phone', Record<Route['name'], string[]
     Sessions: [SECTIONS, 'navigation "Session scope"', 'search', 'complementary "Sessions"', 'main', 'complementary "Sessions"'],
     Pipeline: [SECTIONS, 'main'],
     Roadmap: [SECTIONS, 'navigation "Roadmap scope"', 'search', 'complementary "Roadmap"', 'main'],
-    Delivery: [SECTIONS, 'navigation "Delivery scope"', 'search', 'complementary "Delivery"', 'main'],
+    Delivery: [SECTIONS, 'navigation "Delivery scope"', 'navigation "Automations view"', 'complementary "Delivery"', 'main'],
     Settings: [SECTIONS, 'navigation "Settings sections"', 'main', 'region "General"', 'region "Always-allow rules"'],
   },
   phone: {
     Sessions: ['banner', 'navigation "Session scope"', 'search', 'complementary "Sessions"', 'main', 'complementary "Sessions"'],
     Pipeline: ['banner', 'main', SECTIONS],
     Roadmap: ['banner', 'main', SECTIONS],
-    Delivery: ['banner', 'navigation "Delivery scope"', 'search', SECTIONS],
+    Delivery: ['banner', 'navigation "Delivery scope"', 'navigation "Automations view"', 'complementary "Delivery"', SECTIONS],
     Settings: ['banner', 'main', 'region "General"', 'region "Always-allow rules"', SECTIONS],
   },
 }
