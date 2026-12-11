@@ -41,7 +41,7 @@ class PrDoctor:
     # automation's own `engine` config opt-in (default "claude").
     engine_policy: EnginePolicy = EnginePolicy.CODEX_ALLOWED
     config_schema = [
-        ConfigField(key="enabled_repos", label="Repositories",
+        ConfigField(key="enabled_repos", essential=True, label="Repositories",
                     type="repo-multiselect", default=[],
                     help="Limit to these repos (empty = all managed repos)."),
         ConfigField(key="max_attempts", label="Max fix attempts", type="int", default=3,
@@ -54,7 +54,7 @@ class PrDoctor:
                     type="bool", default=True,
                     help="Mechanical, safe — update-branch triggers fresh CI so GitHub "
                          "re-enqueues an armed PR that was silently dropped from the queue."),
-        ConfigField(key="auto_fix_failing_ci", label="Auto-fix failing CI",
+        ConfigField(key="auto_fix_failing_ci", essential=True, label="Auto-fix failing CI",
                     type="bool", default=True, help="Spawns a session to fix failing CI jobs."),
         ConfigField(key="auto_rerun_stuck_checks", label="Auto-re-run stuck checks",
                     type="bool", default=True,
@@ -83,7 +83,7 @@ class PrDoctor:
                     help="Spawns a session to address @claude fix directives on Initiative PRs "
                          "(REVIEW.md policy, Phase 4 #806). The fix agent cannot approve the PR "
                          "— separation of duties applies."),
-        ConfigField(key="default_model", label="Session model", type="enum",
+        ConfigField(key="default_model", essential=True, label="Session model", type="enum",
                     default="auto", choices=AUTOMATION_MODEL_CHOICES,
                     help="Model for spawned fix/consolidation sessions. 'auto' "
                          "assesses each job's complexity and picks a tier; "

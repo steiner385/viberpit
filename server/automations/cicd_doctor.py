@@ -89,9 +89,9 @@ class CicdDoctor:
     # reviewable one-line change gated on its acceptance suite passing.
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY
     config_schema = [
-        ConfigField(key="enabled_repos", label="Repositories", type="repo-multiselect",
+        ConfigField(key="enabled_repos", essential=True, label="Repositories", type="repo-multiselect",
                     default=[], help="Limit to these repos (empty = all managed repos)."),
-        ConfigField(key="file_issues", label="File GitHub issues", type="bool", default=True,
+        ConfigField(key="file_issues", essential=True, label="File GitHub issues", type="bool", default=True,
                     help="Actionable findings become ci-doctor labeled issues."),
         ConfigField(key="min_window_days", label="Graduation window (days)", type="int",
                     default=21,
@@ -148,7 +148,7 @@ class CicdDoctor:
                     help="Correct mode: dispatch one fix session per braking incident."),
         ConfigField(key="systemic_brake", label="Brake the queue", type="bool", default=True,
                     help="Correct mode: set the issue-borne merge-queue brake."),
-        ConfigField(key="systemic_max_fix_sessions_per_day",
+        ConfigField(key="systemic_max_fix_sessions_per_day", essential=True,
                     label="Max fix sessions per day", type="int", default=3, min=0,
                     help="Per-repo daily cap on fix sessions (systemic and red default "
                          "branch together)."),

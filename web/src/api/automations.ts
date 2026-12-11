@@ -51,6 +51,8 @@ export interface ConfigField {
   deprecated?: boolean
   /** null is a legal stored value (blank = unlimited). Optional so older fixtures still compile. */
   nullable?: boolean
+  /** One of the few dials shown first; the rest fold under Advanced. Optional so older fixtures still compile. */
+  essential?: boolean
 }
 
 export interface Automation {

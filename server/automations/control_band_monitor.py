@@ -136,9 +136,9 @@ class ControlBandMonitor:
     config_schema = [
         ConfigField("enabled_repos", "Repositories", "repo-multiselect", [],
                     help="Restrict the bands.yaml metrics to these repositories. "
-                         "Empty means every repository the policy names."),
+                         "Empty means every repository the policy names.", essential=True),
         ConfigField("max_diagnoses_per_day", "Max diagnosis sessions / day", "int", 3,
-                    help="Safety cap on 2σ read-only diagnosis sessions per rolling 24h."),
+                    help="Safety cap on 2σ read-only diagnosis sessions per rolling 24h.", essential=True),
         ConfigField("max_open_incidents", "Max incidents queued for intake", "int", 3,
                     help="Ceiling on triage items simultaneously queued for SDLC "
                          "Intake. A metric storm must not open a dozen intent PRs."),
@@ -146,7 +146,7 @@ class ControlBandMonitor:
                     choices=list(AUTOMATION_MODEL_CHOICES),
                     help="Model for spawned 2σ diagnosis sessions. 'default' uses "
                          "the account's default model; 'auto' assesses each "
-                         "breach's complexity and picks a tier."),
+                         "breach's complexity and picks a tier.", essential=True),
     ]
 
     def status(self, ctx: Any) -> AutomationStatus:

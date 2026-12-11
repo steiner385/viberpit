@@ -127,7 +127,7 @@ class GhReconcile:
                     "loudly; nothing is applied for it, and the other products still run. Board "
                     "field bootstrap runs first and is not capped, but only while migrate is on: "
                     "up to three bounded mutations per product (create Score, create Stage, "
-                    "extend Status options) may apply before this cap is evaluated."),
+                    "extend Status options) may apply before this cap is evaluated.", essential=True),
         ConfigField("migrate_cap", "Blast cap while migrate is on", "int", 500,
                     "Used instead of the normal cap (and likewise per product) for the one-time "
                     "migration run."),
@@ -136,7 +136,7 @@ class GhReconcile:
                     "Status options with the spec vocabulary) — the ONLY mode that edits board "
                     "schema. With it off, a board still missing a field or Status option parks "
                     "instead of being repaired. Turn off once the status card has shown "
-                    "0 planned for two consecutive ticks."),
+                    "0 planned for two consecutive ticks.", essential=True),
         ConfigField("min_rate_remaining", "Minimum GraphQL budget", "int", 500,
                     "Skip the cycle when the GraphQL rateLimit.remaining is below this."),
     ]

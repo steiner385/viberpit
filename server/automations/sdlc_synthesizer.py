@@ -247,7 +247,7 @@ class SdlcSynthesizer:
     # comment for the three gates that still ship off.
     engine_policy: EnginePolicy = EnginePolicy.CODEX_ALLOWED
     config_schema = [
-        ConfigField(key="default_model", label="Model", type="enum",
+        ConfigField(key="default_model", essential=True, label="Model", type="enum",
                     default="default", choices=list(AUTOMATION_MODEL_CHOICES),
                     help="Model for spawned spec/plan/decompose sessions "
                          "('auto' assesses per task)."),

@@ -117,7 +117,7 @@ class PmSync:
     config_schema = [
         ConfigField("min_sync_interval_s", "Min sync interval (s)", "int", 300,
                     help="A repo is re-synced no more often than this unless "
-                         "sync-now is requested."),
+                         "sync-now is requested.", essential=True),
         ConfigField("projects_sync_interval_s", "Projects v2 sync interval (s)",
                     "int", 300,
                     help="The Projects v2 + issue-relations mirror pass runs no "

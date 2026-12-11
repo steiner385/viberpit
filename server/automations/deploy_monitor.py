@@ -55,7 +55,7 @@ class DeployMonitor:
     modes: tuple[str, ...] = ("off", "watch", "file")
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY  # never spawns a session
     config_schema = [
-        ConfigField(key="enabled_repos", label="Repositories", type="repo-multiselect",
+        ConfigField(key="enabled_repos", essential=True, label="Repositories", type="repo-multiselect",
                     default=[], help="Limit to these repos (empty = all managed repos)."),
         ConfigField(key="all_envs", label="Watch every environment", type="bool", default=False,
                     help="Also watch environments that are not qa / prod / admin "
@@ -67,7 +67,7 @@ class DeployMonitor:
                     min=1, help="A deployment still in progress this long is an incident."),
         ConfigField(key="comment_every_h", label="Recurrence comment gap (hours)", type="int",
                     default=6, min=1),
-        ConfigField(key="daily_cap", label="New issues per day", type="int", default=10, min=0),
+        ConfigField(key="daily_cap", essential=True, label="New issues per day", type="int", default=10, min=0),
     ]
 
     def status(self, ctx: Any) -> AutomationStatus:

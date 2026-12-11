@@ -335,7 +335,7 @@ class BacklogRunner:
     # this automation's own `engine` config opt-in (default "claude").
     engine_policy: EnginePolicy = EnginePolicy.CODEX_ALLOWED
     config_schema = [
-        ConfigField(key="selection_strategy", label="Repo selection strategy",
+        ConfigField(key="selection_strategy", essential=True, label="Repo selection strategy",
                     type="enum", default="balanced",
                     choices=list(SELECTION_STRATEGIES),
                     help="How a freed slot chooses among the repos of the products "
@@ -344,7 +344,7 @@ class BacklogRunner:
                          "Delivery → Capacity; unranked products last, oldest first). "
                          "'concurrency-cap': "
                          "never exceed a product's pin."),
-        ConfigField(key="max_concurrent", label="Runner ceiling", type="int", default=1,
+        ConfigField(key="max_concurrent", essential=True, label="Runner ceiling", type="int", default=1,
                     help="Most sessions the Backlog Runner may hold at once, across every product, "
                          "including proposals awaiting approval. A share of the global cap; quota "
                          "(push level) and the governor lower it, never raise it.",
@@ -352,7 +352,7 @@ class BacklogRunner:
         ConfigField(key="max_spawns_per_day", label="Daily budget", type="int", default=10,
                     help="Circuit-breaker: pause spawning past this many sessions per day.",
                     surface="capacity"),
-        ConfigField(key="max_issues_per_pr", label="Max issues per PR", type="int", default=1,
+        ConfigField(key="max_issues_per_pr", essential=True, label="Max issues per PR", type="int", default=1,
                     help="Bundle up to this many related issues into one PR. The "
                          "background grouping optimizer treats this as a hard cap, "
                          "not a target — only genuinely related issues share a PR."),

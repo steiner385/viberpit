@@ -149,13 +149,13 @@ class DecisionEscalation:
                     type="int", default=1, min=0,
                     help="A product with this many or fewer dispatchable items while anything "
                          "is held is starving."),
-        ConfigField(key="hold_age_hours", label="Escalate a hold older than (hours)", type="int",
+        ConfigField(key="hold_age_hours", essential=True, label="Escalate a hold older than (hours)", type="int",
                     default=48, min=1),
         ConfigField(key="downstream_threshold", label="Escalate when a hold blocks at least",
                     type="int", default=3, min=1),
         ConfigField(key="repeat_hours", label="Repeat an unchanged digest after (hours)",
                     type="int", default=24, min=1),
-        ConfigField(key="products", label="Products", type="string-list", default=[],
+        ConfigField(key="products", essential=True, label="Products", type="string-list", default=[],
                     help="Limit to these product slugs (empty = every product with dispatch on)."),
     ]
 

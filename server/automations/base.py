@@ -43,12 +43,16 @@ class ConfigField:
     # the generic editors never render it and the Capacity table hard-codes
     # blank = null (``parsePipelineCap``).
     nullable: bool = False
+    #: One of the (at most three) dials an owner tunes most; the Config tab
+    #: shows these first and folds the rest under "Advanced". Presentation
+    #: only: never validated, stored or read by an engine loop.
+    essential: bool = False
 
     def to_dict(self) -> dict:
         return {"key": self.key, "label": self.label, "type": self.type,
                 "default": self.default, "help": self.help, "choices": self.choices,
                 "min": self.min, "surface": self.surface, "deprecated": self.deprecated,
-                "nullable": self.nullable}
+                "nullable": self.nullable, "essential": self.essential}
 
 
 ConfigSchema = list[ConfigField]

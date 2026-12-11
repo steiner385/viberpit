@@ -72,16 +72,16 @@ class SessionFeedbackFiler:
     # fail-closed default costs nothing; declared explicitly like its siblings.
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY
     config_schema = [
-        ConfigField(key="target_repo", label="Target repository", type="string",
+        ConfigField(key="target_repo", essential=True, label="Target repository", type="string",
                     default="steiner385/viberpit",
                     help="Where reports are filed — this project's own backlog."),
         ConfigField(key="label", label="Issue label", type="string", default=LABEL,
                     help="Applied to every filed issue; created in the repo if absent."),
-        ConfigField(key="daily_cap", label="New issues per day", type="int", default=20,
+        ConfigField(key="daily_cap", essential=True, label="New issues per day", type="int", default=20,
                     min=0,
                     help="Across all sessions, per UTC day. Comments on an existing "
                          "issue do not count."),
-        ConfigField(key="min_impact", label="Minimum impact to file", type="enum",
+        ConfigField(key="min_impact", essential=True, label="Minimum impact to file", type="enum",
                     default="minor", choices=list(IMPACT_ORDER),
                     help="Reports below this stay visible as pending, but are not filed."),
         ConfigField(key="llm_clustering", label="Group the inbox with a model", type="bool",

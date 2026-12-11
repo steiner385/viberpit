@@ -167,3 +167,26 @@ def test_job_states_are_in_job_order_and_all_off_reads_off():
     states = job_states(_rows())
     assert [s.job for s in states] == jobs_in_order()
     assert all(s.rung is Rung.OFF and s.custom == [] and s.held_back == [] for s in states)
+
+
+def test_essentials_at_most_three():
+    from server.automations.product_policy import PRODUCT_POLICY_SCHEMA
+    schemas = {a.id: a.config_schema for a in registry.all()}
+    schemas["product-policy"] = PRODUCT_POLICY_SCHEMA
+    for sid, schema in schemas.items():
+        n = sum(1 for f in schema if f.essential)
+        assert n <= 3, f"{sid} has {n} essential fields"
+    assert any(f.essential for s in schemas.values() for f in s)
+
+
+def test_essential_flag_serialized():
+    from server.automations.base import ConfigField
+    assert ConfigField("k", "K", "int", 1).to_dict()["essential"] is False
+    assert ConfigField("k", "K", "int", 1, essential=True).to_dict()["essential"] is True
+
+
+def test_essentials_are_visible_editable_fields():
+    for a in registry.all():
+        for f in a.config_schema:
+            if f.essential:
+                assert not f.deprecated, f"{a.id}.{f.key}"
