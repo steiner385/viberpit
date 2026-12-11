@@ -3,6 +3,7 @@ import { BrandMark, Wordmark } from '@/shell/BrandMark'
 import { useAssistantNotices } from '@/api/assistant'
 import { useOpenDrawer } from '@/shell/drawerParam'
 import { NavItem } from './NavItem'
+import { NotificationsBell } from './NotificationsBell'
 
 /**
  * `app.rail` on phone, top half: brand on the left, Assistant and Help on the
@@ -39,6 +40,7 @@ export function TopBar() {
       <BrandMark size={22} />
       <Wordmark className="text-base font-bold tracking-tight" />
       <div className="flex-1" />
+      <NotificationsBell />
       <NavItem
         onClick={() => openDrawer('assistant')}
         icon={Sparkles}

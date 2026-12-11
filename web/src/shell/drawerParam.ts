@@ -23,7 +23,7 @@ export const DRAWER_PARAM = 'drawer'
 
 /** Every drawer `DrawerHost` can render. `DrawerName` is derived from it, so the
  *  runtime validator and the type cannot disagree about what is a drawer. */
-export const DRAWER_NAMES = ['assistant', 'help'] as const
+export const DRAWER_NAMES = ['assistant', 'help', 'notifications'] as const
 
 export type DrawerName = (typeof DRAWER_NAMES)[number]
 
