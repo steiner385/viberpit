@@ -185,3 +185,21 @@ def test_a_stored_row_carrying_a_retired_key_still_loads_its_settings(tmp_path):
         assert "eligible_label" not in config
         assert "enabled_repos" not in config
     asyncio.run(run())
+
+
+def test_an_explicit_off_mode_on_an_enabled_row_means_off(tmp_path):
+    """The UI offers ``off`` in the mode select and PATCHes ``{mode: "off"}`` while leaving
+    ``enabled`` True; the API reports that engine paused. The loop must agree: only a NULL
+    mode takes ``default_mode`` — an explicit ``off`` stays ``off``."""
+    async def run():
+        await _init_db(tmp_path)
+        orch = _bare_orch()
+        await _set_row("archive-audit", enabled=True, mode="off")
+        assert (await orch._archaudit_read_config())[0] == "off"
+        await _set_row("cicd-doctor", enabled=True, mode="off")
+        assert (await orch._cicd_read_config())[0] == "off"
+        await _set_row("archive-audit", enabled=True, mode=None)
+        assert (await orch._archaudit_read_config())[0] == "propose"    # NULL: unchanged
+        await _set_row("archive-audit", enabled=False, mode="off")
+        assert (await orch._archaudit_read_config())[0] == "off"
+    asyncio.run(run())

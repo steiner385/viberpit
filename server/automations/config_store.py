@@ -12,12 +12,15 @@ half-trusted settings, because for several of these loops "act" means writing to
 
 Mode resolution differs between automations, so it stays explicit rather than inferred:
 
+* An explicit stored ``off`` (after retired-mode mapping) is ``off`` for every automation,
+  whatever its ``default_mode`` — the UI offers "off" in the mode select and leaves the row
+  enabled, and the API reports that engine paused, so the loop must not keep acting.
 * Multi-mode automations (``propose``/``auto``, ``dry_run``/``apply``) require the row to
-  name one of them; an enabled row with no mode is ``off``.
+  name one of them; an enabled row with no mode is ``off``, and so is an unknown mode.
 * Two-mode automations (off + one active mode) hide the mode ``<select>`` in the UI, so
   their toggle enables the row with ``mode`` left NULL. They pass ``default_mode`` to
-  resolve that to the active mode — without it an enabled row would be stuck ``off``
-  forever.
+  resolve that NULL (and only NULL) to the active mode — without it an enabled row would
+  be stuck ``off`` forever.
 """
 from __future__ import annotations
 
@@ -51,7 +54,7 @@ async def read_automation_config(automation: Any, *,
     backlog for two days.
 
     *modes* are the active (non-``off``) modes the row may carry. *default_mode* is the
-    mode an ENABLED row with no explicit mode resolves to — leave it ``None`` for
+    mode an ENABLED row with a NULL mode resolves to — leave it ``None`` for
     automations whose UI always writes an explicit mode.
     """
     from .engine_policy import effective_config_schema
@@ -80,9 +83,13 @@ async def read_automation_config(automation: Any, *,
     if not enabled:
         return "off", config
     mode = retired_modes_of(automation).get(mode, mode) if mode is not None else None
+    if mode == "off":  # an explicit off is the operator's answer, not a missing mode
+        return "off", config
     if mode is not None and mode in modes:
         return mode, config
-    return default_mode or "off", config
+    if mode is None:
+        return default_mode or "off", config
+    return "off", config  # a mode this automation does not know never acts
 
 
 async def read_effective_config(automation_id: str) -> dict:
