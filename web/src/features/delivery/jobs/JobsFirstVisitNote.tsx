@@ -1,0 +1,15 @@
+// The one-time note over the Jobs list (automation-jobs spec §8): what "on"
+// means, said once, then gone for good once dismissed.
+import { Banner } from '@/ui/Banner'
+import { useJobsFirstVisitDismissed } from './jobsFirstVisit'
+
+export function JobsFirstVisitNote() {
+  const [dismissed, dismiss] = useJobsFirstVisitDismissed()
+  if (dismissed) return null
+  return (
+    <Banner tone="info" onDismiss={dismiss} title={
+      'These jobs are on. Act means ViberPit does routine work inside your gates; '
+      + 'anything that changes direction waits for you. Turn any job down here.'
+    } />
+  )
+}

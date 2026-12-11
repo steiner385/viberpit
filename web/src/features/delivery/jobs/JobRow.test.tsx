@@ -1,0 +1,92 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { ViewportProvider } from '@/shell/useViewport'
+import { JOBS } from '../__fixtures__/jobs'
+import { JobRow } from './JobRow'
+
+const mutateAsync = vi.fn()
+vi.mock('@/api/hooks', () => ({
+  useSetJobLevel: () => ({ mutateAsync, isPending: false }),
+}))
+
+function mount(job = JOBS[0]!, onOpen = vi.fn()) {
+  render(
+    <ViewportProvider kiosk={null}>
+      <MemoryRouter>
+        <div role="list">
+          <JobRow job={job} statusText="2 repairing" selected={false} onOpen={onOpen} />
+        </div>
+      </MemoryRouter>
+    </ViewportProvider>,
+  )
+  return { onOpen }
+}
+
+beforeEach(() => {
+  mutateAsync.mockReset()
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-11T12:00:00Z'))
+})
+
+describe('JobRow', () => {
+  it('renders the label, status, holding-back line, Custom chip and last action', () => {
+    mount()
+    expect(screen.getByRole('button', { name: 'Open job Land PRs' })).toBeInTheDocument()
+    expect(screen.getByText('2 repairing')).toBeInTheDocument()
+    const held = screen.getByText('holding back: CI auto-repair waits for you')
+    // Body contrast, never faint (spec §10: the anti-lie line).
+    expect(held).toHaveClass('text-ink')
+    expect(held).not.toHaveClass('text-ink-muted')
+    // On the row it describes, by engine NAME, never id.
+    expect(screen.getByText('Custom: CI/CD Doctor')).toBeInTheDocument()
+    expect(screen.queryByText(/cicd-doctor/)).not.toBeInTheDocument()
+    expect(screen.getByText(/rebased #3731/)).toBeInTheDocument()
+    expect(screen.getByText(/4m ago/)).toBeInTheDocument()
+  })
+
+  it('offers only the available rungs', () => {
+    mount(JOBS[1]!)
+    const select = screen.getByRole('combobox', { name: 'Report problems level' })
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Off', 'Watch'])
+    expect(select).toHaveValue('Watch')
+  })
+
+  it('omits the holding-back line, Custom chip and last action when there are none', () => {
+    mount(JOBS[1]!)
+    expect(screen.queryByText(/holding back/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Custom:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/ago/)).not.toBeInTheDocument()
+  })
+
+  it('previews the change and writes only on confirm', async () => {
+    vi.useRealTimers()
+    mutateAsync.mockImplementation(async ({ dryRun }: { dryRun?: boolean }) => ({
+      changes: dryRun ? [{ id: 'pr-doctor', before: 'auto', after: 'propose' }, { id: 'cicd-doctor', before: 'correct', after: 'propose' }] : [],
+      failures: [],
+    }))
+    const { onOpen } = mount()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Land PRs level' }), { target: { value: 'Suggest' } })
+    expect(mutateAsync).toHaveBeenCalledWith({ jobId: 'prs', level: 'Suggest', dryRun: true })
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('PR doctor: Act → Suggest')).toBeInTheDocument()
+    expect(within(dialog).getByText('CI/CD Doctor: Act → Watch')).toBeInTheDocument()
+    expect(mutateAsync).toHaveBeenCalledTimes(1)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Set to Suggest' }))
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledWith({ jobId: 'prs', level: 'Suggest' }))
+    expect(mutateAsync).toHaveBeenCalledTimes(2)
+    // Using the dial never opens the row.
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('cancel writes nothing', async () => {
+    vi.useRealTimers()
+    mutateAsync.mockResolvedValue({ changes: [{ id: 'pr-doctor', before: 'auto', after: 'off' }], failures: [] })
+    mount()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Land PRs level' }), { target: { value: 'Off' } })
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(mutateAsync).toHaveBeenCalledTimes(1)
+  })
+})

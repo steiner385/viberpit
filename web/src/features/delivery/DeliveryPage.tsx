@@ -5,7 +5,7 @@
  * by `?scope=`. Modelled on `features/roadmap/RoadmapPage.tsx`.
  */
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { useAutomations, useStageModels } from '@/api/hooks'
+import { useAutomations, useJobs, useStageModels } from '@/api/hooks'
 import { DELIVERY } from '@/features/products/vocab'
 import { TierDot } from '@/features/roadmap/rows/TierDot'
 import { useSearchParamState } from '@/lib/useSearchParamState'
@@ -28,16 +28,19 @@ import { CapacityDetail } from './capacity/CapacityDetail'
 import { CiRepoDetail, WINDOWS, type CiWindow } from './ci/CiRepoDetail'
 import { deliveryOpenItem, deliveryPath, deliveryScope, type DeliveryScope } from './deliveryNavState'
 import { DeliveryWelcome } from './DeliveryWelcome'
+import { JobDetail } from './jobs/JobDetail'
 
 export function DeliveryPage() {
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
-  const item = deliveryOpenItem(useParams())
+  const item = deliveryOpenItem(useParams(), new URLSearchParams(search))
   const scope = deliveryScope(pathname, search)
 
   // The shell navigation owns the list polling interval.
   const automations = useAutomations()
   const repos = useStageModels({ poll: false })
+  // The Jobs list owns the poll; this reads the same cache entry.
+  const jobs = useJobs()
 
   const automationId = item?.kind === 'automation' ? item.automationId : null
   const automation = automationId
@@ -52,6 +55,9 @@ export function DeliveryPage() {
   // origin or a stale bookmark. Gated on the list having ARRIVED: a failed
   // fetch also leaves `automation` null, and that is a broken connection.
   const missing = automationId !== null && automations.data !== undefined && automation === null
+  const jobId = item?.kind === 'job' ? item.jobId : null
+  const job = jobId ? jobs.data?.find((j) => j.id === jobId) ?? null : null
+  const missingJob = jobId !== null && jobs.data !== undefined && job === null
 
   const crumbs: BreadcrumbItem[] = [{ label: DELIVERY.label, to: deliveryPath() }]
   // Annotated: `DELIVERY.label` is a const literal, so an inferred `title` could
@@ -61,6 +67,9 @@ export function DeliveryPage() {
     // The id is the fallback title, so a deep link to an automation the list has
     // not delivered yet still names something rather than rendering blank.
     title = automation?.name ?? item.automationId
+    crumbs.push({ label: DELIVERY.automations, to: deliveryPath('automations') }, { label: title })
+  } else if (item?.kind === 'job') {
+    title = job?.label ?? 'Job'
     crumbs.push({ label: DELIVERY.automations, to: deliveryPath('automations') }, { label: title })
   } else if (item?.kind === 'ciRepo') {
     title = item.repo
@@ -169,9 +178,11 @@ export function DeliveryPage() {
       <PageContent
         busy={item?.kind === 'ciRepo' || scope === 'capacity'
           ? false
-          : scope === 'ci'
-            ? repos.isLoading && !repos.data
-            : automations.isLoading && !automations.data}
+          : item?.kind === 'job'
+            ? jobs.isLoading && !jobs.data
+            : scope === 'ci'
+              ? repos.isLoading && !repos.data
+              : automations.isLoading && !automations.data}
       >
         {/* The list column's banner is not on screen while a detail route is
             open (and is hidden entirely on phone/tablet), so a fetch failure
@@ -197,6 +208,19 @@ export function DeliveryPage() {
           <EmptyState
             title="Automation not found"
             description="No automation with this id is registered. It may have been renamed or retired."
+            action={(
+              <Link className="text-accent hover:underline" to={deliveryPath()}>
+                Back to {DELIVERY.label.toLowerCase()}
+              </Link>
+            )}
+          />
+        )}
+        {jobId !== null && jobs.isError && <Banner tone="danger" title="Could not load jobs." />}
+        {job && <JobDetail key={job.id} job={job} automations={automations.data ?? []} />}
+        {missingJob && (
+          <EmptyState
+            title="Job not found"
+            description="No job with this id exists."
             action={(
               <Link className="text-accent hover:underline" to={deliveryPath()}>
                 Back to {DELIVERY.label.toLowerCase()}

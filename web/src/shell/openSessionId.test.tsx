@@ -29,6 +29,7 @@ function describeItem(item: OpenItem | null): string {
     case 'automation': return `automation:${item.automationId}`
     case 'ciRepo': return `ciRepo:${item.repo}`
     case 'capacity': return 'capacity'
+    case 'job': return `job:${item.jobId}`
   }
 }
 
@@ -83,6 +84,9 @@ describe('useOpenItem', () => {
     // unknown pane name is not an item.
     ['/delivery/capacity/governor', 'capacity|-'],
     ['/delivery/capacity/bogus', 'none|-'],
+    // A job opens from the search on the bare section path (automation-jobs §10).
+    ['/delivery?job=prs', 'job:prs|-'],
+    ['/delivery?scope=ci&job=prs', 'none|-'],
   ])('%s → %s', (path, expected) => {
     renderAt(path)
     expect(screen.getByTestId('probe')).toHaveTextContent(expected)

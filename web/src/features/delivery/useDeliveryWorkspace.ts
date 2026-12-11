@@ -13,7 +13,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useAutomations, useCapacity, useStageModels } from '@/api/hooks'
 import type { DeliveryListColumnProps } from './DeliveryListColumn'
 import {
-  automationPath, ciRepoPath, deliveryOpenItem, deliveryScope, keyForDeliveryItem,
+  automationPath, automationsView, ciRepoPath, deliveryOpenItem, deliveryScope, jobPath, keyForDeliveryItem,
 } from './deliveryNavState'
 
 export function useDeliveryWorkspace(active: boolean): { list: DeliveryListColumnProps } {
@@ -39,6 +39,7 @@ export function useDeliveryWorkspace(active: boolean): { list: DeliveryListColum
   const capacity = useCapacity({ enabled: active, poll: false })
 
   const onOpenAutomation = useCallback((id: string) => navigate(automationPath(id)), [navigate])
+  const onOpenJob = useCallback((id: string) => navigate(jobPath(id)), [navigate])
   const onOpenRepo = useCallback((repo: string) => navigate(ciRepoPath(repo)), [navigate])
 
   const repoList = useMemo(() => Object.keys(repos.data ?? {}), [repos.data])
@@ -46,6 +47,7 @@ export function useDeliveryWorkspace(active: boolean): { list: DeliveryListColum
   return {
     list: {
       scope: deliveryScope(pathname, search),
+      view: automationsView(pathname, search),
       automations: automations.data ?? [],
       automationsLoading: automations.isLoading,
       automationsError: automations.isError,
@@ -57,8 +59,9 @@ export function useDeliveryWorkspace(active: boolean): { list: DeliveryListColum
       capacity: capacity.data,
       capacityLoading: capacity.isLoading,
       capacityError: capacity.isError,
-      selectedKey: keyForDeliveryItem(deliveryOpenItem(params)),
+      selectedKey: keyForDeliveryItem(deliveryOpenItem(params, new URLSearchParams(search))),
       onOpenAutomation,
+      onOpenJob,
       onOpenRepo,
     },
   }

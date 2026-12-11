@@ -1,0 +1,69 @@
+// A job's dial: a `Select` of the rungs the job offers, and a confirm that
+// lists what moving it would write before anything is written (spec §5.2 —
+// moving a dial writes engine modes). Shared by the list row and the detail.
+import { useState } from 'react'
+import { toast } from 'sonner'
+import type { Job, JobChanges, Rung } from '@/api/automations'
+import { useSetJobLevel } from '@/api/hooks'
+import { ConfirmDialog } from '@/ui/ConfirmDialog'
+import { Select } from '@/ui/Select'
+import { changeLine, failureNames } from './jobText'
+
+export interface JobLevelControlProps {
+  job: Job
+  size?: 'sm' | 'md'
+}
+
+export function JobLevelControl({ job, size = 'sm' }: JobLevelControlProps) {
+  const setLevel = useSetJobLevel()
+  const [plan, setPlan] = useState<{ level: Rung; changes: JobChanges['changes'] } | null>(null)
+
+  async function preview(level: Rung) {
+    if (level === job.rung) return
+    try {
+      const r = await setLevel.mutateAsync({ jobId: job.id, level, dryRun: true })
+      setPlan({ level, changes: r.changes })
+    } catch (e) {
+      toast.error(`Could not plan ${job.label}: ${(e as Error).message}`)
+    }
+  }
+
+  async function apply() {
+    if (!plan) return
+    try {
+      const r = await setLevel.mutateAsync({ jobId: job.id, level: plan.level })
+      if (r.failures.length) toast.error(`${job.label}: could not change ${failureNames(job.engines, r.failures)}`)
+    } catch (e) {
+      toast.error(`Could not set ${job.label}: ${(e as Error).message}`)
+    }
+    setPlan(null)
+  }
+
+  return (
+    <>
+      {/* The row opens on a click anywhere a button or link is not; a select is
+          neither, so its click is kept to itself. */}
+      <span onClick={(e) => e.stopPropagation()} className="contents">
+        <Select
+          aria-label={`${job.label} level`}
+          size={size}
+          value={plan?.level ?? job.rung}
+          onChange={(e) => { void preview(e.target.value as Rung) }}
+        >
+          {job.available.map((r) => <option key={r} value={r}>{r}</option>)}
+        </Select>
+      </span>
+      <ConfirmDialog
+        open={plan !== null}
+        onClose={() => setPlan(null)}
+        onConfirm={apply}
+        tone="warning"
+        title={`Set ${job.label} to ${plan?.level ?? ''}?`}
+        description={plan && plan.changes.length > 0
+          ? plan.changes.map((c) => <span key={c.id} className="block">{changeLine(job.engines, c)}</span>)
+          : 'Nothing to change.'}
+        confirmLabel={`Set to ${plan?.level ?? ''}`}
+      />
+    </>
+  )
+}
