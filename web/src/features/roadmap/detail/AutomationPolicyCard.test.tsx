@@ -20,6 +20,7 @@ const SCHEMA = [
   { key: 'skip_labels', label: 'Labels to skip', type: 'string-list', default: [], help: '', choices: null },
   { key: 'risk_tolerance', label: 'Risk tolerance', type: 'enum', default: 'cautious', help: '', choices: ['cautious', 'balanced', 'bold'] },
   { key: 'session_assistance', label: 'Session assistance', type: 'enum', default: 'on', help: '', choices: ['on', 'off'] },
+  { key: 'needs_you_automation', label: 'Needs-you hygiene', type: 'enum', default: 'on', help: '', choices: ['off', 'dry_run', 'on'] },
   { key: 'trusted_authors', label: 'Trusted issue authors', type: 'string-list', default: [], help: '', choices: null },
 ] as const
 
@@ -48,6 +49,7 @@ const h = vi.hoisted(() => ({
   schema: { data: undefined as unknown, isLoading: false, isError: false },
   gates: { data: undefined as unknown, isPending: false, isError: false },
   capacity: { data: undefined as unknown, isPending: false, isError: false },
+  jobs: { data: undefined as unknown },
   update: vi.fn(),
   updateState: { isPending: false, isError: false, error: null as unknown },
 }))
@@ -59,7 +61,19 @@ vi.mock('@/api/hooks', () => ({
   useGithubRepos: () => ({ data: [], isLoading: false }),
   useSdlcGates: () => h.gates,
   useCapacity: () => h.capacity,
+  useJobs: () => h.jobs,
 }))
+
+const JOBS = [
+  { id: 'work', label: 'Keep work moving', promise: 'pick up ready issues.', rung: 'Act', engines: [] },
+  { id: 'prs', label: 'Land PRs', promise: 'keep PRs green.', rung: 'Suggest', engines: [] },
+  { id: 'sessions', label: 'Look after sessions', promise: 'answer routine questions.', rung: 'Act', engines: [] },
+  { id: 'problems', label: 'Report problems', promise: 'file errors.', rung: 'Watch', engines: [] },
+  { id: 'board', label: 'Keep the board in sync', promise: 'mirror GitHub.', rung: 'Act', engines: [
+    { id: 'pm-sync', rungs: { off: 'Off', on: 'Watch' } },
+    { id: 'needs-you-hygiene', rungs: { off: 'Off', dry_run: 'Watch', on: 'Act' } },
+  ] },
+]
 
 const product = { slug: 'kindash', name: 'KinDash' } as ProductNode
 
@@ -81,6 +95,7 @@ beforeEach(() => {
   Object.assign(h.updateState, { isPending: false, isError: false, error: null })
   Object.assign(h.gates, { data: GATES, isPending: false, isError: false })
   Object.assign(h.capacity, { data: CAPACITY, isPending: false, isError: false })
+  h.jobs.data = JOBS
 })
 
 // Every render needs Router context: the read-only capacity line links to the
@@ -98,14 +113,11 @@ function legendFor(input: HTMLElement): string | null {
 describe('AutomationPolicyCard', () => {
   it('renders every schema field with the default and the not-opted-in note when the policy is null', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: null })} />)
-    expect(screen.getByText(/Issue dispatch is off until you explicitly change Dispatch from off/)).toBeInTheDocument()
-    expect(screen.getByLabelText('Dispatch')).toHaveValue('off')
+    expect(screen.getByText(/Keep work moving is Off until you choose a level/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Keep work moving')).toHaveValue('off')
     expect(screen.getByLabelText('Ladder top tier')).toHaveValue('fable')
     expect(screen.getByLabelText('Session model')).toHaveValue('auto')
     expect(screen.getByLabelText('Respect issue dependencies')).toBeChecked()
-    // dispatch listed first
-    const labels = screen.getAllByText(/Dispatch|Minimum board status|Ladder top tier|Session model|Respect issue dependencies/)
-    expect(labels[0]).toHaveTextContent('Dispatch')
   })
 
   it('saves trusted authors while the product is still onboarding (#3449)', () => {
@@ -123,7 +135,7 @@ describe('AutomationPolicyCard', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({
       automationPolicy: { trusted_authors: ['app/viberpit'] },
     })} />)
-    expect(screen.getByText(/Issue dispatch is off until you explicitly change Dispatch from off/)).toBeInTheDocument()
+    expect(screen.getByText(/Keep work moving is Off until you choose a level/)).toBeInTheDocument()
   })
 
   it('adding a skip label sends the full list, additive to whatever is already there', () => {
@@ -140,7 +152,7 @@ describe('AutomationPolicyCard', () => {
 
   it('a change sends only the edited key and the observed revision', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: null })} />)
-    fireEvent.change(screen.getByLabelText('Dispatch'), { target: { value: 'auto' } })
+    fireEvent.change(screen.getByLabelText('Keep work moving'), { target: { value: 'auto' } })
     expect(h.update).toHaveBeenCalledWith({ policy: { dispatch: 'auto' }, expectedUpdatedAt: null })
   })
 
@@ -148,8 +160,8 @@ describe('AutomationPolicyCard', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({
       automationPolicy: { dispatch: 'propose', queue_min_status: 'triaged' },
     })} />)
-    expect(screen.queryByText(/Issue dispatch is off until you explicitly change Dispatch from off/)).toBeNull()
-    expect(screen.getByLabelText('Dispatch')).toHaveValue('propose')
+    expect(screen.queryByText(/Keep work moving is Off until you choose a level/)).toBeNull()
+    expect(screen.getByLabelText('Keep work moving')).toHaveValue('propose')
     expect(screen.getByLabelText('Minimum board status')).toHaveValue('triaged')
   })
 
@@ -157,7 +169,7 @@ describe('AutomationPolicyCard', () => {
     Object.assign(h.schema, { data: undefined, isLoading: false, isError: true })
     renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
     expect(screen.getByText('Could not load the automation settings.')).toBeInTheDocument()
-    expect(screen.queryByLabelText('Dispatch')).toBeNull()
+    expect(screen.queryByLabelText('Keep work moving')).toBeNull()
   })
 
   it('a rejected save is bannered rather than springing the control back silently', () => {
@@ -168,14 +180,14 @@ describe('AutomationPolicyCard', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
     expect(screen.getByText('max_in_flight must be an int')).toBeInTheDocument()
     // …and the fields stay on screen so the value can be corrected in place.
-    expect(screen.getByLabelText('Dispatch')).toBeInTheDocument()
+    expect(screen.getByLabelText('Keep work moving')).toBeInTheDocument()
   })
 
   it('disables every field but Trust and shows the not-live note until the product is live', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({ onboardingState: 'map_merged' })} />)
     expect(screen.getByText('Trusted authors can be edited now; the other automation settings unlock once the product is live.')).toBeInTheDocument()
     expect(screen.getByLabelText('Trusted issue authors')).toBeEnabled()
-    expect(screen.getByLabelText('Dispatch')).toBeDisabled()
+    expect(screen.getByLabelText('Keep work moving')).toBeDisabled()
     expect(screen.getByLabelText('Minimum board status')).toBeDisabled()
     expect(screen.getByLabelText('Respect issue dependencies')).toBeDisabled()
     expect(screen.getByRole('link', { name: 'Adjust on Delivery → Capacity' })).toBeInTheDocument()
@@ -222,22 +234,74 @@ describe('AutomationPolicyCard', () => {
   // dials among model and gate settings with no way back to the real capacity
   // page. Grouping is verified at the DOM level (which fieldset's legend an
   // input sits under), not just "the legend text exists somewhere".
-  it('groups fields into Trust / Queue / Models / Gates / Assistance fieldsets, in that order', () => {
+  it('groups the remaining fields into Trust / Queue fieldsets inside one collapsed Advanced', () => {
     const { container } = renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: null })} />)
-    // Only the four grouped inner fieldsets carry a `<legend>` — the outer
-    // disabled fieldset that gates every control at once does not.
     const legends = Array.from(container.querySelectorAll('legend')).map((el) => el.textContent)
-    // Never "Dispatch" over the Dispatch field: that read "Dispatch / Dispatch" (#3449).
-    expect(legends).toEqual(['Trust', 'Queue', 'Models', 'Gates', 'Assistance'])
+    expect(legends).toEqual(['Jobs', 'Trust', 'Queue', 'Models'])
+    const advanced = container.querySelector('details') as HTMLDetailsElement
+    expect(advanced.open).toBe(false)
+    expect(advanced.querySelector('summary')).toHaveTextContent('Advanced')
+    expect(Array.from(advanced.querySelectorAll('legend')).map((el) => el.textContent)).toEqual(['Trust', 'Queue', 'Models'])
     expect(legendFor(screen.getByLabelText('Trusted issue authors'))).toBe('Trust')
-    expect(legendFor(screen.getByLabelText('Dispatch'))).toBe('Queue')
     expect(legendFor(screen.getByLabelText('Minimum board status'))).toBe('Queue')
     expect(legendFor(screen.getByLabelText('Respect issue dependencies'))).toBe('Queue')
     expect(legendFor(screen.getByLabelText('Labels to skip'))).toBe('Queue')
     expect(legendFor(screen.getByLabelText('Ladder top tier'))).toBe('Models')
-    expect(legendFor(screen.getByLabelText('Session model'))).toBe('Models')
-    expect(legendFor(screen.getByLabelText('Risk tolerance'))).toBe('Gates')
-    expect(legendFor(screen.getByLabelText('Session assistance'))).toBe('Assistance')
+  })
+
+  it('leads with a Jobs section holding exactly the four caps, in order', () => {
+    const { container } = renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: null })} />)
+    const jobs = screen.getByLabelText('Keep work moving').closest('fieldset') as HTMLElement
+    expect(container.querySelector('fieldset')).toBe(jobs)
+    expect(jobs.querySelector('legend')).toHaveTextContent('Jobs')
+    const labels = Array.from(jobs.querySelectorAll('label')).map((l) => l.textContent)
+    expect(labels).toEqual(['Keep work moving', 'Look after sessions', 'Keep the board in sync', 'How much may run without you'])
+    expect(container.querySelector('details')?.contains(jobs)).toBe(false)
+  })
+
+  it('shows ladder words and saves the stored values only', () => {
+    renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: { dispatch: 'propose', needs_you_automation: 'dry_run' } })} />)
+    const optionTexts = (label: string) => Array.from((screen.getByLabelText(label) as HTMLSelectElement).options).map((o) => o.textContent)
+    expect(optionTexts('Keep work moving')).toEqual(['Off', 'Suggest', 'Act'])
+    expect(optionTexts('Look after sessions')).toEqual(['Off', 'Follow fleet'])
+    expect(optionTexts('Keep the board in sync')).toEqual(['Off', 'Watch', 'Act'])
+    expect(screen.getByLabelText('Keep work moving')).toHaveValue('propose')
+    expect(screen.getByLabelText('Keep the board in sync')).toHaveValue('dry_run')
+    fireEvent.change(screen.getByLabelText('Keep the board in sync'), { target: { value: 'on' } })
+    expect(h.update).toHaveBeenLastCalledWith({ policy: { needs_you_automation: 'on' }, expectedUpdatedAt: null })
+    fireEvent.change(screen.getByLabelText('Look after sessions'), { target: { value: 'off' } })
+    expect(h.update).toHaveBeenLastCalledWith({ policy: { session_assistance: 'off' }, expectedUpdatedAt: null })
+    fireEvent.change(screen.getByLabelText('How much may run without you'), { target: { value: 'bold' } })
+    expect(h.update).toHaveBeenLastCalledWith({ policy: { risk_tolerance: 'bold' }, expectedUpdatedAt: null })
+  })
+
+  it('does not guess the board ladder before the jobs load', () => {
+    h.jobs.data = undefined
+    renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
+    expect(screen.getByLabelText('Keep the board in sync')).toBeDisabled()
+    expect(screen.getByLabelText('Keep work moving')).toBeEnabled()
+  })
+
+  it('shows Land PRs and Report problems read-only at the fleet rung, linking to Delivery', () => {
+    renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
+    const list = screen.getByRole('list', { name: 'Fleet jobs' })
+    const items = Array.from(list.querySelectorAll('li'))
+    expect(items[0]).toHaveTextContent('Land PRs')
+    expect(items[0]).toHaveTextContent('Suggest')
+    expect(items[1]).toHaveTextContent('Report problems')
+    expect(items[1]).toHaveTextContent('Watch')
+    expect(list.querySelector('select, input')).toBeNull()
+    const links = screen.getAllByRole('link', { name: 'See on Delivery' })
+    expect(links.map((l) => l.getAttribute('href'))).toEqual(['/delivery?job=prs', '/delivery?job=problems'])
+  })
+
+  it('renders no field key twice', () => {
+    const { container } = renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
+    const ids = Array.from(container.querySelectorAll('[id]')).map((el) => el.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    for (const key of ['dispatch', 'session_assistance', 'needs_you_automation', 'risk_tolerance']) {
+      expect(container.querySelectorAll(`#${key}`)).toHaveLength(1)
+    }
   })
 
   it('renders no control for a Capacity-owned field (spec 2026-09-20 D5)', () => {
@@ -297,16 +361,6 @@ describe('AutomationPolicyCard', () => {
     expect(legendFor(screen.getByLabelText('Bot artifact patterns'))).toBe('Gates')
   })
 
-  it('places the needs-you hygiene toggle beside the risk dial (design 2026-10-14 §2)', () => {
-    Object.assign(h.schema, { data: [
-      ...SCHEMA,
-      { key: 'needs_you_automation', label: 'Needs-you hygiene', type: 'enum', default: 'on', help: '', choices: ['off', 'dry_run', 'on'] },
-    ] })
-    renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
-    const toggle = screen.getByLabelText('Needs-you hygiene')
-    expect(legendFor(toggle)).toBe('Gates')
-    expect(toggle).toHaveValue('on')
-  })
 })
 
 
@@ -345,7 +399,7 @@ describe('repository coverage', () => {
     Object.assign(h.coverage, { isError })
     renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
     expect(screen.getByText('Repository coverage is unavailable.')).toBeInTheDocument()
-    expect(screen.getByLabelText('Dispatch')).toBeEnabled()
+    expect(screen.getByLabelText('Keep work moving')).toBeEnabled()
   })
 
   it('identifies loading and empty registration states', () => {
@@ -407,7 +461,7 @@ describe('implementation eligibility', () => {
     Object.assign(h.implementation, { isError })
     renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
     expect(screen.getByText('Implementation policy is unavailable.')).toBeInTheDocument()
-    expect(screen.getByLabelText('Dispatch')).toBeEnabled()
+    expect(screen.getByLabelText('Keep work moving')).toBeEnabled()
     expect(screen.getByText('Repository coverage is unavailable.')).toBeInTheDocument()
   })
 
@@ -425,7 +479,7 @@ describe('implementation eligibility', () => {
 it('disables all settings while a save is pending', () => {
   h.updateState.isPending = true
   renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
-  expect(screen.getByLabelText('Dispatch')).toBeDisabled()
+  expect(screen.getByLabelText('Keep work moving')).toBeDisabled()
   expect(screen.getByLabelText('Minimum board status')).toBeDisabled()
   expect(screen.getByLabelText('Respect issue dependencies')).toBeDisabled()
 })
@@ -433,6 +487,6 @@ it('disables all settings while a save is pending', () => {
 it('preserves the exact revision without rounding microseconds', () => {
   const revision = '2026-09-17T01:00:00.123456+00:00'
   renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicyUpdatedAt: revision })} />)
-  fireEvent.change(screen.getByLabelText('Dispatch'), { target: { value: 'auto' } })
+  fireEvent.change(screen.getByLabelText('Keep work moving'), { target: { value: 'auto' } })
   expect(h.update).toHaveBeenCalledWith({ policy: { dispatch: 'auto' }, expectedUpdatedAt: revision })
 })
