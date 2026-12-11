@@ -28,7 +28,7 @@ export function failureNames(engines: readonly JobEngine[], failures: JobChanges
   return failures.map((f) => engines.find((e) => e.id === f.id)?.name ?? 'an engine').join(', ')
 }
 
-/** The row's status: what its running engines say about themselves, deduped
+/** The row's status: how many items need you, then what its running engines say about themselves, deduped
  *  (three engines all "Idle" read once). Off engines say nothing. */
 export function jobStatusText(job: Job, automations: readonly Automation[]): string {
   const texts: string[] = []
@@ -38,11 +38,15 @@ export function jobStatusText(job: Job, automations: readonly Automation[]): str
     const t = a && a.status.level !== 'unknown' ? a.status.text.trim() : ''
     if (t && !texts.includes(t)) texts.push(t)
   }
-  if (texts.length) return texts.join(' · ')
-  return job.rung === 'Off' ? 'Off' : ''
+  const engines = texts.length ? texts.join(' · ') : job.rung === 'Off' ? 'Off' : ''
+  const needs = (job.needsYou ?? 0) > 0 ? `${job.needsYou} needs you` : ''
+  return [needs, engines].filter(Boolean).join(' · ')
 }
 
-export const heldBackLine = (job: Pick<Job, 'heldBack'>) => `holding back: ${job.heldBack.join('; ')}`
+export const NO_ACTIONS_YET = 'no actions yet'
+export const UNDO_LINE = 'You can set this back here at any time.'
+
+export const heldBackLine = (job: Pick<Job, 'heldBack'>) => `Held back: ${job.heldBack.join('; ')}`
 
 export function customLine(job: Pick<Job, 'custom' | 'engines'>): string {
   const names = job.custom.map((id) => job.engines.find((e) => e.id === id)?.name).filter(Boolean)

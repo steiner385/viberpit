@@ -21,6 +21,7 @@ describe('UseRecommendedDialog', () => {
     expect(mutateAsync).toHaveBeenCalledWith({ dryRun: true })
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('CI/CD Doctor: Act → Watch')).toBeInTheDocument()
+    expect(within(dialog).getByText('You can set this back here at any time.')).toBeInTheDocument()
     expect(mutateAsync).toHaveBeenCalledTimes(1)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(2))

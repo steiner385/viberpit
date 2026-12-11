@@ -209,7 +209,7 @@ describe('DeliveryListColumn — Jobs | All engines', () => {
   })
   it('the row status reads its engines\' own status text', async () => {
     mount({ view: 'jobs' })
-    expect(within(await screen.findByTestId(`row-${jobKey('prs')}`)).getByText('2 PRs failing')).toBeInTheDocument()
+    expect(within(await screen.findByTestId(`row-${jobKey('prs')}`)).getByText('3 needs you · 2 PRs failing')).toBeInTheDocument()
   })
   it('All engines shows today\'s automation list, untouched', () => {
     mount({ view: 'engines' })

@@ -7,7 +7,7 @@ import type { Job, JobChanges, Rung } from '@/api/automations'
 import { useSetJobLevel } from '@/api/hooks'
 import { ConfirmDialog } from '@/ui/ConfirmDialog'
 import { Select } from '@/ui/Select'
-import { changeLine, failureNames } from './jobText'
+import { changeLine, failureNames, UNDO_LINE } from './jobText'
 
 export interface JobLevelControlProps {
   job: Job
@@ -60,7 +60,12 @@ export function JobLevelControl({ job, size = 'sm' }: JobLevelControlProps) {
         tone="warning"
         title={`Set ${job.label} to ${plan?.level ?? ''}?`}
         description={plan && plan.changes.length > 0
-          ? plan.changes.map((c) => <span key={c.id} className="block">{changeLine(job.engines, c)}</span>)
+          ? (
+            <>
+              {plan.changes.map((c) => <span key={c.id} className="block">{changeLine(job.engines, c)}</span>)}
+              <span className="mt-1 block">{UNDO_LINE}</span>
+            </>
+          )
           : 'Nothing to change.'}
         confirmLabel={`Set to ${plan?.level ?? ''}`}
       />

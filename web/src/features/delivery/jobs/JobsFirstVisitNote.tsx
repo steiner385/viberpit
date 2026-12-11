@@ -14,8 +14,13 @@ export function JobsFirstVisitNote({ jobs }: JobsFirstVisitNoteProps) {
   if (dismissed || !jobs.some((j) => j.rung !== 'Off')) return null
   return (
     <Banner tone="info" onDismiss={dismiss} title={
-      'These jobs are on. Act means ViberPit does routine work inside your gates; '
-      + 'anything that changes direction waits for you. Turn any job down here.'
+      <>
+        {'These jobs are on. Act means ViberPit does routine work inside your gates; '
+          + 'anything that changes direction waits for you. Turn any job down here.'}
+        <span className="mt-1 block">
+          Right now that means: issues get picked up, red PRs get repaired, and stuck sessions get nudged.
+        </span>
+      </>
     } />
   )
 }

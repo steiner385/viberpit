@@ -27,7 +27,7 @@ describe('JobDetail', () => {
     mount()
     expect(screen.getByText(JOBS[0]!.promise)).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Land PRs level' })).toHaveValue('Act')
-    expect(screen.getByText('holding back: CI auto-repair waits for you')).toHaveClass('text-ink')
+    expect(screen.getByText('Held back: CI auto-repair waits for you')).toHaveClass('text-ink')
   })
 
   it('tabulates the engines under exactly Engine · Recommended · Current · Status, then Advanced', () => {
@@ -41,10 +41,10 @@ describe('JobDetail', () => {
       ['PR doctor', 'Act', 'Act', '2 PRs failing', 'Advanced ›'],
     )
     expect(within(rows[1]!).getAllByRole('cell').map((c) => c.textContent)).toEqual(
-      ['CI/CD Doctor', 'Watch', 'Act', 'CI green', 'Advanced ›'],
+      ['CI/CD Doctor', 'Watch', 'Watch', 'CI green', 'Advanced ›'],
     )
     // The server's `custom` flag — what makes the job Custom — is highlighted.
-    expect(rows[1]).toHaveAttribute('data-custom', 'true')
+    expect(rows[1]).not.toHaveAttribute('data-custom')
     expect(rows[0]).not.toHaveAttribute('data-custom')
     // Two modes on one rung: equal words, so the row says what differs.
     expect(rows[2]).toHaveAttribute('data-custom', 'true')

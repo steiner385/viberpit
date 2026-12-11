@@ -7,12 +7,15 @@ import { JOBS_FIRST_VISIT_KEY } from './jobsFirstVisit'
 const SENTENCE =
   'These jobs are on. Act means ViberPit does routine work inside your gates; anything that changes direction waits for you. Turn any job down here.'
 
+const SECOND = 'Right now that means: issues get picked up, red PRs get repaired, and stuck sessions get nudged.'
+
 beforeEach(() => localStorage.clear())
 
 describe('JobsFirstVisitNote', () => {
   it('shows the spec §8 sentence verbatim', () => {
     render(<JobsFirstVisitNote jobs={JOBS} />)
     expect(screen.getByText(SENTENCE)).toBeInTheDocument()
+    expect(screen.getByText(SECOND)).toBeInTheDocument()
   })
 
   it('dismiss persists under viberpit.jobs.firstVisitDismissed', () => {

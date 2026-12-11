@@ -188,6 +188,8 @@ export interface Job {
   heldBack: string[]
   engines: JobEngine[]
   lastAction: { text: string; at: string; automationId: string } | null
+  /** Sum of its engines' actionable counts (paused engines park theirs); null when none is known. */
+  needsYou: number | null
 }
 
 export interface JobChanges {

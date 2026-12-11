@@ -8,7 +8,7 @@ import { useApplyRecommended } from '@/api/hooks'
 import { Button } from '@/ui/Button'
 import { ConfirmDialog } from '@/ui/ConfirmDialog'
 import { Dialog } from '@/ui/Dialog'
-import { changeLine, failureNames } from './jobText'
+import { changeLine, failureNames, UNDO_LINE } from './jobText'
 
 export interface UseRecommendedDialogProps {
   /** Every job, for the engine names and rung maps the diff is told in. */
@@ -51,7 +51,12 @@ export function UseRecommendedDialog({ jobs }: UseRecommendedDialogProps) {
         onConfirm={confirm}
         tone="warning"
         title="Use the recommended levels?"
-        description={plan?.map((c) => <span key={c.id} className="block">{changeLine(engines, c)}</span>)}
+        description={plan && (
+          <>
+            {plan.map((c) => <span key={c.id} className="block">{changeLine(engines, c)}</span>)}
+            <span className="mt-1 block">{UNDO_LINE}</span>
+          </>
+        )}
         confirmLabel="Apply"
       />
       <Dialog

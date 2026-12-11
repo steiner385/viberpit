@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, within, waitFor, cleanup } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { ViewportProvider } from '@/shell/useViewport'
 import { JOBS } from '../__fixtures__/jobs'
 import { JobRow } from './JobRow'
-import { changeLine } from './jobText'
+import { changeLine, jobStatusText } from './jobText'
 
 const mutateAsync = vi.fn()
 vi.mock('@/api/hooks', () => ({
@@ -30,17 +30,30 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-12-11T12:00:00Z'))
 })
 
+describe('jobStatusText', () => {
+  const automations = [{ id: 'pr-doctor', status: { level: 'idle', text: 'All green' } }] as never
+
+  it('leads with how many need you, then the engine status', () => {
+    expect(jobStatusText(JOBS[0]!, automations)).toBe('3 needs you · All green')
+  })
+
+  it('says nothing extra when nothing needs you', () => {
+    expect(jobStatusText({ ...JOBS[0]!, needsYou: 0 }, automations)).toBe('All green')
+    expect(jobStatusText({ ...JOBS[0]!, needsYou: null }, automations)).toBe('All green')
+  })
+})
+
 describe('JobRow', () => {
   it('renders the label, status, holding-back line, Custom chip and last action', () => {
     mount()
     expect(screen.getByRole('button', { name: 'Open job Land PRs' })).toBeInTheDocument()
     expect(screen.getByText('2 repairing')).toBeInTheDocument()
-    const held = screen.getByText('holding back: CI auto-repair waits for you')
+    const held = screen.getByText('Held back: CI auto-repair waits for you')
     // Body contrast, never faint (spec §10: the anti-lie line).
     expect(held).toHaveClass('text-ink')
     expect(held).not.toHaveClass('text-ink-muted')
     // On the row it describes, by engine NAME, never id.
-    expect(screen.getByText('Custom: CI/CD Doctor, Deploy monitor')).toBeInTheDocument()
+    expect(screen.getByText('Custom: Deploy monitor')).toBeInTheDocument()
     expect(screen.queryByText(/cicd-doctor/)).not.toBeInTheDocument()
     expect(screen.getByText(/rebased #3731/)).toBeInTheDocument()
     expect(screen.getByText(/4m ago/)).toBeInTheDocument()
@@ -55,9 +68,37 @@ describe('JobRow', () => {
 
   it('omits the holding-back line, Custom chip and last action when there are none', () => {
     mount(JOBS[1]!)
-    expect(screen.queryByText(/holding back/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Held back/)).not.toBeInTheDocument()
     expect(screen.queryByText(/Custom:/)).not.toBeInTheDocument()
     expect(screen.queryByText(/ago/)).not.toBeInTheDocument()
+  })
+
+  it('says "no actions yet" when the job has never acted', () => {
+    mount(JOBS[1]!)
+    expect(screen.getByText('no actions yet')).toBeInTheDocument()
+    cleanup()
+    mount()
+    expect(screen.queryByText('no actions yet')).not.toBeInTheDocument()
+  })
+
+  it('the rail takes the needs-you tone only when something needs you', () => {
+    mount()
+    expect(screen.getByTestId('row-job:prs').querySelector('.bg-warning')).not.toBeNull()
+    cleanup()
+    mount({ ...JOBS[0]!, needsYou: 0 })
+    expect(screen.getByTestId('row-job:prs').querySelector('.bg-warning')).toBeNull()
+    cleanup()
+    mount({ ...JOBS[0]!, needsYou: null })
+    expect(screen.getByTestId('row-job:prs').querySelector('.bg-warning')).toBeNull()
+  })
+
+  it('the dial confirm says it can be set back', async () => {
+    vi.useRealTimers()
+    mutateAsync.mockResolvedValue({ changes: [{ id: 'pr-doctor', before: 'auto', after: 'off' }], failures: [] })
+    mount()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Land PRs level' }), { target: { value: 'Off' } })
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('You can set this back here at any time.')).toBeInTheDocument()
   })
 
   it('previews the change and writes only on confirm', async () => {
