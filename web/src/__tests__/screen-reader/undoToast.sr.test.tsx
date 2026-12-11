@@ -10,6 +10,8 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+// eslint-disable-next-line no-restricted-imports -- test teardown clears the live sonner pills the facade raised
+import { toast } from 'sonner'
 import { notify } from '@/shell/notify'
 import { AppToaster } from '@/shell/AppToaster'
 import { QK, useCloseSession } from '@/api/hooks'
@@ -37,7 +39,7 @@ beforeEach(() => { stubMatchMedia([]) })
 
 afterEach(async () => {
   await virtual.stop()
-  act(() => { notify.dismiss() })
+  act(() => { toast.dismiss() })
   vi.useRealTimers()
 })
 

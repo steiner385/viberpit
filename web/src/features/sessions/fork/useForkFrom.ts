@@ -35,7 +35,7 @@ export function useForkFrom(sessionId: string): (target: ForkTarget) => Promise<
       // Before navigating: the child's composer reads its draft once, on mount.
       if (prefill !== null) seedSessionDraft(childId, prefill)
       navigate(sessionPath(childId))
-      notify.success((await copy).FORK_SUCCESS)
+      notify.success((await copy).FORK_SUCCESS, { pill: true })
     } catch (err) {
       const { FORK_ERROR_MESSAGES, FORK_FAILED_FALLBACK } = await copy
       const code = apiErrorCode(err)

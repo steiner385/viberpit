@@ -8,7 +8,6 @@ export function notifyModuleMock() {
     info: vi.fn(),
     warning: vi.fn(),
     error: vi.fn(),
-    dismiss: vi.fn(),
   })
   return { notify }
 }

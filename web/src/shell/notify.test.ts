@@ -4,7 +4,7 @@ import { PILL_DURATION_MS, notify, shouldPill } from './notify'
 import {
   __resetNotifyStoreForTests,
   registerBell,
-  upsertEntry,
+  runAction,
   useNotifyEntries,
 } from './notifyStore'
 import { renderHook } from '@testing-library/react'
@@ -88,10 +88,9 @@ describe('notify', () => {
     expect(entries()[0].actionDone).toBe(true)
   })
 
-  it('onDismiss marks the entry seen; onAutoClose does not', () => {
+  it('onDismiss marks the entry seen', () => {
     notify.error('bad')
-    const o = lastOpts(toast.error) as { onDismiss: () => void; onAutoClose: () => void }
-    o.onAutoClose()
+    const o = lastOpts(toast.error) as { onDismiss: () => void }
     expect(entries()[0].seen).toBe(false)
     o.onDismiss()
     expect(entries()[0].seen).toBe(true)
@@ -111,9 +110,19 @@ describe('notify', () => {
     expect(entries()[0].description).toBe('detail')
   })
 
-  it('dismiss forwards to sonner', () => {
-    notify.dismiss('a')
-    expect(toast.dismiss).toHaveBeenCalledWith('a')
-    upsertEntry({ id: 'z', kind: 'info', title: 't' })
+  it('a failing action pills via toast.error (sonner click)', async () => {
+    notify.info('go', { action: { label: 'Open', onClick: () => Promise.reject(new Error('boom')) } })
+    const action = lastOpts(toast).action as { onClick: () => void }
+    action.onClick()
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    expect(toast.error).toHaveBeenCalledWith('Open failed', expect.any(Object))
+    expect(entries()[0]).toMatchObject({ kind: 'error', title: 'Open failed', historyText: 'boom' })
+  })
+
+  it('a failing action pills via toast.error (store runAction)', async () => {
+    const id = notify.info('go', { action: { label: 'Open', onClick: () => { throw new Error('bang') } } })
+    await runAction(id)
+    expect(toast.error).toHaveBeenCalledWith('Open failed', expect.any(Object))
+    expect(entries().find((e) => e.id === id)?.actionDone).toBe(true)
   })
 })

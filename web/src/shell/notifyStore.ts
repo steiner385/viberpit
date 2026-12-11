@@ -31,6 +31,19 @@ export const NOTIFY_STORAGE_KEY = 'viberpit.notifications.v1'
 
 type PersistedEntry = Omit<NotifyEntry, 'description' | 'action'>
 
+const KINDS: readonly string[] = ['success', 'info', 'warning', 'error']
+
+function isValidEntry(e: PersistedEntry | null): e is PersistedEntry {
+  return (
+    !!e &&
+    typeof e.id === 'string' &&
+    typeof e.title === 'string' &&
+    KINDS.includes(e.kind) &&
+    Number.isFinite(e.at) &&
+    typeof e.seen === 'boolean'
+  )
+}
+
 function hydrate(): NotifyEntry[] {
   try {
     const raw = localStorage.getItem(NOTIFY_STORAGE_KEY)
@@ -38,7 +51,7 @@ function hydrate(): NotifyEntry[] {
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
     return (parsed as PersistedEntry[])
-      .filter((e) => e && typeof e.id === 'string' && typeof e.title === 'string')
+      .filter(isValidEntry)
       .slice(0, NOTIFY_HISTORY_CAP)
   } catch {
     return []
@@ -104,17 +117,9 @@ export async function runAction(id: string): Promise<void> {
   if (!entry?.action || entry.actionDone) return
   const { action } = entry
   commit(entries.map((e) => (e.id === id ? { ...e, actionDone: true } : e)))
-  try {
-    await action.onClick()
-  } catch (err) {
-    // Recorded directly (not via notify.ts) so the store has no import cycle.
-    upsertEntry({
-      id: `${id}:error`,
-      kind: 'error',
-      title: `${action.label} failed`,
-      historyText: err instanceof Error ? err.message : String(err),
-    })
-  }
+  // A failing action is reported by the guard `notify.ts` wraps around it
+  // (the store cannot import notify.ts without a cycle).
+  await action.onClick()
 }
 
 export function clearAll(): void {

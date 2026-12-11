@@ -102,7 +102,7 @@ export function MainPaneSession({ sessionId, onClosed, onDetach }: MainPaneSessi
     busy: statusTier(rt.state.status.state) === 'busy',
     onStop: () => {
       rt.onInterrupt()
-      notify.info('Stopped · Esc')
+      notify.info('Stopped · Esc', { pill: true })
     },
     hasDeniablePermission: deniablePermId !== null,
     denyOldestPermission: () => { if (deniablePermId !== null) rt.onDecision(deniablePermId, 'deny') },

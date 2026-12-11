@@ -31,6 +31,22 @@ export function shouldPill(kind: NotifyKind, opts?: NotifyOptions): boolean {
   return kind === 'error' || !!opts?.action || !!opts?.pill
 }
 
+/** A failing action reports through `notify.error`, so it pills like any other failure. */
+function guardAction(action: NotifyAction): NotifyAction {
+  return {
+    label: action.label,
+    onClick: async () => {
+      try {
+        await action.onClick()
+      } catch (err) {
+        notify.error(`${action.label} failed`, {
+          historyText: err instanceof Error ? err.message : String(err),
+        })
+      }
+    },
+  }
+}
+
 function emit(kind: NotifyKind, title: string, opts?: NotifyOptions): string {
   const id = opts?.id ?? newId()
   upsertEntry({
@@ -39,7 +55,7 @@ function emit(kind: NotifyKind, title: string, opts?: NotifyOptions): string {
     title,
     description: opts?.description,
     historyText: opts?.historyText,
-    action: opts?.action,
+    action: opts?.action && guardAction(opts.action),
   })
   if (shouldPill(kind, opts)) {
     const show = kind === 'info' ? toast : toast[kind]
@@ -52,7 +68,6 @@ function emit(kind: NotifyKind, title: string, opts?: NotifyOptions): string {
         ? { label: opts.action.label, onClick: () => void runAction(id) }
         : undefined,
       onDismiss: () => markSeen(id),
-      onAutoClose: () => {},
     })
   }
   return id
@@ -65,8 +80,5 @@ export const notify = Object.assign(
     info: (t: string, o?: NotifyOptions) => emit('info', t, o),
     warning: (t: string, o?: NotifyOptions) => emit('warning', t, o),
     error: (t: string, o?: NotifyOptions) => emit('error', t, o),
-    dismiss: (id?: string) => {
-      toast.dismiss(id)
-    },
   },
 )

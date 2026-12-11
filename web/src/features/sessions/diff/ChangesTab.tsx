@@ -108,9 +108,12 @@ export default function ChangesTab({ sessionId, onSendReview }: {
       return
     }
     clearDraft()
-    notify.success(stage === 'sent'
-      ? `Sent ${countLabel(n)}`
-      : `Queued ${countLabel(n)} — they send when the connection is back`)
+    notify.success(
+      stage === 'sent'
+        ? `Sent ${countLabel(n)}`
+        : `Queued ${countLabel(n)} — they send when the connection is back`,
+      { pill: true },
+    )
   }
 
   return (

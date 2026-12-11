@@ -42,7 +42,7 @@ const ACTIONS: readonly MessageAction[] = [
     available: (turn) => turnMarkdown(turn) !== null,
     run: async (turn) => {
       const md = turnMarkdown(turn)
-      if (md !== null && (await copyText(md))) notify.success('Copied')
+      if (md !== null && (await copyText(md))) notify.success('Copied', { pill: true })
       else notify.error("Couldn't copy")
     },
   },

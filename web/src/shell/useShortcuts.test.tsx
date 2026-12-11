@@ -485,7 +485,7 @@ describe('Esc stops a running turn; ← always detaches', () => {
     screen.getByRole('button', { name: /back to session list/i }).focus()
     await user.keyboard('{Escape}')
     expect(socket.sendInterrupt).toHaveBeenCalledWith('s1')
-    expect(toastSpy).toHaveBeenCalledWith('Stopped · Esc')
+    expect(toastSpy).toHaveBeenCalledWith('Stopped · Esc', { pill: true })
     expect(app.path()).toBe('/sessions/s1')
   })
 

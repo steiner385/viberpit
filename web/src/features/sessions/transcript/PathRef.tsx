@@ -67,7 +67,7 @@ function FileLink({ text, path, rel, line, actions, label }: {
   }, [open, attachMention])
   const onSelect = async (id: string) => {
     if (id === 'attach') { pendingAttach.current = rel; return }
-    if (await copyText(path)) notify.success('Copied')
+    if (await copyText(path)) notify.success('Copied', { pill: true })
     else notify.error("Couldn't copy")
   }
   const labelled = label !== undefined

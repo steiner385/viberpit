@@ -114,7 +114,7 @@ describe('ChangesTab review bar', () => {
     expect(onSendReview).toHaveBeenCalledWith(EXPECTED_PROMPT, [])
     expect(screen.queryByRole('region', { name: 'Review comments' })).not.toBeInTheDocument()
     expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull()
-    expect(notify.success).toHaveBeenCalledWith('Sent 2 comments')
+    expect(notify.success).toHaveBeenCalledWith('Sent 2 comments', { pill: true })
   })
 
   it('a held (buffered) send also clears the draft, and says it is held', async () => {
@@ -123,7 +123,7 @@ describe('ChangesTab review bar', () => {
     renderTab(vi.fn<Send>(() => 'buffered'))
     await user.click(screen.getByRole('button', { name: 'Send to Claude' }))
     expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull()
-    expect(notify.success).toHaveBeenCalledWith('Queued 2 comments — they send when the connection is back')
+    expect(notify.success).toHaveBeenCalledWith('Queued 2 comments — they send when the connection is back', { pill: true })
   })
 
   it('a failed send keeps the draft and toasts an error', async () => {

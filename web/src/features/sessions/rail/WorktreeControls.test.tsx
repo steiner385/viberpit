@@ -113,7 +113,7 @@ describe('WorktreeControls — Repair', () => {
     mount()
     await userEvent.click(await screen.findByRole('button', { name: 'Repair' }))
     expect(screen.queryByRole('button', { name: 'Discard…' })).toBeNull()
-    await waitFor(() => expect(notify.success).toHaveBeenCalledWith('Worktree recreated on viberpit/s1'))
+    await waitFor(() => expect(notify.success).toHaveBeenCalledWith('Worktree recreated on viberpit/s1', { pill: true }))
     expect(posts).toEqual([{ path: '/sessions/s1/worktree/repair', body: undefined }])
   })
 

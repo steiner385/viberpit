@@ -44,7 +44,7 @@ export function WorktreeControls({ sessionId, busy, onDiscarded }: WorktreeContr
   // `mutateAsync`, not `mutate`'s callbacks: the result toasts even if the card has gone.
   function runRepair() {
     repair.mutateAsync(sessionId).then(
-      (res) => { notify.success(res.branch ? `Worktree recreated on ${res.branch}` : 'Worktree recreated') },
+      (res) => { notify.success(res.branch ? `Worktree recreated on ${res.branch}` : 'Worktree recreated', { pill: true }) },
       (err: unknown) => { notify.error(worktreeError(err, REPAIR_FAILED_FALLBACK).text) },
     )
   }

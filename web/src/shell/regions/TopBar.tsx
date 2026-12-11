@@ -6,8 +6,8 @@ import { NavItem } from './NavItem'
 import { NotificationsBell } from './NotificationsBell'
 
 /**
- * `app.rail` on phone, top half: brand on the left, Assistant and Help on the
- * right. Pairs with `NavBar` (see its note on why `app.rail` appears twice on
+ * `app.rail` on phone, top half: brand on the left, Notifications, Assistant
+ * and Help on the right. Pairs with `NavBar` (see its note on why `app.rail` appears twice on
  * phone and what `data-rail` is for).
  *
  * It deliberately renders NO `h1`. The page title is the page's own `h1`, owned

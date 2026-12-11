@@ -53,17 +53,6 @@ describe('notifyStore', () => {
     expect(entries()[0].actionDone).toBe(true)
   })
 
-  it('runAction reports a failing action via an error entry', async () => {
-    upsertEntry({
-      id: 'a',
-      kind: 'info',
-      title: 't',
-      action: { label: 'Go', onClick: () => Promise.reject(new Error('boom')) },
-    })
-    await runAction('a')
-    expect(entries().some((e) => e.kind === 'error')).toBe(true)
-  })
-
   it('persists without callbacks or ReactNode descriptions', () => {
     upsertEntry({
       id: 'a',
@@ -91,6 +80,31 @@ describe('notifyStore', () => {
     expect(list).toHaveLength(1)
     expect(list[0].title).toBe('old')
     expect(list[0].action).toBeUndefined()
+  })
+
+  it('drops persisted entries with a bad kind, a missing/NaN at, or a non-boolean seen', () => {
+    const ok = { id: 'ok', kind: 'info', title: 'fine', at: 1, seen: false }
+    localStorage.setItem(
+      NOTIFY_STORAGE_KEY,
+      JSON.stringify([
+        { ...ok, id: 'bad-kind', kind: 'fatal' },
+        { ...ok, id: 'no-at', at: undefined },
+        { ...ok, id: 'nan-at', at: null },
+        { ...ok, id: 'bad-seen', seen: 'no' },
+        null,
+        ok,
+      ]),
+    )
+    __resetNotifyStoreForTests({ rehydrate: true })
+    expect(entries().map((e) => e.id)).toEqual(['ok'])
+  })
+
+  it('survives getItem throwing', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('denied')
+    })
+    __resetNotifyStoreForTests({ rehydrate: true })
+    expect(entries()).toEqual([])
   })
 
   it('survives corrupt storage', () => {

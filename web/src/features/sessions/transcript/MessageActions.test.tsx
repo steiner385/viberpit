@@ -43,7 +43,7 @@ describe('MessageActions', () => {
     render(<MessageActions turn={turn} />)
     await userEvent.click(screen.getByRole('button', { name: /^Message actions/ }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Copy as Markdown' }))
-    await waitFor(() => expect(notify.success).toHaveBeenCalledWith('Copied'))
+    await waitFor(() => expect(notify.success).toHaveBeenCalledWith('Copied', { pill: true }))
     expect(writeText).toHaveBeenCalledWith('a\n\nb')
   })
 
@@ -111,7 +111,7 @@ describe('MessageActions — Fork from here', () => {
       atTurnId: 't1', mode: 'reply', requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     })
     // The copy is a lazy chunk: the toast follows the navigation by one import.
-    await waitFor(() => expect(notify.success).toHaveBeenCalledWith('Forked — files start from the current worktree, not this message'))
+    await waitFor(() => expect(notify.success).toHaveBeenCalledWith('Forked — files start from the current worktree, not this message', { pill: true }))
     expect(localStorage.getItem(storageKey('draft.child-1'))).toBeNull()
   })
 
