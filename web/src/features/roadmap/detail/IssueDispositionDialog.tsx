@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import { dispatchStartedText } from '@/api/automations'
 import { Link } from 'react-router-dom'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { ApiRequestError } from '@/api/client'
 import { useWorkItemIssue, useDispositionIssue, useReleaseHold, useDispatchBacklogGroup, useDecisions, useApproveEscalation } from '@/api/hooks'
 import type { IssueDispositionInput, WorkItemIssue } from '@/api/pm'
@@ -123,7 +123,7 @@ export function IssueDispositionDialog({ itemId, onClose }: { itemId: string; on
       if (text) setDispatchError(text)
       if (result.status === 'spawned' && result.session_id) {
         setSpawned({ id: result.session_id, name: result.session_name })
-        toast.success(dispatchStartedText(result))
+        notify.success(dispatchStartedText(result))
       }
     } catch (e) {
       setDispatchError(extractMutationErrorMessage(e, 'Could not approve the escalation.'))
@@ -144,7 +144,7 @@ export function IssueDispositionDialog({ itemId, onClose }: { itemId: string; on
       const result = await dispatch.mutateAsync([data.ref])
       if (result.status === 'spawned' && result.session_id) {
         setSpawned({ id: result.session_id, name: result.session_name })
-        toast.success(dispatchStartedText(result))
+        notify.success(dispatchStartedText(result))
       } else {
         setDispatchError(`Dispatch failed: ${result.status}`)
       }

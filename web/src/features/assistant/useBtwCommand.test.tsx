@@ -14,8 +14,8 @@ import { useBtwCommand } from './useBtwCommand'
 
 const status = { data: { enabled: true } as { enabled: boolean } | undefined }
 vi.mock('@/api/assistant', () => ({ useAssistantStatus: () => status }))
-vi.mock('sonner', () => ({ toast: vi.fn() }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 
 const BTW: Command = { name: 'btw', description: '', argumentHint: '<question>', kind: 'client', source: 'app' }
 
@@ -46,7 +46,7 @@ function setup(commands: Command[] = [BTW]) {
 }
 
 describe('useBtwCommand', () => {
-  beforeEach(() => { status.data = { enabled: true }; vi.mocked(toast).mockClear() })
+  beforeEach(() => { status.data = { enabled: true }; vi.mocked(notify.warning).mockClear() })
 
   it('/btw alone opens the drawer and sends nothing', () => {
     const t = setup()
@@ -92,7 +92,7 @@ describe('useBtwCommand', () => {
     status.data = { enabled: false }
     const t = setup()
     t.run('btw', 'hi')
-    expect(toast).toHaveBeenCalledWith('The Assistant is off — turn it on in Settings')
+    expect(notify.warning).toHaveBeenCalledWith('The Assistant is off — turn it on in Settings', { pill: true })
     expect(t.onCommand).not.toHaveBeenCalled()
     expect(t.drawer()).toBeNull()
     expect(t.pending()).toBeNull()

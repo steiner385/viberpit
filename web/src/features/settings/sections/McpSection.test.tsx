@@ -15,8 +15,8 @@ vi.mock('@/api/client', async (importOriginal) => ({
   },
 }))
 
-const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), toastMock) }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 
 import { McpSection } from './McpSection'
 import { api, ApiRequestError } from '@/api/client'
@@ -480,7 +480,7 @@ describe('McpSection', () => {
       mockConfig(true)
       window.history.replaceState(null, '', '/settings/mcp?signedIn=notion')
       renderSection()
-      await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(
+      await waitFor(() => expect(notify.success).toHaveBeenCalledWith(
         'Signed in to notion — every account and runner can use it now.'))
       expect(window.location.search).toBe('')
     })
@@ -496,7 +496,7 @@ describe('McpSection', () => {
       mockConfig(true)
       window.history.replaceState(null, '', `/settings/mcp?signInError=${encodeURIComponent(code)}`)
       renderSection()
-      await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(message))
+      await waitFor(() => expect(notify.error).toHaveBeenCalledWith(message))
       expect(window.location.search).toBe('')
     })
   })

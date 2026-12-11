@@ -3,7 +3,7 @@
  *  - an error card's recovery actions by error `kind` — Switch model opens the prompt
  *    row's picker, Lower effort posts one level down, a missing model offers no retry;
  *  - the Environment card's worktree Discard (confirm with counts, branch, restore hint
- *    and the ignored-files warning; leaves the session; the refs ride a toast) and
+ *    and the ignored-files warning; leaves the session; the refs ride a pill, kept in the bell history) and
  *    Repair (only for a missing worktree);
  *  - ⌘K "New session on repo@branch": the dispatch bar opens on that repo with a branch
  *    chip, the create sends the branch, and a 409 `branch_switch_failed` is shown.
@@ -102,6 +102,10 @@ async function noOverflow(page: Page) {
   expect(doc.scrollWidth).toBeLessThanOrEqual(doc.clientWidth)
 }
 
+async function openBellHistory(page: Page) {
+  await page.getByRole('button', { name: /^Notifications/ }).locator('visible=true').first().click()
+}
+
 for (const width of [1440, 390]) {
   test(`${width}px: a rate-limited turn offers Switch model, Lower effort and Rewind & retry`, async ({ page }) => {
     const { posts } = await openSession(page, width)
@@ -135,7 +139,7 @@ for (const width of [1440, 390]) {
     expect(posts).toHaveLength(0)
   })
 
-  test(`${width}px: Discard confirms with the facts, leaves the session, and keeps the refs in a toast`, async ({ page }) => {
+  test(`${width}px: Discard confirms with the facts, leaves the session, and keeps the refs in a pill and the bell history`, async ({ page }) => {
     const { posts } = await openSession(page, width)
     const env = await environment(page, width)
     await env.getByRole('button', { name: 'Discard…' }).click()
@@ -157,9 +161,13 @@ for (const width of [1440, 390]) {
     await expect.poll(() => posts.map((p) => [new URL(p.url()).pathname, p.postDataJSON()]))
       .toEqual([[`/api/sessions/${sid}/worktree/discard`, { confirm: true }]])
     await expect(page).not.toHaveURL(new RegExp(`/sessions/${sid}`))
-    const toast = page.getByText('Discarded — worktree and branch viberpit/parity-session removed')
-    await expect(toast).toBeVisible()
-    await expect(page.getByRole('button', { name: DISCARDED.restoreCommand })).toBeVisible()
+    const pillText = 'Discarded — worktree and branch viberpit/parity-session removed'
+    await expect(page.getByText(pillText)).toBeVisible()
+    // The pill is the title only; the same notice, with the restore command, is kept in the bell's history.
+    await openBellHistory(page)
+    const history = page.getByRole('dialog', { name: 'Notifications' })
+    await expect(history.getByText(pillText)).toBeVisible()
+    await expect(history.getByRole('button', { name: DISCARDED.restoreCommand })).toBeVisible()
   })
 
   test(`${width}px: a missing worktree offers Repair, not Discard`, async ({ page }) => {
@@ -170,7 +178,9 @@ for (const width of [1440, 390]) {
     await env.getByRole('button', { name: 'Repair' }).click()
     await expect(env.getByRole('button', { name: 'Discard…' })).toHaveCount(0)
     await expect.poll(() => posts.map((p) => new URL(p.url()).pathname)).toEqual([`/api/sessions/${sid}/worktree/repair`])
-    await expect(page.getByText('Worktree recreated on viberpit/parity-session')).toBeVisible()
+    // A repair success is history-only (no pill): it lands under the bell.
+    await openBellHistory(page)
+    await expect(page.getByRole('dialog', { name: 'Notifications' }).getByText('Worktree recreated on viberpit/parity-session')).toBeVisible()
   })
 
   test(`${width}px: ⌘K starts a session on a branch, and a refused checkout says why`, async ({ page }) => {

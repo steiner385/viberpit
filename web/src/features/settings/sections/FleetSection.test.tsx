@@ -39,8 +39,8 @@ vi.mock('@/api/client', async (importOriginal) => {
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() } }
 })
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 
 function engineState(over: Partial<HostEngineState> = {}): HostEngineState {
   return {
@@ -347,7 +347,7 @@ describe('FleetSection — weight and cap', () => {
     const input = screen.getByLabelText('cap for rocky')
     fireEvent.change(input, { target: { value: '7' } })
     fireEvent.blur(input)
-    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    await waitFor(() => expect(notify.error).toHaveBeenCalled())
   })
 
   it('has one heading (the chassis h2), not a second "Fleet" h3 (spec 2026-09-20 C2)', () => {

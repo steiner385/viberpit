@@ -9,7 +9,7 @@
 import { useContext, useState } from 'react'
 import { dispatchStartedText } from '@/api/automations'
 import { Link } from 'react-router-dom'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import type { HeldItem } from '@/api/roadmap'
 import { useApproveEscalation, useReleaseHold } from '@/api/hooks'
 import { extractMutationErrorMessage } from '@/api/queryClient'
@@ -49,7 +49,7 @@ export function HeldIssueCard({ item, showProduct = false }: { item: HeldItem; s
       if (text) setNotice(text)
       if (result.status === 'spawned' && result.session_id) {
         setSpawned({ id: result.session_id, name: result.session_name })
-        toast.success(dispatchStartedText(result))
+        notify.success(dispatchStartedText(result))
       }
     } catch { /* shown inline below */ }
   }

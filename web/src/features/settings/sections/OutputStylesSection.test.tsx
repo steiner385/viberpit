@@ -12,7 +12,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { queryClient as appQueryClient } from '@/api/queryClient'
 import OutputStylesSection from './OutputStylesSection'
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 const STYLES = [
   { name: 'default', source: 'builtin', description: null },

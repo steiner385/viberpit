@@ -15,7 +15,7 @@
  * the Assistant is off and sends nothing. Unknown (still loading) counts as on.
  */
 import { useCallback } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { useAssistantStatus } from '@/api/assistant'
 import { useRequestAssistant } from '@/shell/assistantGestures'
 import type { SessionRuntime } from '@/session/useSessionRuntime'
@@ -29,7 +29,7 @@ export function useBtwCommand(
   const ours = commands.some((c) => c.name === 'btw' && c.kind === 'client')
   return useCallback((name: string, args: string) => {
     if (name !== 'btw' || !ours) { onCommand(name, args); return }
-    if (off) { toast('The Assistant is off — turn it on in Settings'); return }
+    if (off) { notify.warning('The Assistant is off — turn it on in Settings', { pill: true }); return }
     requestAssistant({ send: args, sessionId })
   }, [ours, off, onCommand, requestAssistant, sessionId])
 }

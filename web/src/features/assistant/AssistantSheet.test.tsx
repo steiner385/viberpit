@@ -20,11 +20,8 @@ vi.mock('@/api/assistant', () => ({
   useAssistantFeedback: vi.fn(() => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false })),
 }))
 
-// `toast` is spied (a dropped /btw says why, D-12); the rest of sonner stays real.
-vi.mock('sonner', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('sonner')>()
-  return { ...actual, toast: Object.assign(vi.fn(), actual.toast) }
-})
+// `notify.warning` is spied (a dropped /btw says why, D-12).
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 // The real SessionRuntimeProvider owns a live WebSocket attach/detach cycle
 // (useSessionRuntime) — well outside what this test needs to prove (states +
@@ -56,7 +53,7 @@ import { useAssistantSession, useAssistantStatus } from '@/api/assistant'
 import { ApiRequestError } from '@/api/client'
 import * as runtimeModule from '@/features/sessions/SessionRuntimeProvider'
 import { useSessionRuntimeContext } from '@/features/sessions/SessionRuntimeProvider'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 // `renderApp` (web/src/test/renderApp.tsx) mounts the real shell at a path in a
 // layout mode; opening `?drawer=assistant` on desktop renders the sheet through
 // DrawerHost — the same route the user takes, so the test also proves the
@@ -424,7 +421,7 @@ describe('AssistantSheet', () => {
     const user = userEvent.setup()
     renderApp({ path: '/sessions/s1', mode: 'desktop', queryClient: seeded() })
     await user.type(dock(), '/btw why{Enter}')
-    expect(toast).toHaveBeenCalledWith('The Assistant is off — turn it on in Settings')
+    expect(notify.warning).toHaveBeenCalledWith('The Assistant is off — turn it on in Settings', { pill: true })
     expect(drawer()).toBeNull()
     expect(rt.onPrompt).not.toHaveBeenCalled()
     expect(rt.onCommand).not.toHaveBeenCalled()
@@ -567,7 +564,7 @@ describe('AssistantSheet', () => {
     await remount(app.router, '/sessions/s2')
     expect(rt.onPlainPrompt).not.toHaveBeenCalled()
     expect(rt.onPrompt).not.toHaveBeenCalled()
-    expect(toast).toHaveBeenCalledWith('That question was about another session — ask again here')
+    expect(notify.warning).toHaveBeenCalledWith('That question was about another session — ask again here', { pill: true })
     await remount(app.router, '/sessions/s1')
     expect(rt.onPlainPrompt).not.toHaveBeenCalled()
   })

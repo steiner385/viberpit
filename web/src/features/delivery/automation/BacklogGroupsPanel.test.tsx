@@ -34,7 +34,7 @@ vi.mock('@/api/hooks', () => ({
   useCancelCopilotAdd: vi.fn(() => ({ mutate: vi.fn(), isPending: false })),
   useAssessDispatch: vi.fn(() => ({ assess: vi.fn() })),
 }))
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 describe('BacklogGroupsPanel', () => {
   beforeEach(() => {
@@ -120,25 +120,25 @@ describe('BacklogGroupsPanel', () => {
   })
 
   it('shows the failure inline instead of a toast', async () => {
-    const { toast } = await import('sonner')
+    const { notify } = await import('@/shell/notify')
     mutate.mockRejectedValue(new Error('network error'))
     render(<BacklogGroupsPanel enabled />)
     fireEvent.click(screen.getByRole('button', { name: /dispatch/i }))
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent('Failed to dispatch group'),
     )
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 
   it('shows a non-spawned status inline instead of a toast', async () => {
-    const { toast } = await import('sonner')
+    const { notify } = await import('@/shell/notify')
     mutate.mockResolvedValue({ status: 'no_capacity' })
     render(<BacklogGroupsPanel enabled />)
     fireEvent.click(screen.getByRole('button', { name: /dispatch/i }))
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent('Dispatch failed: no_capacity'),
     )
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 
   it('clears the inline error on the next dispatch attempt', async () => {

@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { ApiRequestError } from '@/api/client'
 import type { MapChangeInput } from '@/api/pm'
 import { cap, product } from '../__fixtures__/map'
@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
   isPending: false,
   errorMessage: vi.fn((_e: unknown, fallback: string) => `mapped:${fallback}`),
 }))
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 vi.mock('@/api/hooks', () => ({
   useEditMapChanges: () => ({ mutateAsync: h.mutateAsync, isPending: h.isPending, isError: false, error: null }),
   mapChangesErrorMessage: (e: unknown, fallback: string) => h.errorMessage(e, fallback),
@@ -50,7 +50,7 @@ beforeEach(() => {
   h.mutateAsync = vi.fn().mockResolvedValue(RESULT)
   h.isPending = false
   h.errorMessage.mockClear()
-  vi.mocked(toast.success).mockClear()
+  vi.mocked(notify.success).mockClear()
 })
 
 describe('NewCapabilityDialog', () => {
@@ -65,9 +65,9 @@ describe('NewCapabilityDialog', () => {
     // found" and a retry from there would 422 `slug_taken`. Stay put, say where
     // it went.
     expect(screen.getByTestId('here')).toHaveTextContent(/^\/roadmap\/kindash$/)
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('Added "Voice notes!"'))
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('PR #31'))
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('next sync'))
+    expect(notify.success).toHaveBeenCalledWith(expect.stringContaining('Added "Voice notes!"'))
+    expect(notify.success).toHaveBeenCalledWith(expect.stringContaining('PR #31'))
+    expect(notify.success).toHaveBeenCalledWith(expect.stringContaining('next sync'))
   })
 
   it('says the PR is still being opened when the pointer carries no number yet', async () => {
@@ -75,8 +75,8 @@ describe('NewCapabilityDialog', () => {
     mount()
     fireEvent.change(screen.getByLabelText(/Title/), { target: { value: 'Voice notes' } })
     create()
-    await waitFor(() => expect(toast.success).toHaveBeenCalled())
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('PR #…'))
+    await waitFor(() => expect(notify.success).toHaveBeenCalled())
+    expect(notify.success).toHaveBeenCalledWith(expect.stringContaining('PR #…'))
   })
 
   it('keeps an edited slug and sends the summary and the preset parent', async () => {
@@ -113,7 +113,7 @@ describe('NewCapabilityDialog', () => {
     expect(h.errorMessage).toHaveBeenCalledWith(refusal, expect.any(String))
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByTestId('here')).toHaveTextContent(/^\/roadmap\/kindash$/)
-    expect(toast.success).not.toHaveBeenCalled()
+    expect(notify.success).not.toHaveBeenCalled()
   })
 
   it('renders nothing when closed', () => {

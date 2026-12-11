@@ -10,7 +10,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { AppToaster } from '@/shell/AppToaster'
 import { QK, useCloseSession } from '@/api/hooks'
 import { session } from '@/test/factories'
@@ -37,7 +37,7 @@ beforeEach(() => { stubMatchMedia([]) })
 
 afterEach(async () => {
   await virtual.stop()
-  act(() => { toast.dismiss() })
+  act(() => { notify.dismiss() })
   vi.useRealTimers()
 })
 
@@ -91,7 +91,7 @@ describe('J5 — the archive toast', () => {
   // The pill now leaves after PILL_DURATION_MS (8 s); WCAG SC 2.2.1 is met by the
   // notification history, where the Undo entry persists. Within the pill window it
   // must outlast sonner's default 4 s timeout, with Undo still named and reachable.
-  it('outlasts the default toast timeout — still there, Undo still named', async () => {
+  it('outlasts the default sonner timeout — still there, Undo still named', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     await mountAndArchive()
     await act(async () => { vi.advanceTimersByTime(6_000) })
@@ -104,11 +104,11 @@ describe('J5 — the archive toast', () => {
 })
 
 describe('J5 — negative controls', () => {
-  it('a toast left on the default timeout is gone a minute later', async () => {
+  it('a pill left to its timeout is gone a minute later', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     render(<AppToaster />)
     await settle()
-    act(() => { toast.success('Archived Fix the login flow', { action: { label: 'Undo', onClick: () => {} } }) })
+    act(() => { notify.success('Archived Fix the login flow', { action: { label: 'Undo', onClick: () => {} } }) })
     await screen.findByText('Archived Fix the login flow')
     await act(async () => { vi.advanceTimersByTime(60_000) })
     await settle()

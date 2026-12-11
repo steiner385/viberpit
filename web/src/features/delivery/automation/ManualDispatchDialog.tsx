@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { useBacklogCandidates, useDispatchBacklogGroup } from '@/api/hooks'
 import { dispatchStartedText, type BacklogCandidate } from '@/api/automations'
 import { Dialog } from '@/ui/Dialog'
@@ -63,8 +63,8 @@ export function ManualDispatchDialog({
       const r = await dispatch.mutateAsync(refs)
       if (r.status === 'spawned') {
         // The dialog closes and navigates away, so there is no inline owner
-        // left for a success message — a toast is the only surface.
-        toast.success(dispatchStartedText(r))
+        // left for a success message — a notification is the only surface.
+        notify.success(dispatchStartedText(r))
         if (r.session_id) onOpenSession?.(r.session_id)
         setSelected(new Set())
         close()

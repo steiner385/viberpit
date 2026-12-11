@@ -36,7 +36,7 @@ import { Button } from '@/ui/Button'
 import { AssistantHeader } from './AssistantHeader'
 import { FollowUpChips, StarterChips } from './StarterChips'
 import { startersFor } from './starters'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { useAssistantGestures, usePendingAssistantSend } from '@/shell/assistantGestures'
 import { selectPromptScope } from '@/session/selectors'
 import type { PromptContext } from '@/session/events'
@@ -103,7 +103,7 @@ function AssistantSheetBody() {
 
   // `/btw <question>` (D-12): send the question `requestAssistant` parked, once the
   // replay has settled — about the session it was asked in, and only while that session
-  // is still the open one; otherwise it is dropped with a toast rather than sent about
+  // is still the open one; otherwise it is dropped with a notice rather than sent about
   // another. `onPlainPrompt` is the composer's send/queue path (a running turn queues
   // it) without chat-arming, so an armed question never swallows it as its answer.
   // `take()` clears the slot as it reads it, so a remount, a re-render or a second
@@ -117,7 +117,7 @@ function AssistantSheetBody() {
     const parked = take()
     if (parked === null) return
     if (parked.sessionId !== openSessionId) {
-      toast('That question was about another session — ask again here')
+      notify.warning('That question was about another session — ask again here', { pill: true })
       return
     }
     onPlainPrompt(parked.text, [], scopedContext(parked.sessionId))

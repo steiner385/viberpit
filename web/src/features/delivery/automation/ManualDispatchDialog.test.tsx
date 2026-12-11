@@ -20,7 +20,7 @@ vi.mock('@/api/hooks', () => ({
   useCancelCopilotAdd: vi.fn(() => ({ mutate: vi.fn(), isPending: false })),
   useAssessDispatch: vi.fn(() => ({ assess: vi.fn() })),
 }))
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 describe('ManualDispatchDialog', () => {
   const onClose = vi.fn()
@@ -97,18 +97,18 @@ describe('ManualDispatchDialog', () => {
   })
 
   it('shows the failure inline and keeps the dialog open', async () => {
-    const { toast } = await import('sonner')
+    const { notify } = await import('@/shell/notify')
     mutate.mockRejectedValue(new Error('network error'))
     render(<ManualDispatchDialog open onClose={onClose} />)
     fireEvent.click(screen.getByLabelText('Select o/r#7'))
     fireEvent.click(screen.getByRole('button', { name: /dispatch 1/i }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Failed to dispatch'))
     expect(onClose).not.toHaveBeenCalled()
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 
   it('shows a non-spawned status inline and keeps the dialog open', async () => {
-    const { toast } = await import('sonner')
+    const { notify } = await import('@/shell/notify')
     mutate.mockResolvedValue({ status: 'no_capacity' })
     render(<ManualDispatchDialog open onClose={onClose} />)
     fireEvent.click(screen.getByLabelText('Select o/r#7'))
@@ -117,7 +117,7 @@ describe('ManualDispatchDialog', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Dispatch failed: no_capacity'),
     )
     expect(onClose).not.toHaveBeenCalled()
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 
   it('clears the inline error when the dialog is closed', async () => {

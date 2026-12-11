@@ -13,7 +13,7 @@
  * restorable digest.
  */
 import { useEffect, useId, useRef, useState } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import {
   useAttachFeedbackCluster, useDismissFeedbackCluster, useFeedbackClusterDraft,
   useFeedbackClusters, useFileFeedbackCluster, useRestoreFeedbackReports, useSessions,
@@ -104,7 +104,7 @@ export function FeedbackInbox({ automationId, paused = false }: {
       outcomeToast(r)
       return r.level === 'ok'
     } catch (e) {
-      toast.error(extractMutationErrorMessage(e, 'Could not dismiss'))
+      notify.error(extractMutationErrorMessage(e, 'Could not dismiss'))
       return false
     }
   }
@@ -278,7 +278,7 @@ function AgedOutDigest({ automationId, digest }: { automationId: string; digest:
     try {
       outcomeToast(await restore.mutateAsync({ ids: [r.id] }))
     } catch (e) {
-      toast.error(extractMutationErrorMessage(e, 'Could not restore'))
+      notify.error(extractMutationErrorMessage(e, 'Could not restore'))
     }
   }
 
