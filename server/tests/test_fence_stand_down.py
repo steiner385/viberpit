@@ -7,6 +7,7 @@ stamped to it. Drives ``_heartbeat_tick`` directly against a fenced row (no slee
 """
 from __future__ import annotations
 
+import logging
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,7 +17,9 @@ from server.db import db_session
 from server.db.models import HostHeartbeat, Session as DbSession
 from server.sessions import host_heartbeat
 from server.sessions import orchestrator as orchestrator_module
-from server.sessions.orchestrator import SessionOrchestrator, self_host_name
+from server.sessions.orchestrator import (
+    FENCE_REJECTED, FENCE_SELF, SessionOrchestrator, self_host_name,
+)
 from server.sessions.orphaned_asks import CLOSE_REASON_RESTART
 from server.tests.fakes.fake_factory import fake_sdk_factory
 
@@ -47,13 +50,19 @@ async def _fence_bump(host: str) -> None:
                          .values(fence=HostHeartbeat.fence + 1))
 
 
+def _stand_down_fields(caplog) -> dict:
+    (rec,) = [r for r in caplog.records if getattr(r, "event", None) == "host.fenced_stand_down"]
+    return rec.fields
+
+
 async def _row_status(sid: str) -> str:
     async with db_session() as db:
         return (await db.execute(sa_select(DbSession.status).where(DbSession.id == sid))).scalar_one()
 
 
 @pytest.mark.asyncio
-async def test_fenced_tick_stands_down_and_rehydrates_only_own_rows(isolated_db, monkeypatch):
+async def test_fenced_tick_stands_down_and_rehydrates_only_own_rows(isolated_db, monkeypatch,
+                                                                   caplog):
     """Acceptance 2 of the spec: a partitioned host whose sessions were adopted away
     returns, is fenced, and double-drives nothing."""
     monkeypatch.setenv("VIBERPIT_DAEMON_ROLE", "worker")
@@ -78,8 +87,14 @@ async def test_fenced_tick_stands_down_and_rehydrates_only_own_rows(isolated_db,
     monkeypatch.setattr(orchestrator_module.SessionOrchestrator, "_update_session_row", spy_update)
 
     await _fence_bump(me)
-    await orch._heartbeat_tick()          # beat rejected → _on_fenced
+    with caplog.at_level(logging.WARNING, logger="server.sessions.orchestrator"):
+        await orch._heartbeat_tick()      # beat rejected → _on_fenced
 
+    # #3743: a real rejection says so, and the stand-down event carries the reason.
+    crit = [r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL]
+    assert len(crit) == 1 and "FENCED — our beat was rejected" in crit[0]
+    assert _stand_down_fields(caplog) == {"host": me, "drivers_closed": 1,
+                                          "reason": FENCE_REJECTED, "silent_s": None}
     # (2) drivers closed as a RESTART (asks settle "interrupted", not refused)
     assert live.closed_with == [CLOSE_REASON_RESTART]
     assert orch._drivers == {}
@@ -136,9 +151,11 @@ async def test_on_fenced_survives_a_failing_reregister_and_rehydrates_later(
 
 @pytest.mark.asyncio
 async def test_beats_failing_past_the_dead_threshold_are_a_fence_from_our_side(
-        isolated_db, monkeypatch):
+        isolated_db, monkeypatch, caplog):
     """FR-101: a renewal that has been failing for host_dead_after_s IS a fence — the
-    primary on the other side of the partition has declared us dead by now."""
+    primary on the other side of the partition has declared us dead by now. The log
+    must say it is an ASSUMPTION (#3743): rocky self-fenced on a 280 s loop stall while
+    the primary declared nothing, and the old "our beat was rejected" text lied."""
     import time
     me = self_host_name()
     await _seed("mine", host=me)
@@ -153,7 +170,13 @@ async def test_beats_failing_past_the_dead_threshold_are_a_fence_from_our_side(
     await orch._heartbeat_tick()
     assert orch._hb_fenced is False and live.closed_with == []
     orch._hb_last_ok = time.monotonic() - 301           # silent past the threshold
-    await orch._heartbeat_tick()
+    with caplog.at_level(logging.WARNING, logger="server.sessions.orchestrator"):
+        await orch._heartbeat_tick()
+    crit = [r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL]
+    assert len(crit) == 1 and "SELF-FENCED — no beat accepted for 301s" in crit[0]
+    assert "rejected" not in crit[0]
+    fields = _stand_down_fields(caplog)
+    assert fields["reason"] == FENCE_SELF and fields["silent_s"] >= 301
     assert live.closed_with == [CLOSE_REASON_RESTART]   # stood down…
     assert orch._hb_fenced is False and orch._hb_fence == 1   # …and re-registered (DB back)
     assert set(orch._records) == {"mine"}

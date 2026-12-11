@@ -693,6 +693,11 @@ _CloseFn = TypeVar("_CloseFn", bound=Callable[..., Awaitable[None]])
 
 _HbResult = TypeVar("_HbResult")
 
+# Why `_on_fenced` is standing down (#3743): the primary REJECTED our beat (it bumped
+# the fence), or no beat landed for host_dead_after_s and we fence OURSELVES (FR-101).
+FENCE_REJECTED = "rejected"
+FENCE_SELF = "self_fenced"
+
 
 async def _bounded_heartbeat_call(aw: Awaitable[_HbResult]) -> _HbResult:
     """Await one host-heartbeat DB call for at most one beat interval.
@@ -4654,11 +4659,11 @@ class SessionOrchestrator:
                 # — the primary cannot tell us, and our drivers must not keep writing
                 # into transcripts another host is now resuming (NFR-2).
                 log.warning("host-heartbeat: no beat accepted for %.0fs (DB unreachable "
-                            "from this host) — treating it as fenced", silent_s,
-                            exc_info=True)
+                            "from this host, or its event loop stalled) — treating it "
+                            "as fenced", silent_s, exc_info=True)
                 self._hb_fenced = True
                 self._hb_fence = None
-                await self._on_fenced()
+                await self._on_fenced(reason=FENCE_SELF, silent_s=silent_s)
                 return
             log.warning("host-heartbeat: beat failed (DB error) — retrying next beat",
                         exc_info=True)
@@ -4669,9 +4674,10 @@ class SessionOrchestrator:
             # this instant on the fenced daemon writes no session status at all.
             self._hb_fenced = True
             self._hb_fence = None
-            await self._on_fenced()
+            await self._on_fenced(reason=FENCE_REJECTED)
 
-    async def _on_fenced(self) -> None:
+    async def _on_fenced(self, *, reason: str = FENCE_REJECTED,
+                         silent_s: float | None = None) -> None:
         """Stand down (spec 002 FR-202): the primary declared this host dead and bumped
         its fence, so its sessions are being adopted elsewhere (``adoption.adopt_host``)
         and anything this process still does to them is a double-drive.
@@ -4685,14 +4691,31 @@ class SessionOrchestrator:
         the rows still stamped to this host (a worker's filter; the primary's rows were
         never anyone else's to take) — anything adopted away is simply gone from here;
         (6) the fenced flag clears and the heartbeat resumes. Never raises into the
-        heartbeat loop (NFR-5); a failed re-register is retried by the next tick."""
+        heartbeat loop (NFR-5); a failed re-register is retried by the next tick.
+
+        ``reason`` says which of two very different triggers fired: ``FENCE_REJECTED``
+        (the primary really did bump our fence) or ``FENCE_SELF`` (FR-101: no beat
+        landed for ``silent_s`` — the DB was unreachable or our own loop stalled — so we
+        ASSUME the primary declared us dead). The stand-down is identical; only the log
+        text differs, so an investigator is not sent hunting for a primary-side
+        declaration that never happened (#3743)."""
         me = self_host_name()
-        log.critical(
-            "host-heartbeat: FENCED — our beat was rejected: the primary declared host "
-            "%r dead and its sessions are being adopted elsewhere. Standing down: "
-            "closing %d live driver(s), dropping %d record(s), re-registering at the "
-            "new fence, rehydrating what is still stamped here.", me,
-            len(getattr(self, "_drivers", {})), len(getattr(self, "_records", {})))
+        n_drivers = len(getattr(self, "_drivers", {}))
+        n_records = len(getattr(self, "_records", {}))
+        if reason == FENCE_SELF:
+            log.critical(
+                "host-heartbeat: SELF-FENCED — no beat accepted for %.0fs (DB unreachable "
+                "or event loop stalled); assuming the primary declared host %r dead. "
+                "Standing down: closing %d live driver(s), dropping %d record(s), "
+                "re-registering, rehydrating what is still stamped here.",
+                silent_s or 0.0, me, n_drivers, n_records)
+        else:
+            log.critical(
+                "host-heartbeat: FENCED — our beat was rejected: the primary declared host "
+                "%r dead and its sessions are being adopted elsewhere. Standing down: "
+                "closing %d live driver(s), dropping %d record(s), re-registering at the "
+                "new fence, rehydrating what is still stamped here.", me,
+                n_drivers, n_records)
         try:
             # A driver build in flight (a rotation's `_reassign`, a spawn) would register
             # a fresh driver AFTER the close below, for a session now stamped elsewhere.
@@ -4712,7 +4735,8 @@ class SessionOrchestrator:
             if hasattr(self, "_resume_recovery"):
                 self._resume_recovery.clear()
             log_event(log, logging.WARNING, "host.fenced_stand_down", host=me,
-                      drivers_closed=closed)
+                      drivers_closed=closed, reason=reason,
+                      silent_s=None if silent_s is None else round(silent_s, 1))
         except Exception:  # noqa: BLE001 — the stand-down must finish and re-register
             log.warning("host-heartbeat: stand-down of %r hit an error — continuing to "
                         "re-register", me, exc_info=True)
