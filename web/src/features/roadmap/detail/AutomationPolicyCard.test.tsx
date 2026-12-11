@@ -114,7 +114,7 @@ function legendFor(input: HTMLElement): string | null {
 describe('AutomationPolicyCard', () => {
   it('renders every schema field with the default and the not-opted-in note when the policy is null', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: null })} />)
-    expect(screen.getByText(/Keep work moving is Off until you choose a level/)).toBeInTheDocument()
+    expect(screen.getByText(/Keep work moving is Off until you choose a level above/)).toBeInTheDocument()
     expect(screen.getByLabelText('Keep work moving')).toHaveValue('off')
     expect(screen.getByLabelText('Ladder top tier')).toHaveValue('fable')
     expect(screen.getByLabelText('Session model')).toHaveValue('auto')
@@ -136,7 +136,7 @@ describe('AutomationPolicyCard', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({
       automationPolicy: { trusted_authors: ['app/viberpit'] },
     })} />)
-    expect(screen.getByText(/Keep work moving is Off until you choose a level/)).toBeInTheDocument()
+    expect(screen.getByText(/Keep work moving is Off until you choose a level above/)).toBeInTheDocument()
   })
 
   it('adding a skip label sends the full list, additive to whatever is already there', () => {
@@ -161,7 +161,7 @@ describe('AutomationPolicyCard', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({
       automationPolicy: { dispatch: 'propose', queue_min_status: 'triaged' },
     })} />)
-    expect(screen.queryByText(/Keep work moving is Off until you choose a level/)).toBeNull()
+    expect(screen.queryByText(/Keep work moving is Off until you choose a level above/)).toBeNull()
     expect(screen.getByLabelText('Keep work moving')).toHaveValue('propose')
     expect(screen.getByLabelText('Minimum board status')).toHaveValue('triaged')
   })
@@ -258,6 +258,40 @@ describe('AutomationPolicyCard', () => {
     const labels = Array.from(jobs.querySelectorAll('label')).map((l) => l.textContent)
     expect(labels).toEqual(['Keep work moving', 'Look after sessions', 'Keep the board in sync', 'How much may run without you'])
     expect(container.querySelector('details')?.contains(jobs)).toBe(false)
+  })
+
+  it('says what the selected word does, per cap, at body contrast', () => {
+    renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: { dispatch: 'propose', session_assistance: 'off', needs_you_automation: 'dry_run' } })} />)
+    expect(screen.getByText('Ready issues are proposed; you start them.')).toHaveClass('text-ink')
+    expect(screen.getByText('Sessions for this product get no automatic answers or nudges.')).toBeInTheDocument()
+    expect(screen.getByText('Stale cards are noted for you; nothing is moved.')).toBeInTheDocument()
+    expect(screen.queryByText(/Fleet job:/)).toBeNull()
+  })
+
+  it('covers the remaining words', () => {
+    renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: { dispatch: 'auto', session_assistance: 'on', needs_you_automation: 'on' } })} />)
+    expect(screen.getByText('Ready issues are picked up and worked automatically.')).toBeInTheDocument()
+    expect(screen.getByText("Sessions get the same help as the fleet's Look after sessions job.")).toBeInTheDocument()
+    expect(screen.getByText("Stale cards are tidied within this product's risk setting.")).toBeInTheDocument()
+  })
+
+  it('describes Off for dispatch and the board', () => {
+    renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: { dispatch: 'off', needs_you_automation: 'off' } })} />)
+    expect(screen.getByText('No new issues are picked up for this product.')).toBeInTheDocument()
+    expect(screen.getByText('Board cards are left as they are.')).toBeInTheDocument()
+  })
+
+  it('falls back to the fleet job promise for a word it has no consequence for', () => {
+    renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: { dispatch: 'mystery' } })} />)
+    expect(screen.getByText('Fleet job: pick up ready issues.')).toBeInTheDocument()
+  })
+
+  it('keeps Issue implementation eligibility and Repository coverage inside Advanced', () => {
+    const { container } = renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
+    const advanced = container.querySelector('details') as HTMLElement
+    for (const name of ['Issue implementation eligibility', 'Repository coverage']) {
+      expect(advanced.contains(screen.getByRole('heading', { name }))).toBe(true)
+    }
   })
 
   it('shows ladder words and saves the stored values only', () => {

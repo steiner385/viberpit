@@ -19,7 +19,7 @@ import { usePolicySchema, useUpdateProductPolicy, useProductPolicyCoverage, useP
 import { extractMutationErrorMessage } from '@/api/queryClient'
 import { ConfigInput } from '@/features/delivery/automation/ConfigInput'
 import { deliveryPath, jobPath } from '@/features/delivery/deliveryNavState'
-import { capOptions, FLEET_ONLY_JOBS, JOB_CAPS, RISK_TOLERANCE_LABEL } from './productJobCaps'
+import { capOptions, consequenceFor, FLEET_ONLY_JOBS, JOB_CAPS, RISK_TOLERANCE_LABEL, wordForValue } from './productJobCaps'
 import { Banner } from '@/ui/Banner'
 import { Field } from '@/ui/Field'
 import { Select } from '@/ui/Select'
@@ -198,12 +198,14 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
     // A stored value the ladder does not know still shows, as itself.
     if (options.length > 0 && !options.some((o) => o.value === current)) options.unshift({ value: current, word: current })
     const promise = jobs.data?.find((j) => j.id === cap.jobId)?.promise
+    const consequence = consequenceFor(cap.key, wordForValue(cap.key, current, jobs.data))
+      ?? (promise ? `Fleet job: ${promise}` : undefined)
     return (
       <Field
         key={cap.key} label={cap.label} htmlFor={cap.key}
         help={ladderFailed
           ? 'Could not load the job levels, so the stored values show. They refresh on their own.'
-          : promise ? `Fleet job: ${promise}` : undefined}
+          : consequence && <span className="text-ink">{consequence}</span>}
       >
         {options.length === 0
           ? <Select id={cap.key} disabled><option>Loading…</option></Select>
@@ -244,7 +246,7 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
           the fleet's trusted authors (#3449) and still has dispatch unset. */}
       {live && project.automationPolicy?.dispatch === undefined && (
         <p className="text-sm text-ink-muted">
-          Keep work moving is Off until you choose a level.
+          Keep work moving is Off until you choose a level above.
         </p>
       )}
       {/* A native fieldset disables every descendant control at once — ConfigInput
@@ -296,6 +298,85 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
               </fieldset>
             )}
           </fieldset>
+        <section aria-labelledby="implementation-policy-heading" className="flex flex-col gap-2 border-t border-edge pt-3">
+          <h4 id="implementation-policy-heading" className="text-sm font-medium">Issue implementation eligibility</h4>
+          {implementation.isPending ? (
+            <p className="text-sm text-ink-muted" role="status">Checking implementation policy…</p>
+          ) : implementation.isError || !implementation.data ? (
+            <p className="text-sm text-ink-muted" role="status">Implementation policy is unavailable.</p>
+          ) : (
+            <>
+              <p className="text-sm text-ink-muted">{implementation.data.explanation}</p>
+              <p className="text-xs text-ink-muted">
+                Observed <time dateTime={implementation.data.observedAt}>{implementation.data.observedAt}</time>
+              </p>
+              <p className="text-sm text-ink-muted">
+                Manual implementation is a one-time request. It does not turn on automatic dispatch or bypass required checks.
+              </p>
+              {implementation.data.repositories.length === 0 ? (
+                <p className="text-sm text-ink-muted">No repository implementation decisions are available.</p>
+              ) : (
+                <ul className="flex flex-col gap-3 text-sm">
+                  {implementation.data.repositories.map((repo) => (
+                    <li key={repo.requestedRepo} className="min-w-0 break-words flex flex-col gap-2">
+                      <p className="font-medium">{repo.requestedRepo}</p>
+                      <ImplementationEligibility label="Automatic implementation" decision={repo.decisions.automaticImplementation} />
+                      <ImplementationEligibility label="Automatic proposals" decision={repo.decisions.automaticProposal} />
+                      <ImplementationEligibility label="Manual implementation" decision={repo.decisions.manualImplementation} />
+                      {[...new Set(Object.values(repo.decisions)
+                        .filter((decision) => decision.remainingChecks.length > 0)
+                        .map((decision) => decision.note))].map((note) => (
+                        <p key={note} className="text-xs text-ink-muted">{note}</p>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </section>
+        <section aria-labelledby="repository-coverage-heading" className="flex flex-col gap-2 border-t border-edge pt-3">
+          <h4 id="repository-coverage-heading" className="text-sm font-medium">Repository coverage</h4>
+          {coverage.isPending ? (
+            <p className="text-sm text-ink-muted" role="status">Checking repository coverage…</p>
+          ) : coverage.isError || !coverage.data ? (
+            <p className="text-sm text-ink-muted" role="status">Repository coverage is unavailable.</p>
+          ) : (
+            <>
+              <p className="text-sm text-ink-muted">{coverage.data.explanation}</p>
+              <p className="text-xs text-ink-muted">
+                Observed <time dateTime={coverage.data.observedAt}>{coverage.data.observedAt}</time>
+              </p>
+              {coverage.data.repositories.length === 0 ? (
+                <p className="text-sm text-ink-muted">No repositories are registered for this product.</p>
+              ) : (
+                <ul className="flex flex-col gap-3 text-sm">
+                  {coverage.data.repositories.map((repo) => (
+                    <li key={repo.requestedRepo} className="min-w-0 break-words">
+                      <p className="font-medium">{repo.requestedRepo} · {repo.state}</p>
+                      {repo.canonicalRepo && repo.canonicalRepo !== repo.requestedRepo && (
+                        <p className="text-ink-muted">Canonical repository: {repo.canonicalRepo}</p>
+                      )}
+                      <p>{repo.reason}</p>
+                      {repo.candidates.length > 0 && (
+                        <ul aria-label={`Registered products for ${repo.requestedRepo}`} className="flex flex-wrap gap-x-3 gap-y-1">
+                          {repo.candidates.map((candidate) => (
+                            <li key={candidate.id}>
+                              <Link to={productPath(candidate.slug)} className="underline">{candidate.slug}</Link>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {repo.unresolvedRepos.length > 0 && (
+                        <p className="text-ink-muted">Unverified registrations: {repo.unresolvedRepos.join(', ')}</p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </section>
         </div>
       </details>
       {/* Informational, not a control: it stays enabled and visible even while
@@ -341,85 +422,6 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
               ))}
             </tbody>
           </table>
-        )}
-      </section>
-      <section aria-labelledby="implementation-policy-heading" className="mt-2 flex flex-col gap-2 border-t border-edge pt-3">
-        <h4 id="implementation-policy-heading" className="text-sm font-medium">Issue implementation eligibility</h4>
-        {implementation.isPending ? (
-          <p className="text-sm text-ink-muted" role="status">Checking implementation policy…</p>
-        ) : implementation.isError || !implementation.data ? (
-          <p className="text-sm text-ink-muted" role="status">Implementation policy is unavailable.</p>
-        ) : (
-          <>
-            <p className="text-sm text-ink-muted">{implementation.data.explanation}</p>
-            <p className="text-xs text-ink-muted">
-              Observed <time dateTime={implementation.data.observedAt}>{implementation.data.observedAt}</time>
-            </p>
-            <p className="text-sm text-ink-muted">
-              Manual implementation is a one-time request. It does not turn on automatic dispatch or bypass required checks.
-            </p>
-            {implementation.data.repositories.length === 0 ? (
-              <p className="text-sm text-ink-muted">No repository implementation decisions are available.</p>
-            ) : (
-              <ul className="flex flex-col gap-3 text-sm">
-                {implementation.data.repositories.map((repo) => (
-                  <li key={repo.requestedRepo} className="min-w-0 break-words flex flex-col gap-2">
-                    <p className="font-medium">{repo.requestedRepo}</p>
-                    <ImplementationEligibility label="Automatic implementation" decision={repo.decisions.automaticImplementation} />
-                    <ImplementationEligibility label="Automatic proposals" decision={repo.decisions.automaticProposal} />
-                    <ImplementationEligibility label="Manual implementation" decision={repo.decisions.manualImplementation} />
-                    {[...new Set(Object.values(repo.decisions)
-                      .filter((decision) => decision.remainingChecks.length > 0)
-                      .map((decision) => decision.note))].map((note) => (
-                      <p key={note} className="text-xs text-ink-muted">{note}</p>
-                    ))}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        )}
-      </section>
-      <section aria-labelledby="repository-coverage-heading" className="mt-2 flex flex-col gap-2 border-t border-edge pt-3">
-        <h4 id="repository-coverage-heading" className="text-sm font-medium">Repository coverage</h4>
-        {coverage.isPending ? (
-          <p className="text-sm text-ink-muted" role="status">Checking repository coverage…</p>
-        ) : coverage.isError || !coverage.data ? (
-          <p className="text-sm text-ink-muted" role="status">Repository coverage is unavailable.</p>
-        ) : (
-          <>
-            <p className="text-sm text-ink-muted">{coverage.data.explanation}</p>
-            <p className="text-xs text-ink-muted">
-              Observed <time dateTime={coverage.data.observedAt}>{coverage.data.observedAt}</time>
-            </p>
-            {coverage.data.repositories.length === 0 ? (
-              <p className="text-sm text-ink-muted">No repositories are registered for this product.</p>
-            ) : (
-              <ul className="flex flex-col gap-3 text-sm">
-                {coverage.data.repositories.map((repo) => (
-                  <li key={repo.requestedRepo} className="min-w-0 break-words">
-                    <p className="font-medium">{repo.requestedRepo} · {repo.state}</p>
-                    {repo.canonicalRepo && repo.canonicalRepo !== repo.requestedRepo && (
-                      <p className="text-ink-muted">Canonical repository: {repo.canonicalRepo}</p>
-                    )}
-                    <p>{repo.reason}</p>
-                    {repo.candidates.length > 0 && (
-                      <ul aria-label={`Registered products for ${repo.requestedRepo}`} className="flex flex-wrap gap-x-3 gap-y-1">
-                        {repo.candidates.map((candidate) => (
-                          <li key={candidate.id}>
-                            <Link to={productPath(candidate.slug)} className="underline">{candidate.slug}</Link>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {repo.unresolvedRepos.length > 0 && (
-                      <p className="text-ink-muted">Unverified registrations: {repo.unresolvedRepos.join(', ')}</p>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
         )}
       </section>
     </section>

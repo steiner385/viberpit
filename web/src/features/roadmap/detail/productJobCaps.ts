@@ -40,6 +40,30 @@ const STATIC_RUNGS: Record<'dispatch' | 'session_assistance', Record<string, Run
  *  dial rather than acting on its own, so "Act" would overpromise. */
 const FOLLOW_FLEET = 'Follow fleet'
 
+/** What the CURRENTLY selected word does, per cap then word: the card's help line
+ *  for each cap. A word with no entry falls back to the fleet job's promise. */
+const CONSEQUENCES: Record<JobCapKey, Record<string, string>> = {
+  dispatch: {
+    Off: 'No new issues are picked up for this product.',
+    Suggest: 'Ready issues are proposed; you start them.',
+    Act: 'Ready issues are picked up and worked automatically.',
+  },
+  session_assistance: {
+    Off: 'Sessions for this product get no automatic answers or nudges.',
+    [FOLLOW_FLEET]: "Sessions get the same help as the fleet's Look after sessions job.",
+  },
+  needs_you_automation: {
+    Off: 'Board cards are left as they are.',
+    Watch: 'Stale cards are noted for you; nothing is moved.',
+    Act: "Stale cards are tidied within this product's risk setting.",
+  },
+}
+
+/** The consequence line for the selected word, or null for a word it does not know. */
+export function consequenceFor(key: JobCapKey, word: string | null): string | null {
+  return (word && CONSEQUENCES[key][word]) || null
+}
+
 /** stored value -> rung for one cap; null while the served ladder is not loaded. */
 export function capRungs(key: JobCapKey, jobs: readonly Job[] | undefined): Record<string, Rung> | null {
   if (key !== 'needs_you_automation') return STATIC_RUNGS[key]
