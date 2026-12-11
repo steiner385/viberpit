@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { Sheet } from '@/ui/Sheet'
 import { SidebarResizer } from '@/features/sessions/list/SidebarResizer'
 import { useDrawerName, useCloseDrawer, type DrawerName } from '@/shell/drawerParam'
@@ -7,6 +7,7 @@ import { useViewport } from '@/shell/useViewport'
 import { AssistantSheet } from '@/features/assistant/AssistantSheet'
 import { AssistantGestureProvider, useAssistantGestureHandle } from '@/shell/assistantGestures'
 import { HelpSheet } from './HelpSheet'
+import { NotificationsSheet } from './NotificationsSheet'
 
 /**
  * `app.drawer` — ONE `Sheet`, its content chosen by `?drawer=` (sub-spec B §4.2).
@@ -47,20 +48,9 @@ import { HelpSheet } from './HelpSheet'
  * region is the same node in both modes.
  */
 
-// Lazy: the history body is only needed once the drawer opens, and keeping it off
-// the initial path holds the bundle budget (#1411). The bell + store stay eager.
-const NotificationsSheet = lazy(() =>
-  import('./NotificationsSheet').then((m) => ({ default: m.NotificationsSheet })),
-)
-
 const DRAWERS: Record<DrawerName, { title: string; content: ReactNode }> = {
   help: { title: 'Help & Shortcuts', content: <HelpSheet /> },
-  notifications: { title: 'Notifications', content: (
-      <Suspense fallback={null}>
-        <NotificationsSheet />
-      </Suspense>
-    ),
-  },
+  notifications: { title: 'Notifications', content: <NotificationsSheet /> },
   assistant: { title: 'Assistant', content: <AssistantSheet /> },
 }
 
