@@ -460,8 +460,9 @@ async def send_due_owner_digests(*, now: datetime, products_on: Iterable[str],
     quiet hours (deferred, not dropped: nothing is recorded, so the next tick after
     sends it). *escalations* is called only once a send is due — Decision
     Escalation's lines are a read-model load, computed live so a restart never
-    drops them; if it fails nothing is sent (retried next tick) rather than a digest
-    silently missing them. A failed push records nothing and is retried next tick.
+    drops them; if it fails, the digest still goes out without them (one WARNING),
+    so one engine's fault never silences the other's content. A failed push
+    records nothing and is retried next tick.
     Answers the slugs sent."""
     on = set(products_on)
     if not on:
@@ -473,7 +474,13 @@ async def send_due_owner_digests(*, now: datetime, products_on: Iterable[str],
         due = sorted(slug for slug in on if digest_due(last.get(slug), now))
         if not due:
             return []   # the composition is a full map read: skip it until a send is due
-        lines = await escalations()
+        try:
+            lines = await escalations()
+        except Exception:
+            # Degrade, don't block: one engine's failing read must not cost the
+            # other engine's digest. Sent without the lines; the next day's has them.
+            log.warning("owner_digest.escalation_lines_failed", exc_info=True)
+            lines = {}
         view = await view_loader()
         items_by_slug = {p.get("slug"): list(p.get("items") or ())
                          for p in view.get("products") or ()}

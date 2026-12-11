@@ -362,14 +362,21 @@ async def test_the_view_is_not_read_until_a_send_is_due(caplog):
 
 
 @pytest.mark.asyncio
-async def test_a_failed_escalation_read_sends_nothing_rather_than_dropping_the_line():
-    s = _Seams(_digest_view(p=_TWO))
+async def test_a_failed_escalation_read_still_sends_the_digest_without_the_line(caplog):
+    """Degrade, don't block: Decision Escalation's read failing must not stop
+    hygiene's digest for every product."""
+    import logging
+    s = _Seams(_digest_view(p=_TWO, q=_TWO))
+    s.now = NOW
 
     async def boom():
         raise RuntimeError("read model down")
-    with pytest.raises(RuntimeError):
-        await dg.send_due_owner_digests(
-            now=NOW, products_on={"p"}, escalations=boom, view_loader=s.load,
+    with caplog.at_level(logging.WARNING):
+        sent = await dg.send_due_owner_digests(
+            now=NOW, products_on={"p", "q"}, escalations=boom, view_loader=s.load,
             notify=s.notify, last_sent=s.last_sent, record_sent=s.record_sent,
             in_quiet_hours=s.in_quiet_hours, lock=s.lock)
-    assert s.sent == [] and s.recorded == []
+    assert sent == ["p", "q"]
+    assert [b for _t, b, _s, _u in s.sent] == ["2 items need you — 1 has a recommendation"] * 2
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r.getMessage() for r in warnings] == ["owner_digest.escalation_lines_failed"]
