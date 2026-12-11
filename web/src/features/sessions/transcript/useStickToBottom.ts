@@ -14,7 +14,7 @@ const SMOOTH_GUARD_MS = 1000
 interface Options {
   /** The overflow-y scroller. */
   scrollRef: RefObject<HTMLElement | null>
-  /** A child whose height tracks the scrollable content; resizing it re-pins while stuck. */
+  /** A child whose height tracks the scrollable content; resizing it (or the scroller) re-pins while stuck. */
   contentRef: RefObject<HTMLElement | null>
   /**
    * Any value that changes when the user sends a message. A change jumps to the
@@ -60,7 +60,9 @@ export interface StickToBottom {
  *    otherwise read as "the user scrolled up".
  *  - A ResizeObserver on the content re-pins on every height change, not just
  *    when new messages arrive: markdown, fonts, images and expanding cards all
- *    lay out *after* React commits.
+ *    lay out *after* React commits. The same observer watches the scroller, so
+ *    whatever shrinks the viewport from below (answer buttons, the composer)
+ *    never covers the end of the conversation.
  *  - Mounting starts stuck, so opening a view (or switching to another
  *    conversation, which remounts it) lands at the bottom.
  */
@@ -141,8 +143,13 @@ export function useStickToBottom({ scrollRef, contentRef, followSignal }: Option
     }
   }, [scrollRef, endSmooth])
 
-  // Follow content all the way down — but only while stuck. Fires post-layout on
-  // every height change of the content (including the initial observe).
+  // Follow content all the way down — but only while stuck. Fires post-layout,
+  // before paint, on every height change of the content (including the initial
+  // observe) AND of the scroller itself: a question/permission panel mounting
+  // below the transcript, the composer growing, or a phone keyboard opening all
+  // shrink the viewport without the content changing size — observing only the
+  // content left the last lines hidden behind the answer buttons until the next
+  // token arrived, which never does while the session waits on that answer.
   useEffect(() => {
     const content = contentRef.current
     if (!content) return
@@ -152,6 +159,7 @@ export function useStickToBottom({ scrollRef, contentRef, followSignal }: Option
       if (el) scrollProgrammatically(el, el.scrollHeight)
     })
     ro.observe(content)
+    if (scrollRef.current) ro.observe(scrollRef.current)
     return () => ro.disconnect()
   }, [contentRef, scrollRef, scrollProgrammatically])
 

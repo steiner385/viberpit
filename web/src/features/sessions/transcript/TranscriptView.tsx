@@ -1,7 +1,7 @@
 import { useRef, useEffect, useCallback, useMemo, useState, lazy, Suspense } from 'react'
 import { toast } from 'sonner'
 import { fetchTranscriptSearch } from '@/api/transcript'
-import { useVirtualizer, elementScroll, type Virtualizer, type VirtualizerOptions } from '@tanstack/react-virtual'
+import { useVirtualizer, elementScroll, type VirtualizerOptions } from '@tanstack/react-virtual'
 import { turnHoldsEngineTurn, type Turn as TurnType, type RotationMarker, type RewindMarker, type SubThread } from '@/session/reducer'
 import type { ToolDetailMode } from '@/session/groupBlocks'
 import { Turn } from './Turn'
@@ -14,6 +14,7 @@ import { failedPrompts } from '@/session/rewindTarget'
 import { buildRenderRows, ownPromptRowIndex, type RenderRow } from './transcriptRows'
 import { prefetchMarkdown } from './markdownChunk'
 import { useStickToBottom } from './useStickToBottom'
+import { holdJumpedRow, keepReadingAnchored } from './anchorRules'
 import { ScrollToBottomButton } from './ScrollToBottomButton'
 import { useTranscriptJumpRegistration } from '@/shell/sessionGestures'
 import { SESSION_TRANSCRIPT_ATTR } from '@/lib/detachKeyGuard'
@@ -29,15 +30,6 @@ const TOP_THRESHOLD = 64
 /** How much of a row may peek in at the top before it counts as visible (prompt jumps). */
 const SLIVER_PX = 2
 
-/**
- * While a prompt jump holds the view: compensate EVERY resize of a row above
- * the viewport. virtual-core's default skips a re-measured row's delta while the
- * scroll direction is backward — right for a user scrolling up (it avoids the
- * "rows jump under the reader" cascade), wrong for a jump up, where a reply that
- * settles shorter after the jump would drag the prompt off the top.
- */
-type HoldRule = NonNullable<Virtualizer<HTMLDivElement, Element>['shouldAdjustScrollPositionOnItemSizeChange']>
-const holdJumpedRow: HoldRule = (item, _delta, instance) => item.start < (instance.scrollOffset ?? 0)
 
 interface Props {
   turns: TurnType[]
@@ -166,6 +158,13 @@ export function TranscriptView({ turns, rotations = [], rewind, model, toolDetai
     getItemKey: (i) => rows[i].key,
     scrollToFn,
   })
+  // The resting anchor rule (see `keepReadingAnchored`): a reader scrolled up into
+  // a streaming reply stays on it. Not a `useVirtualizer` option, so set on the
+  // instance — before the first commit's rows measure, hence here and not in an
+  // effect. A prompt jump swaps in `holdJumpedRow`; `releaseJumpHold` restores this.
+  if (virtualizer.shouldAdjustScrollPositionOnItemSizeChange === undefined) {
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = keepReadingAnchored
+  }
 
   const totalSize = virtualizer.getTotalSize()
 
@@ -185,7 +184,7 @@ export function TranscriptView({ turns, rotations = [], rewind, model, toolDetai
   // down, and abandon a search jump still paging or centring, so it can never yank
   // the view back up when its page lands.
   function releaseJumpHold() {
-    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = undefined
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = keepReadingAnchored
     cancelJump()
   }
   useEffect(releaseJumpHold, [followSignal, virtualizer])
@@ -434,7 +433,10 @@ export function TranscriptView({ turns, rotations = [], rewind, model, toolDetai
         // stray wide image/embed) would scroll the WHOLE pane sideways. Wrappable
         // content (inline code, links) wraps and code/tables self-scroll via CSS;
         // this clips anything else to the pane instead of scrolling it.
-        className="flex-1 overflow-y-auto overflow-x-hidden outline-none"
+        // overflow-anchor:none — anchoring is owned here (the pin, `keepReadingAnchored`,
+        // the page-in restore); the browser's own scroll anchoring would stack a
+        // second adjustment on top of the virtualizer's.
+        className="flex-1 overflow-y-auto overflow-x-hidden outline-none [overflow-anchor:none]"
       >
         {/* The spacer reserves the full virtual height so the scrollbar reflects the
             whole transcript; only the windowed rows are mounted, absolutely

@@ -3,6 +3,7 @@ import { render, fireEvent, screen, act } from '@testing-library/react'
 import { elementScroll, type Virtualizer, type VirtualizerOptions } from '@tanstack/react-virtual'
 import type { RefObject } from 'react'
 import { TranscriptView } from './TranscriptView'
+import { keepReadingAnchored } from './anchorRules'
 import type { Turn } from '@/session/reducer'
 import { SessionGestureProvider, useTranscriptJumpHandle, type TranscriptJump } from '@/shell/sessionGestures'
 import { loadSearchKit } from './search/loadSearchKit'
@@ -261,7 +262,7 @@ describe('TranscriptView jumpPrompt', () => {
   it('holds the jumped-to row in place while rows above it settle, until the user scrolls', async () => {
     const { showFrom, jump } = renderConvo()
     const v = capturedVirtualizer!
-    expect(v.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined()
+    expect(v.shouldAdjustScrollPositionOnItemSizeChange).toBe(keepReadingAnchored)
     showFrom(5)
     jump('prev')
     const hold = v.shouldAdjustScrollPositionOnItemSizeChange
@@ -271,11 +272,11 @@ describe('TranscriptView jumpPrompt', () => {
     expect(hold!(item(100), -50, v)).toBe(true) // above the viewport: compensate
     expect(hold!(item(600), -50, v)).toBe(false) // in or below it: leave alone
 
-    // A genuine user scroll hands resize handling back to the library.
+    // A genuine user scroll hands resize handling back to the resting rule.
     const scroller = screen.getByTestId('transcript-scroll')
     await act(nextFrame)
     fireEvent.scroll(scroller)
-    expect(v.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined()
+    expect(v.shouldAdjustScrollPositionOnItemSizeChange).toBe(keepReadingAnchored)
   })
 
   // After an align-start jump the row above can keep a sub-pixel sliver in view
@@ -298,9 +299,9 @@ describe('TranscriptView jumpPrompt', () => {
     const v = capturedVirtualizer!
     showFrom(5)
     jump('prev')
-    expect(v.shouldAdjustScrollPositionOnItemSizeChange).toBeDefined()
+    expect(v.shouldAdjustScrollPositionOnItemSizeChange).not.toBe(keepReadingAnchored)
     fireEvent.click(screen.getByRole('button', { name: 'Scroll to bottom' }))
-    expect(v.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined()
+    expect(v.shouldAdjustScrollPositionOnItemSizeChange).toBe(keepReadingAnchored)
   })
 
   it('re-pinning ends the hold — a send (followSignal)', () => {
@@ -315,14 +316,14 @@ describe('TranscriptView jumpPrompt', () => {
     Object.defineProperty(screen.getByTestId('transcript-scroll'), 'scrollTop',
       { value: v.measurementsCache[5].start, writable: true, configurable: true })
     act(() => { handle!.current!.jumpPrompt('prev') })
-    expect(v.shouldAdjustScrollPositionOnItemSizeChange).toBeDefined()
+    expect(v.shouldAdjustScrollPositionOnItemSizeChange).not.toBe(keepReadingAnchored)
     view.rerender(
       <SessionGestureProvider>
         <TranscriptView {...base} turns={convo} followSignal={1} />
         <Probe />
       </SessionGestureProvider>,
     )
-    expect(capturedVirtualizer!.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined()
+    expect(capturedVirtualizer!.shouldAdjustScrollPositionOnItemSizeChange).toBe(keepReadingAnchored)
   })
 
   it('focuses nothing — focus stays where the key was pressed', () => {
@@ -409,7 +410,7 @@ describe('TranscriptView scrollToTurn', () => {
     const t = renderPaged({ turns: exchanges(0, 5), earliestTurn: 0 })
     await t.jump('a2', 2)
     expect(t.scrollToIndex()).toHaveBeenLastCalledWith(rowOf('a2'), { align: 'center' })
-    expect(capturedVirtualizer!.shouldAdjustScrollPositionOnItemSizeChange).toBeDefined()
+    expect(capturedVirtualizer!.shouldAdjustScrollPositionOnItemSizeChange).not.toBe(keepReadingAnchored)
     expect(screen.getByRole('button', { name: 'Scroll to bottom' })).toBeInTheDocument()
     expect(t.onLoadOlder).not.toHaveBeenCalled()
   })

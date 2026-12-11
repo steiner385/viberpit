@@ -7,9 +7,10 @@ import { ScrollToBottomButton } from './ScrollToBottomButton'
 // A ResizeObserver whose callback the test fires by hand — jsdom has no layout,
 // so "content grew" is modelled as: bump scrollHeight, then fire the observer.
 let fireResize: () => void = () => {}
+let observed: Element[] = []
 class ControlledResizeObserver {
   constructor(cb: () => void) { fireResize = cb }
-  observe() {}
+  observe(el: Element) { observed.push(el) }
   disconnect() {}
   unobserve() {}
 }
@@ -28,15 +29,15 @@ function Harness({ followSignal }: { followSignal?: unknown }) {
   )
 }
 
-/** Mutable geometry: `height` of content in a 400px viewport, starting at the bottom. */
+/** Mutable geometry: `height` of content in a `view`-px (400) viewport, starting at the bottom. */
 function geometry(el: HTMLElement, height = 1000) {
-  const g = { height, top: height - 400, smoothCalls: 0 }
+  const g = { height, view: 400, top: height - 400, smoothCalls: 0 }
   Object.defineProperty(el, 'scrollHeight', { get: () => g.height, configurable: true })
-  Object.defineProperty(el, 'clientHeight', { value: 400, configurable: true })
-  // Clamped like a browser: setting scrollTop = scrollHeight lands at height - 400.
+  Object.defineProperty(el, 'clientHeight', { get: () => g.view, configurable: true })
+  // Clamped like a browser: setting scrollTop = scrollHeight lands at height - view.
   Object.defineProperty(el, 'scrollTop', {
     get: () => g.top,
-    set: (v: number) => { g.top = Math.max(0, Math.min(v, g.height - 400)) },
+    set: (v: number) => { g.top = Math.max(0, Math.min(v, g.height - g.view)) },
     configurable: true,
   })
   // Model a smooth scroll as "started, not yet arrived": record it, move nowhere.
@@ -67,6 +68,7 @@ function setReducedMotion(reduce: boolean) {
 }
 
 beforeEach(() => {
+  observed = []
   vi.stubGlobal('ResizeObserver', ControlledResizeObserver)
   setReducedMotion(false)
 })
@@ -164,5 +166,30 @@ describe('useStickToBottom', () => {
     expect(button()).toBeNull()
     grow(g, 400)
     expect(el.scrollTop).toBe(1000)
+  })
+
+  it('keeps the end in view when the viewport shrinks under it (a question panel, the composer growing)', async () => {
+    render(<Harness />)
+    const el = screen.getByTestId('scroller')
+    const g = geometry(el)
+    // The scroller itself is observed, not only the content: a panel mounting below
+    // the transcript shrinks the viewport without the content changing size.
+    expect(observed).toContain(el)
+    await nextFrame()
+    g.view = 250 // the answer buttons take 150px off the bottom
+    act(() => fireResize())
+    expect(el.scrollTop).toBe(750) // the last line sits right above the panel
+    expect(button()).toBeNull()
+  })
+
+  it('a viewport shrink leaves a reader scrolled up where they are', async () => {
+    render(<Harness />)
+    const el = screen.getByTestId('scroller')
+    const g = geometry(el)
+    await nextFrame()
+    userScrollTo(el, 200)
+    g.view = 250
+    act(() => fireResize())
+    expect(el.scrollTop).toBe(200)
   })
 })
