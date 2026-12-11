@@ -135,7 +135,8 @@ test.describe('Delivery — desktop', () => {
       }
     })
 
-    await page.goto('/delivery')
+    // The engine list is the `All engines` view; `/delivery` alone opens Jobs (#3738).
+    await page.goto('/delivery?view=engines')
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Delivery')
 
     await page.getByRole('button', { name: 'Open automation PR doctor' }).click()
@@ -163,7 +164,8 @@ test.describe('Delivery — phone', () => {
   })
 
   test('the list owns the band until an automation is open, then the detail does, and Back returns to the list', async ({ page }) => {
-    await page.goto('/delivery')
+    // The engine list is the `All engines` view; `/delivery` alone opens Jobs (#3738).
+    await page.goto('/delivery?view=engines')
 
     // Nothing open at this width: the list has the single content band and the
     // page is hidden (attribute, so it leaves the a11y tree too). The list IS the
@@ -185,10 +187,16 @@ test.describe('Delivery — phone', () => {
     // F5: exercise the real Back link (page-migration §2.2), not the browser's
     // own history button — they are not the same affordance, and only one of
     // them is what a reader without a hardware Back button actually has.
+    // Back lands on the scope's front list, which is the Jobs view (#3738); the
+    // segment keeps All engines one tap away.
     await page.getByRole('link', { name: 'Back to Automations' }).click()
     await expect.poll(() => pathOf(page)).toBe('/delivery')
-    await expect(list).toBeVisible()
+    const views = page.getByRole('navigation', { name: 'Automations view' })
+    await expect(views.getByRole('link', { name: 'Jobs' })).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('[data-page-variant]')).toBeHidden()
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Delivery')
+    await views.getByRole('link', { name: 'All engines' }).click()
+    await expect(list).toBeVisible()
   })
 })
 
