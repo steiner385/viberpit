@@ -5,7 +5,7 @@ import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from server.audit import record_audit
@@ -20,12 +20,22 @@ from server.automations.base import (
 )
 from server.automations.context import AutomationContext
 from server.automations.engine_policy import policy_for
+from server.automations.jobs import (
+    LADDERS,
+    EngineChange,
+    EngineRow,
+    Job,
+    job_states,
+    plan_job,
+    plan_recommended,
+)
 from server.automations.registry import registry
 from server.automations.schedule import PRESETS, ScheduleError, next_runs, parse_schedule
 from server.db import get_db
 from server.db.models import (
     INACTIVE_SESSION_STATUSES,
     Automation as AutomationRow,
+    AutomationEvent,
     Session as DbSession,
     WorkItem,
 )
@@ -197,6 +207,107 @@ async def schedule_preview(body: SchedulePreviewBody,
     return {"nextRuns": [r.isoformat() for r in runs], "presets": PRESETS}
 
 
+# --- Job dials (spec 2026-12-11 §5.2). Declared before every /{automation_id} route. ---
+
+class JobLevelBody(BaseModel):
+    level: str
+    dry_run: bool = Field(False, alias="dryRun")
+
+
+class RecommendedBody(BaseModel):
+    dry_run: bool = Field(False, alias="dryRun")
+
+
+async def _engine_rows(db) -> dict[str, EngineRow]:
+    rows = (await db.execute(select(AutomationRow))).scalars().all()
+    return {r.id: EngineRow(r.id, bool(r.enabled), r.mode) for r in rows}
+
+
+async def _last_action(db, engine_ids: list[str]) -> dict | None:
+    """The newest info/warn event across *engine_ids* — what the job last did."""
+    if not engine_ids:
+        return None
+    event = (await db.execute(
+        select(AutomationEvent)
+        .where(AutomationEvent.automation_id.in_(engine_ids),
+               AutomationEvent.level.in_(("info", "warn")))
+        .order_by(AutomationEvent.ts.desc()).limit(1))).scalar_one_or_none()
+    if event is None:
+        return None
+    return {"text": event.summary, "at": event.ts.isoformat(),
+            "automationId": event.automation_id}
+
+
+@router.get("/jobs")
+async def list_jobs(_identity: str = Depends(current_identity), db=Depends(get_db)) -> list[dict]:
+    out = []
+    for state in job_states(await _engine_rows(db)):
+        out.append({
+            "id": state.job.id, "label": state.job.label, "promise": state.job.promise,
+            "rung": state.rung.label,
+            "available": [r.label for r in state.available],
+            "custom": state.custom,
+            "heldBack": state.held_back,
+            "engines": [{
+                "id": e.id, "name": e.name, "mode": e.mode, "rung": e.rung.label,
+                "recommendedMode": e.recommended_mode,
+                "recommendedRung": e.recommended_rung.label,
+                "custom": e.custom,
+                # Ladder order (== the engine's ``modes`` order), not rung order.
+                "rungs": {m: r.label for m, r in LADDERS[e.id].rungs.items()},
+            } for e in state.engines],
+            "lastAction": await _last_action(db, [e.id for e in state.engines]),
+        })
+    return out
+
+
+async def _apply_changes(db, changes: list[EngineChange], *, job: str, level: str | None,
+                         dry_run: bool, identity: str) -> dict:
+    failures = []
+    # A no-op action (every engine already there) writes nothing and audits nothing.
+    if not dry_run and changes:
+        for change in changes:
+            automation = registry.get(change.id)
+            error = await apply_engine_state(
+                db, automation, await _row(db, change.id), enabled=change.after_enabled,
+                mode=change.after_mode, identity=identity, audit=False)
+            if error is not None:
+                failures.append({"id": change.id, "error": error})
+        await record_audit(db=db, type="automation.job.set", identity=identity, detail={
+            "job": job, "level": level,
+            "changes": [{"id": c.id, "before": c.before_mode, "after": c.after_mode,
+                         "enabled": c.after_enabled} for c in changes]})
+    return {"changes": [{"id": c.id, "before": c.before_mode, "after": c.after_mode}
+                        for c in changes],
+            "failures": failures}
+
+
+@router.post("/jobs/recommended")
+async def apply_recommended(body: RecommendedBody, _identity: str = Depends(current_identity),
+                            db=Depends(get_db)) -> dict:
+    changes = plan_recommended(await _engine_rows(db))
+    return await _apply_changes(db, changes, job="recommended", level=None,
+                                dry_run=body.dry_run, identity=_identity)
+
+
+@router.post("/jobs/{job_id}")
+async def set_job_level(job_id: str, body: JobLevelBody,
+                        _identity: str = Depends(current_identity), db=Depends(get_db)) -> dict:
+    job = next((j for j in Job if j.id == job_id), None)
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    rows = await _engine_rows(db)
+    state = next(s for s in job_states(rows) if s.job is job)
+    target = next((r for r in state.available if r.label == body.level), None)
+    if target is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{job.label} offers {', '.join(r.label for r in state.available)}, "
+                   f"not {body.level!r}")
+    return await _apply_changes(db, plan_job(job, target, rows), job=job.id, level=target.label,
+                                dry_run=body.dry_run, identity=_identity)
+
+
 @router.get("/{automation_id}/events")
 async def list_events(automation_id: str, limit: int = 100, target: str | None = None,
                       kind: str | None = None,
@@ -283,10 +394,8 @@ async def patch_automation(automation_id: str, body: PatchBody,
             status_code=422,
             detail=f"{automation_id} has no control loop: it spawns only when "
                    "triggered, so it cannot be enabled, moded or scheduled")
-    if body.mode is not None:
-        if body.mode not in automation.modes:
-            raise HTTPException(status_code=422, detail=f"invalid mode {body.mode!r}")
-        row.mode = body.mode
+    if body.mode is not None and body.mode not in automation.modes:
+        raise HTTPException(status_code=422, detail=f"invalid mode {body.mode!r}")
     if body.expected is not None:
         if body.config is None:
             raise HTTPException(status_code=422, detail="expected only applies to a config change")
@@ -297,7 +406,7 @@ async def patch_automation(automation_id: str, body: PatchBody,
                 "error": "config_expectation_mismatch",
                 "message": "The config changed since it was read: " + "; ".join(mismatches)
                            + ". Re-read it and ask again."})
-    before_config, before_mode = dict(row.config or {}), row.mode
+    config = None
     if body.config is not None:
         # A partial body is a MERGE over the stored row (spec 2026-09-20 §7): the
         # Capacity page's push-level radio and runner form each send only the keys
@@ -317,49 +426,71 @@ async def patch_automation(automation_id: str, body: PatchBody,
             # not a special case downstream (Phase 7, Task 7.1). Keys the origin
             # RETIRED are dropped instead of 422'd, so a client echoing back the
             # config it was served before a field was removed still saves.
-            config = validate_config(schema, merged, retired=retired)
+            validated = validate_config(schema, merged, retired=retired)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
         if automation_id == "backlog-runner" and "max_concurrent" in body.config:
             # spec 2026-09-20 §6: the runner ceiling is a share of the global cap.
             cap = (await read_global_cap(db)).effective
-            if config["max_concurrent"] > cap:
+            if validated["max_concurrent"] > cap:
                 raise HTTPException(
                     status_code=422,
-                    detail=f"Runner ceiling {config['max_concurrent']} exceeds the effective global cap ({cap})")
+                    detail=f"Runner ceiling {validated['max_concurrent']} exceeds the effective global cap ({cap})")
         if body.expected is not None:
-            missing = await _unresolvable_new_repos(config, before_config)
+            missing = await _unresolvable_new_repos(validated, row.config or {})
             if missing:
                 raise HTTPException(status_code=422, detail={
                     "error": "unknown_repo",
                     "message": f"GitHub cannot find: {', '.join(missing)}"})
-        row.config = await _canonicalize_enabled_repos(config)
+        config = await _canonicalize_enabled_repos(validated)
     if body.schedule is not None:
         try:
             parse_schedule(body.schedule)  # validate; reject a bad cron/window
         except ScheduleError as e:
             raise HTTPException(status_code=422, detail=str(e))
         row.schedule = body.schedule or None
-    if body.enabled is not None:
-        row.enabled = body.enabled
-    if row.config != before_config or row.mode != before_mode:
-        await record_audit(db=db, type="automation.config", identity=_identity, detail={
-            "id": automation_id,
+    await apply_engine_state(db, automation, row, enabled=body.enabled, mode=body.mode,
+                             config=config, identity=_identity)
+    return {"id": automation_id, "enabled": row.enabled, "mode": row.mode,
+            "config": row.config or {}}
+
+
+async def apply_engine_state(db, automation, row: AutomationRow, *, enabled: bool | None,
+                             mode: str | None, identity: str, audit: bool = True,
+                             config: dict | None = None) -> str | None:
+    """THE write path for an engine's mode/enabled (and validated config): the PATCH
+    and every job-dial write go through it, so they cannot drift.
+
+    Assigns whatever is not ``None``, records ``automation.config`` when config or
+    mode changed (``audit=False`` for a job action, which records its own single
+    ``automation.job.set`` row), flushes, then lets the engine react. A failing
+    ``on_state_change`` is best-effort — it surfaces as an error event, not a 500 —
+    and its message is returned so a multi-engine caller can report it.
+    """
+    before_config, before_mode = dict(row.config or {}), row.mode
+    if mode is not None:
+        row.mode = mode
+    if config is not None:
+        row.config = config
+    if enabled is not None:
+        row.enabled = enabled
+    if audit and (row.config != before_config or row.mode != before_mode):
+        await record_audit(db=db, type="automation.config", identity=identity, detail={
+            "id": automation.id,
             "config": {k: {"before": before_config.get(k), "after": (row.config or {}).get(k)}
                        for k in sorted(set(before_config) | set(row.config or {}))
                        if before_config.get(k) != (row.config or {}).get(k)},
             "mode": {"before": before_mode, "after": row.mode}
             if row.mode != before_mode else None})
     await db.flush()
-    # React to the change (best-effort; failure surfaces as an event, not a 500).
-    ctx = AutomationContext(automation_id)
+    ctx = AutomationContext(automation.id)
     try:
         await automation.on_state_change(enabled=row.enabled, mode=row.mode,
                                          config=row.config or {}, ctx=ctx)
-    except Exception:
+    except Exception as e:
         await ctx.emit("error", "on_state_change failed", kind="error")
-    return {"id": automation_id, "enabled": row.enabled, "mode": row.mode,
-            "config": row.config or {}}
+        return str(e) or type(e).__name__
+    return None
 
 
 @router.get("/cicd-doctor/findings")

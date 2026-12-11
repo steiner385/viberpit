@@ -123,7 +123,7 @@ export function AutomationDetail({ automation: a, automations = [], onOpenSessio
                 rather than only on this one. */}
             {a.oversight ? (
               <div className="max-w-prose space-y-2 text-sm">
-                <p><strong>Responsibility: </strong>{a.oversight.responsibility.label}</p>
+                <p><strong>Job: </strong>{a.oversight.job.label}</p>
                 <p><strong>Scope: </strong>{a.oversight.scope}</p>
                 {a.oversight.relationships.length > 0 && (
                   <ul className="space-y-2" aria-label="Relationships">
@@ -142,7 +142,7 @@ export function AutomationDetail({ automation: a, automations = [], onOpenSessio
                   </ul>
                 )}
               </div>
-            ) : <p className="max-w-prose text-sm text-ink-muted">Responsibility and scope unavailable.</p>}
+            ) : <p className="max-w-prose text-sm text-ink-muted">Job and scope unavailable.</p>}
             {/* What the configured mode means, as a sentence (R9) — part of the
                 identity block, where a paragraph belongs; the header keeps the
                 mode's name, which fits on one line on a phone. */}

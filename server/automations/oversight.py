@@ -1,27 +1,21 @@
-"""Display-only automation responsibilities and relationships; no authority decisions."""
+"""Display-only automation job grouping and relationships; no authority decisions."""
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from enum import Enum
 from types import MappingProxyType
 from typing import Literal, TypedDict
 
-
-class Responsibility(Enum):
-    CONNECTION = ('product_information', 'Connect product information')
-    ORGANIZATION = ('work_organization', 'Organize work')
-    PREPARATION = ('initiative_preparation', 'Prepare initiatives')
-    EXECUTION = ('work_execution', 'Execute and finish work')
-    IMPROVEMENT = ('improvement_detection', 'Detect improvement work')
+from .jobs import Job
 
 
 RelationshipKind = Literal['requires', 'uses', 'hands_off_to', 'shares_work_with']
 
 
-class ResponsibilityPayload(TypedDict):
+class JobPayload(TypedDict):
     id: str
     label: str
+    promise: str
 
 
 class RelationshipPayload(TypedDict):
@@ -31,7 +25,7 @@ class RelationshipPayload(TypedDict):
 
 
 class OversightPayload(TypedDict):
-    responsibility: ResponsibilityPayload
+    job: JobPayload
     scope: str
     modeDescriptions: dict[str, str]
     relationships: list[RelationshipPayload]
@@ -55,7 +49,7 @@ class Relationship:
 
 @dataclass(frozen=True)
 class AutomationOversight:
-    responsibility: Responsibility
+    job: Job
     scope: str
     mode_descriptions: Mapping[str, str]
     relationships: tuple[Relationship, ...] = ()
@@ -68,9 +62,8 @@ class AutomationOversight:
         object.__setattr__(self, 'mode_descriptions', MappingProxyType(dict(self.mode_descriptions)))
 
     def to_dict(self) -> OversightPayload:
-        responsibility_id, label = self.responsibility.value
         return {
-            'responsibility': {'id': responsibility_id, 'label': label},
+            'job': {'id': self.job.id, 'label': self.job.label, 'promise': self.job.promise},
             'scope': self.scope,
             'modeDescriptions': dict(self.mode_descriptions),
             'relationships': [relationship.to_dict() for relationship in self.relationships],

@@ -4,6 +4,7 @@ import { api, ApiRequestError, apiErrorCode } from './client'
 import { SESSION_MOVING } from './sessionMove'
 import {
   fetchAutomations, fetchAutomationEvents, fetchSpawnedSessions, patchAutomation,
+  fetchJobs, setJobLevel, applyRecommended,
   fetchAutomationActionable, postAutomationTrigger,
   fetchConsolidation, postConsolidate, fetchBacklogGroups,
   fetchBacklogCandidates, postDispatchGroup,
@@ -13,7 +14,7 @@ import {
   type Automation, type AutomationEvent, type AutomationPatch,
   type ActionableItem, type TriggerResult, type ConsolidationView,
   type BacklogGroupsView, type BacklogCandidatesView, type DispatchGroupResponse,
-  type ConfigField,
+  type ConfigField, type Job, type JobChanges, type Rung,
 } from './automations'
 import { DEFAULT_AGENT_ENGINE } from './types'
 import type {
@@ -121,6 +122,8 @@ export const QK = {
   prs: ['prs'] as const,
   pipelineRepos: ['pipeline-repos'] as const,
   automations: ['automations'] as const,
+  /** Nested under `automations`, so any automation write's invalidation refreshes the dials. */
+  automationJobs: ['automations', 'jobs'] as const,
   automationEvents: (id: string) => ['automation-events', id] as const,
   automationSessions: (id: string) => ['automation-sessions', id] as const,
   pipelineInsights: (repo?: string, window?: string) =>
@@ -1872,6 +1875,38 @@ export function useAutomations({ poll = false }: { poll?: boolean } = {}) {
   return useQuery<Automation[]>({
     queryKey: QK.automations, queryFn: fetchAutomations, staleTime: 10_000,
     refetchInterval: poll ? 30_000 : false })
+}
+
+/** The six job dials, derived server-side from the automation rows. */
+export function useJobs({ poll = false }: { poll?: boolean } = {}) {
+  return useQuery<Job[]>({
+    queryKey: QK.automationJobs, queryFn: fetchJobs, staleTime: 10_000,
+    refetchInterval: poll ? 30_000 : false })
+}
+
+function invalidateJobWrites(qc: QueryClient) {
+  qc.invalidateQueries({ queryKey: QK.automationJobs })
+  qc.invalidateQueries({ queryKey: QK.automations })
+  // A job write can move the capacity governor's mode (see usePatchAutomation).
+  qc.invalidateQueries({ queryKey: QK.capacity })
+}
+
+/** Move one job's dial; `dryRun` returns the plan without writing. */
+export function useSetJobLevel() {
+  const qc = useQueryClient()
+  return useMutation<JobChanges, ApiRequestError, { jobId: string; level: Rung; dryRun?: boolean }>({
+    mutationFn: ({ jobId, level, dryRun }) => setJobLevel(jobId, level, dryRun),
+    onSuccess: (_data, { dryRun }) => { if (!dryRun) invalidateJobWrites(qc) },
+  })
+}
+
+/** Put every engine at its recommended mode; `dryRun` returns the diff to confirm. */
+export function useApplyRecommended() {
+  const qc = useQueryClient()
+  return useMutation<JobChanges, ApiRequestError, { dryRun?: boolean } | void>({
+    mutationFn: (vars) => applyRecommended(vars?.dryRun),
+    onSuccess: (_data, vars) => { if (!vars?.dryRun) invalidateJobWrites(qc) },
+  })
 }
 
 /** The capacity governor's readout (design §5). `poll` is owned by whichever

@@ -31,7 +31,7 @@ const AUTOMATIONS = [
     ],
     config: { auto_fix: true, enabled_repos: ['o/r'] }, schedule: null, lastActiveAt: '2026-09-11T10:00:00Z',
     actionableCount: 2,
-    oversight: { responsibility: { id: 'execution', label: 'Execute and finish work' }, scope: 'Configured repositories', modeDescriptions: { auto: 'Repairs eligible PRs within configured permissions.' }, relationships: [{ kind: 'shares_work_with', targetId: 'backlog-runner', description: 'Receives implementation PRs when recovery coverage is available.' }] },
+    oversight: { job: { id: 'prs', label: 'Land PRs', promise: 'keep PRs green and mergeable; watch CI and deploys.' }, scope: 'Configured repositories', modeDescriptions: { auto: 'Repairs eligible PRs within configured permissions.' }, relationships: [{ kind: 'shares_work_with', targetId: 'backlog-runner', description: 'Receives implementation PRs when recovery coverage is available.' }] },
     activeSessions: 1, workClass: 'maintenance',
   },
   {
@@ -201,7 +201,7 @@ test('registry mode effects and relationships explain the workflow', async ({ pa
   const main = page.getByRole('main')
   await expect(main.getByText('Configured mode: auto', { exact: true })).toHaveAttribute('title', /Repairs eligible PRs/)
   await expect(main.getByText(/auto — Repairs eligible PRs/)).toBeVisible()
-  await expect(page.getByText('Execute and finish work')).toBeVisible()
+  await expect(page.getByText('Land PRs')).toBeVisible()
   // Every automation has a Needs you tab. The intercept answers `[]` for the
   // actionable list; F3 makes the badge follow that FETCHED list once it
   // arrives (rather than the payload's own possibly-stale `actionableCount`,

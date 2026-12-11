@@ -3,7 +3,8 @@ from dataclasses import replace
 
 import pytest
 
-from server.automations.oversight import AutomationOversight, Relationship, Responsibility
+from server.automations.oversight import AutomationOversight, Relationship
+from server.automations.jobs import Job
 from server.automations.pr_doctor import PrDoctor
 from server.automations.registry import AutomationRegistry, registry
 
@@ -16,7 +17,8 @@ def test_every_builtin_has_complete_resolving_metadata():
         payload = metadata.to_dict()
         assert set(payload['modeDescriptions']) == set(automation.modes)
         assert payload['scope'].strip()
-        assert payload['responsibility']['label']
+        job = metadata.job
+        assert payload['job'] == {'id': job.id, 'label': job.label, 'promise': job.promise}
         for relationship in payload['relationships']:
             assert registry.get(relationship['targetId'])
             assert relationship['description'].strip()
@@ -24,7 +26,7 @@ def test_every_builtin_has_complete_resolving_metadata():
 
 def test_registration_rejects_mode_drift_without_registering():
     local = AutomationRegistry()
-    metadata = AutomationOversight(Responsibility.EXECUTION, 'Managed PRs', {'off': 'Disabled'})
+    metadata = AutomationOversight(Job.LAND_PRS, 'Managed PRs', {'off': 'Disabled'})
     with pytest.raises(ValueError, match='mode'):
         local.register(PrDoctor(), oversight=metadata)
     assert local.all() == []

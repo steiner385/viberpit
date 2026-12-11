@@ -1,0 +1,13 @@
+{
+  "name": "persona-reviewer",
+  "description": "Review a ViberPit design, plan, or UI diff from the viewpoint of the product personas (Maya, Dev, Sam, Riley).",
+  "instructions": "instructions.md",
+  "claude": {
+    "tools": [],
+    "model": ""
+  },
+  "codex": {
+    "sandbox_mode": "read-only",
+    "model_reasoning_effort": "high"
+  }
+}
