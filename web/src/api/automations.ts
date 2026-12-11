@@ -156,6 +156,57 @@ export function patchAutomation(id: string, body: AutomationPatch): Promise<Auto
   return api.patch<Automation>(`/automations/${id}`, body)
 }
 
+// --- Job dials (spec 2026-12-11 §5.2): derived server-side, never persisted -----
+
+/** A ladder rung, as the server labels it. */
+export type Rung = 'Off' | 'Watch' | 'Suggest' | 'Act'
+
+export interface JobEngine {
+  id: string
+  name: string
+  mode: string
+  rung: Rung
+  recommendedMode: string
+  recommendedRung: Rung
+  /** Its stored mode differs from what the job's current dial would write. */
+  custom: boolean
+  /** mode -> rung, in the engine's `modes` order (not rung order). */
+  rungs: Record<string, Rung>
+}
+
+export interface Job {
+  id: string
+  label: string
+  promise: string
+  /** The highest rung among the job's engines. */
+  rung: Rung
+  /** Off plus every rung at least one engine has. */
+  available: Rung[]
+  /** Engine ids whose mode diverges from the dial. */
+  custom: string[]
+  /** What stays with the owner at this rung, as display copy. */
+  heldBack: string[]
+  engines: JobEngine[]
+  lastAction: { text: string; at: string; automationId: string } | null
+}
+
+export interface JobChanges {
+  changes: { id: string; before: string; after: string }[]
+  failures: { id: string; error: string }[]
+}
+
+export function fetchJobs(): Promise<Job[]> {
+  return api.get<Job[]>('/automations/jobs')
+}
+
+export function setJobLevel(jobId: string, level: Rung, dryRun = false): Promise<JobChanges> {
+  return api.post<JobChanges>(`/automations/jobs/${jobId}`, { level, dryRun })
+}
+
+export function applyRecommended(dryRun = false): Promise<JobChanges> {
+  return api.post<JobChanges>('/automations/jobs/recommended', { dryRun })
+}
+
 // --- Generic automation actionable/trigger surface ---------------------------
 
 export interface ActionSpec {

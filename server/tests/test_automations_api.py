@@ -635,3 +635,168 @@ def test_patch_merge_ignores_an_unknown_key_stranded_on_the_stored_row():
                     json={"config": {"push_level": "max"}})
         assert r.status_code == 200, r.text
         assert "zombie" not in r.json()["config"]
+
+
+# --- Job dials (/api/automations/jobs) --------------------------------------------
+
+def _db_rows(c) -> dict:
+    async def _read():
+        from sqlalchemy import select
+
+        from server.db import db_session
+        from server.db.models import Automation
+        async with db_session() as db:
+            return {r.id: (r.enabled, r.mode)
+                    for r in (await db.execute(select(Automation))).scalars().all()}
+    return c.portal.call(_read)
+
+
+def _audit_rows(c, type_: str) -> list:
+    async def _read():
+        from sqlalchemy import select
+
+        from server.db import db_session
+        from server.db.models import AuditEvent
+        async with db_session() as db:
+            return [e.detail for e in (await db.execute(
+                select(AuditEvent).where(AuditEvent.type == type_))).scalars().all()]
+    return c.portal.call(_read)
+
+
+def test_jobs_endpoint_shape():
+    with _client() as c:
+        r = c.get("/api/automations/jobs", headers=H)
+        assert r.status_code == 200
+        jobs = r.json()
+        assert [j["label"] for j in jobs] == [
+            "Keep work moving", "Land PRs", "Look after sessions",
+            "Keep the board in sync", "Plan ahead", "Report problems"]
+        prs = next(j for j in jobs if j["id"] == "prs")
+        assert prs["rung"] == "Off" and prs["available"] == ["Off", "Watch", "Suggest", "Act"]
+        assert prs["custom"] == [] and prs["heldBack"] == [] and prs["lastAction"] is None
+        assert prs["promise"] == "keep PRs green and mergeable; watch CI and deploys."
+        pd = next(e for e in prs["engines"] if e["id"] == "pr-doctor")
+        assert pd["mode"] == "off" and pd["rung"] == "Off"
+        assert pd["recommendedMode"] == "auto" and pd["recommendedRung"] == "Act"
+        assert pd["custom"] is False and pd["name"]
+        # Ladder order, not rung order: Task 5 renders from this map.
+        assert list(pd["rungs"].items()) == [("off", "Off"), ("auto", "Act"), ("propose", "Suggest")]
+
+
+def test_jobs_last_action_is_the_newest_info_or_warn_event():
+    with _client() as c:
+        async def _seed():
+            from datetime import datetime, timedelta, timezone
+
+            from server.db import db_session
+            from server.db.models import AutomationEvent
+            now = datetime.now(timezone.utc)
+            async with db_session() as db:
+                db.add(AutomationEvent(automation_id="pr-doctor", level="info",
+                                       summary="old", ts=now - timedelta(minutes=5)))
+                db.add(AutomationEvent(automation_id="cicd-doctor", level="warn",
+                                       summary="newest", ts=now - timedelta(minutes=1)))
+                db.add(AutomationEvent(automation_id="pr-doctor", level="error",
+                                       summary="an error is not an action", ts=now))
+        c.portal.call(_seed)
+        prs = next(j for j in c.get("/api/automations/jobs", headers=H).json()
+                   if j["id"] == "prs")
+        assert prs["lastAction"]["text"] == "newest"
+        assert prs["lastAction"]["automationId"] == "cicd-doctor"
+        assert prs["lastAction"]["at"]
+
+
+def test_set_job_dry_run_writes_nothing():
+    with _client() as c:
+        before = _db_rows(c)
+        r = c.post("/api/automations/jobs/prs", json={"level": "Act", "dryRun": True}, headers=H)
+        assert r.status_code == 200
+        changes = {ch["id"]: ch for ch in r.json()["changes"]}
+        assert changes["pr-doctor"] == {"id": "pr-doctor", "before": "off", "after": "auto"}
+        assert changes["cicd-doctor"]["after"] == "propose"
+        assert r.json()["failures"] == []
+        assert _db_rows(c) == before
+        assert _audit_rows(c, "automation.job.set") == []
+
+
+def test_set_job_writes_rows_and_one_audit():
+    with _client() as c:
+        r = c.post("/api/automations/jobs/prs", json={"level": "Act"}, headers=H)
+        assert r.status_code == 200, r.text
+        rows = _db_rows(c)
+        assert rows["pr-doctor"] == (True, "auto")
+        assert rows["cicd-doctor"] == (True, "propose")
+        assert rows["deploy-monitor"] == (True, "file")
+        audits = _audit_rows(c, "automation.job.set")
+        assert len(audits) == 1
+        assert audits[0]["job"] == "prs" and audits[0]["level"] == "Act"
+        assert {ch["id"] for ch in audits[0]["changes"]} == {
+            "pr-doctor", "cicd-doctor", "deploy-monitor"}
+        assert _audit_rows(c, "automation.config") == []
+        prs = next(j for j in c.get("/api/automations/jobs", headers=H).json()
+                   if j["id"] == "prs")
+        assert prs["rung"] == "Act" and prs["custom"] == []
+        assert prs["heldBack"] == ["CI auto-repair waits for you"]
+
+
+def test_set_job_rejects_unavailable_level():
+    with _client() as c:
+        r = c.post("/api/automations/jobs/problems", json={"level": "Act"}, headers=H)
+        assert r.status_code == 422
+        assert c.post("/api/automations/jobs/nope", json={"level": "Off"},
+                      headers=H).status_code == 404
+
+
+def test_set_job_reports_state_change_failure_and_keeps_writes():
+    from unittest.mock import AsyncMock
+
+    from server.automations.context import AutomationContext
+    from server.automations.registry import registry
+
+    async def _boom(**_kw):
+        raise RuntimeError("boom")
+
+    # ``emit`` is stubbed: on SQLite its own session waits out the busy timeout
+    # behind the request's uncommitted row writes (Postgres row locks don't
+    # conflict). What is pinned is that the failure is emitted, not raised.
+    emit = AsyncMock()
+    with _client() as c, patch.object(registry.get("cicd-doctor"), "on_state_change",
+                                      new=_boom), \
+            patch.object(AutomationContext, "emit", new=emit):
+        r = c.post("/api/automations/jobs/prs", json={"level": "Act"}, headers=H)
+        assert r.status_code == 200
+        assert r.json()["failures"] == [{"id": "cicd-doctor", "error": "boom"}]
+        emit.assert_any_await("error", "on_state_change failed", kind="error")
+        rows = _db_rows(c)
+        assert rows["pr-doctor"] == (True, "auto")
+        assert rows["cicd-doctor"] == (True, "propose")
+        assert rows["deploy-monitor"] == (True, "file")
+
+
+def test_apply_recommended_writes_every_engine_and_one_audit():
+    with _client() as c:
+        dry = c.post("/api/automations/jobs/recommended", json={"dryRun": True}, headers=H)
+        assert dry.status_code == 200
+        assert {ch["id"] for ch in dry.json()["changes"]} >= {"pr-doctor", "error-triage"}
+        assert _audit_rows(c, "automation.job.set") == []
+        r = c.post("/api/automations/jobs/recommended", json={}, headers=H)
+        assert r.status_code == 200
+        rows = _db_rows(c)
+        assert rows["pr-doctor"] == (True, "auto")
+        assert rows["cicd-doctor"] == (True, "propose")
+        audits = _audit_rows(c, "automation.job.set")
+        assert len(audits) == 1 and audits[0]["job"] == "recommended"
+        assert _audit_rows(c, "automation.config") == []
+        jobs = c.get("/api/automations/jobs", headers=H).json()
+        assert all(j["custom"] == [] for j in jobs)
+
+
+def test_patch_mode_change_is_audited_with_its_before_value():
+    """The shared write path snapshots the row BEFORE assigning the mode; the old
+    inline PATCH snapshotted after it, so a mode change never reached the audit."""
+    with _client() as c:
+        r = c.patch("/api/automations/pr-doctor", json={"mode": "propose"}, headers=H)
+        assert r.status_code == 200
+        audits = [a for a in _audit_rows(c, "automation.config") if a["id"] == "pr-doctor"]
+        assert len(audits) == 1
+        assert audits[0]["mode"] == {"before": None, "after": "propose"}
