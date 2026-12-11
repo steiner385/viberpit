@@ -226,7 +226,7 @@ describe('DeliveryPage', () => {
     expect(screen.getByText('2 PRs failing')).toHaveAttribute('title', '2 PRs failing')
     expect(screen.getByText('Configured mode: auto')).toHaveAttribute('title', 'Repairs eligible PRs within configured permissions.')
     expect(screen.getByText(/auto — Repairs eligible PRs/)).toBeInTheDocument()
-    expect(screen.getByText('Execute and finish work')).toBeInTheDocument()
+    expect(screen.getByText('Land PRs')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Backlog runner' })).toHaveAttribute('href', '/delivery/automations/backlog-runner')
     expect(screen.getByRole('tab', { name: 'Overview', selected: true })).toBeInTheDocument()
   })

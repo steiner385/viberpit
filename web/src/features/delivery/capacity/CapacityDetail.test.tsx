@@ -38,7 +38,7 @@ const GOVERNOR = {
   enginePolicy: 'claude_only' as const, operatorTriggered: false,
   configSchema: [], config: { push_level: 'steady', sessions_per_account: 2 }, schedule: null, lastActiveAt: null, activeSessions: 0,
   oversight: {
-    responsibility: { id: 'execution', label: 'Execute and finish work' },
+    job: { id: 'prs', label: 'Land PRs', promise: 'keep PRs green and mergeable; watch CI and deploys.' },
     scope: 'Fleet capacity', modeDescriptions: { monitor: 'Computes and publishes a plan without applying it.' },
     relationships: [],
   },

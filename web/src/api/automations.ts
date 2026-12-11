@@ -77,7 +77,7 @@ export interface Automation {
    *  published so the browser never re-derives it. */
   paused?: boolean
   oversight?: {
-    responsibility: { id: string; label: string }
+    job: { id: string; label: string; promise: string }
     scope: string
     modeDescriptions: Record<string, string>
     relationships: {

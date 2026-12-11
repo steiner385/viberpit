@@ -9,7 +9,8 @@ from server.db.models import Automation as AutomationRow
 
 from .base import DEFAULT_WORK_CLASS, Automation, ConfigSchema, work_class_of
 from .context import AutomationContext
-from .oversight import AutomationOversight, Relationship, Responsibility
+from .jobs import LADDERS, Job, Rung
+from .oversight import AutomationOversight, Relationship
 
 
 class AutomationRegistry:
@@ -45,10 +46,27 @@ class AutomationRegistry:
                 continue
             if set(metadata.mode_descriptions) != set(automation.modes):
                 raise ValueError(f"{automation.id!r}: oversight mode descriptions have drifted")
+            if automation.modes:
+                self._validate_ladder(automation, metadata)
             for relationship in metadata.relationships:
                 if relationship.target_id not in self._by_id:
                     raise ValueError(
                         f"{automation.id!r}: unknown relationship target {relationship.target_id!r}")
+
+    @staticmethod
+    def _validate_ladder(automation: Automation, metadata: AutomationOversight) -> None:
+        """Every moded engine declares a rung for each mode, in mode order, with a recommended mode."""
+        ladder = LADDERS.get(automation.id)
+        if ladder is None:
+            raise ValueError(f"{automation.id!r}: missing ladder")
+        if list(ladder.rungs) != list(automation.modes):
+            raise ValueError(f"{automation.id!r}: ladder modes have drifted from engine modes")
+        if ladder.rungs.get('off') is not Rung.OFF:
+            raise ValueError(f"{automation.id!r}: ladder must map 'off' to Off")
+        if ladder.recommended not in ladder.rungs:
+            raise ValueError(f"{automation.id!r}: recommended mode is not a known mode")
+        if ladder.job is not metadata.job:
+            raise ValueError(f"{automation.id!r}: ladder job disagrees with oversight job")
 
     def all(self) -> list[Automation]:
         return list(self._by_id.values())
@@ -140,7 +158,7 @@ from .decision_escalation import DecisionEscalation  # noqa: E402
 
 # Current effects, not future policy. Keep metadata beside each registration.
 registry.register(PrDoctor(), oversight=AutomationOversight(
-    Responsibility.EXECUTION, 'Managed PRs within configured repository coverage.',
+    Job.LAND_PRS, 'Managed PRs within configured repository coverage.',
     {
         'off': 'Disable automatic PR recovery.',
         'propose': 'Identify recovery actions for an operator to trigger; do not run repairs automatically.',
@@ -151,7 +169,7 @@ registry.register(PrDoctor(), oversight=AutomationOversight(
                   'Recovers implementation PRs when recovery coverage permits.'),),
 ))
 registry.register(BacklogRunner(), oversight=AutomationOversight(
-    Responsibility.EXECUTION, 'Eligible work in configured repositories, under each product dispatch policy.',
+    Job.KEEP_WORK_MOVING, 'Eligible work in configured repositories, under each product dispatch policy.',
     {
         'off': 'Disable background issue dispatch.',
         'on': 'Apply each product policy: leave dispatch off, propose a batch, or start implementation '
@@ -163,7 +181,7 @@ registry.register(BacklogRunner(), oversight=AutomationOversight(
      Relationship('shares_work_with', 'autopilot', 'Session assistance can advance implementation sessions.')),
 ))
 registry.register(Autopilot(), oversight=AutomationOversight(
-    Responsibility.EXECUTION, 'Governed sessions across products, subject to guardrails and human steering.',
+    Job.LOOK_AFTER_SESSIONS, 'Governed sessions across products, subject to guardrails and human steering.',
     {
         'off': 'Disable automatic session assistance.',
         'propose': 'Evaluate sessions and report proposed actions or completion; escalate when human help is needed.',
@@ -174,7 +192,7 @@ registry.register(Autopilot(), oversight=AutomationOversight(
                   'Shares the completion predicate; Archive Audit rechecks recently archived sessions.'),),
 ))
 registry.register(CicdDoctor(), oversight=AutomationOversight(
-    Responsibility.IMPROVEMENT, 'CI health in configured repositories, subject to detector policies.',
+    Job.LAND_PRS, 'CI health in configured repositories, subject to detector policies.',
     {
         'off': 'Disable background CI health analysis.',
         'propose': 'Analyze CI health; automatically file or reopen qualifying GitHub issues when File GitHub issues '
@@ -190,7 +208,7 @@ registry.register(CicdDoctor(), oversight=AutomationOversight(
                   'Examines CI system health while PR Doctor repairs individual PRs.'),),
 ))
 registry.register(ArchiveAudit(), oversight=AutomationOversight(
-    Responsibility.EXECUTION, 'Recently archived sessions within the configured lookback window.',
+    Job.LOOK_AFTER_SESSIONS, 'Recently archived sessions within the configured lookback window.',
     {
         'off': 'Disable periodic completion rechecks.',
         'propose': 'Recheck archived sessions and file a review finding for a premature completion; '
@@ -204,7 +222,7 @@ registry.register(ArchiveAudit(), oversight=AutomationOversight(
                   'a premature archive.'),),
 ))
 registry.register(SdlcIntake(), oversight=AutomationOversight(
-    Responsibility.PREPARATION, 'Configured repository intake triggers and queued improvement initiatives.',
+    Job.PLAN_AHEAD, 'Configured repository intake triggers and queued improvement initiatives.',
     {
         'off': 'Disable background intake processing.',
         'propose': 'Create initiatives and launch intent artifact proposal sessions; human advancement is required.',
@@ -215,7 +233,7 @@ registry.register(SdlcIntake(), oversight=AutomationOversight(
                   'After human advancement, prepares the next initiative artifacts.'),),
 ))
 registry.register(SdlcSynthesizer(), oversight=AutomationOversight(
-    Responsibility.PREPARATION, 'Initiatives at eligible specification and plan stages.',
+    Job.PLAN_AHEAD, 'Initiatives at eligible specification and plan stages.',
     {
         'off': 'Disable background artifact synthesis, plan decomposition and gate resolution.',
         'on': 'Launch specification, plan and merged-plan decomposition sessions in priority order '
@@ -226,7 +244,7 @@ registry.register(SdlcSynthesizer(), oversight=AutomationOversight(
                   'Approved materialization creates issues for dispatch under product policy.'),),
 ))
 registry.register(ControlBandMonitor(), oversight=AutomationOversight(
-    Responsibility.IMPROVEMENT, 'Configured metric bands across repositories and global maintenance.',
+    Job.PLAN_AHEAD, 'Configured metric bands across repositories and global maintenance.',
     {
         'off': 'Disable background metric-band checks.',
         'monitor': 'Detect breaches and record triage findings; do not launch diagnoses or queue intake work.',
@@ -236,7 +254,7 @@ registry.register(ControlBandMonitor(), oversight=AutomationOversight(
     (Relationship('hands_off_to', 'sdlc-intake', 'Response tiers can queue improvement initiatives for intake.'),),
 ))
 registry.register(PmSync(), oversight=AutomationOversight(
-    Responsibility.CONNECTION, 'GitHub repositories and project boards belonging to onboarded products.',
+    Job.BOARD_IN_SYNC, 'GitHub repositories and project boards belonging to onboarded products.',
     {
         'off': 'Disable background GitHub mirror refreshes.',
         'on': 'Refresh local work-item, dependency, board, and feature indexes. Read GitHub without writing changes to it.',
@@ -245,7 +263,7 @@ registry.register(PmSync(), oversight=AutomationOversight(
                   'Reads external facts while GitHub Reconcile writes desired decisions outward.'),),
 ))
 registry.register(PmTriage(), oversight=AutomationOversight(
-    Responsibility.ORGANIZATION, 'Onboarded products with classification and capability-map work.',
+    Job.BOARD_IN_SYNC, 'Onboarded products with classification and capability-map work.',
     {
         'off': 'Disable background triage processing.',
         'propose': 'Launch classification and map-synthesis sessions, harvest proposals, and automatically '
@@ -256,19 +274,19 @@ registry.register(PmTriage(), oversight=AutomationOversight(
      Relationship('uses', 'pm-sync', 'Classifies the mirrored backlog against the feature index.')),
 ))
 registry.register(PmOnboard(), oversight=AutomationOversight(
-    Responsibility.ORGANIZATION,
+    Job.BOARD_IN_SYNC,
     'Selected product: invoked by setup or map refresh to launch capability-map synthesis sessions.', {},
 ))
 registry.register(PmOnboardConstitution(), oversight=AutomationOversight(
-    Responsibility.ORGANIZATION,
+    Job.BOARD_IN_SYNC,
     'Selected product: invoked from the onboarding wizard to launch a constitution-proposal session.', {},
 ))
 registry.register(PmClassify(), oversight=AutomationOversight(
-    Responsibility.ORGANIZATION,
+    Job.BOARD_IN_SYNC,
     'Selected product work items: invoked by an operator or triage to launch classification proposal sessions.', {},
 ))
 registry.register(GhReconcile(), oversight=AutomationOversight(
-    Responsibility.CONNECTION, 'Product-owned GitHub boards and issue relationships, subject to freshness and write limits.',
+    Job.BOARD_IN_SYNC, 'Product-owned GitHub boards and issue relationships, subject to freshness and write limits.',
     {
         'off': 'Disable background GitHub reconciliation.',
         'dry_run': 'Compute and journal proposed GitHub updates without applying them.',
@@ -278,7 +296,7 @@ registry.register(GhReconcile(), oversight=AutomationOversight(
     (Relationship('requires', 'pm-sync', 'Needs a sufficiently fresh GitHub mirror; stale facts defer writes.'),),
 ))
 registry.register(ErrorTriage(), oversight=AutomationOversight(
-    Responsibility.IMPROVEMENT, 'ViberPit runtime warnings and errors across edge, daemon, and workers; global maintenance.',
+    Job.REPORT_PROBLEMS, 'ViberPit runtime warnings and errors across edge, daemon, and workers; global maintenance.',
     {
         'off': 'Disable automatic runtime-error issue filing.',
         'file': 'Automatically file qualifying runtime errors and warnings as GitHub issues within deduplication '
@@ -286,7 +304,7 @@ registry.register(ErrorTriage(), oversight=AutomationOversight(
     },
 ))
 registry.register(SessionFeedbackFiler(), oversight=AutomationOversight(
-    Responsibility.IMPROVEMENT,
+    Job.REPORT_PROBLEMS,
     f'What {brand.NAME} coding sessions report about {brand.NAME} itself, across every host; global maintenance.',
     {
         'off': 'Disable filing; reports keep accumulating as a visible pending inbox.',
@@ -298,7 +316,7 @@ registry.register(SessionFeedbackFiler(), oversight=AutomationOversight(
                   'Files what sessions report; Error Triage files what the runtime logs.'),),
 ))
 registry.register(DeployMonitor(), oversight=AutomationOversight(
-    Responsibility.IMPROVEMENT, 'GitHub deployment environments in configured repositories.',
+    Job.LAND_PRS, 'GitHub deployment environments in configured repositories.',
     {
         'off': 'Disable background deployment monitoring.',
         'watch': 'Detect deployment incidents and notify; do not automatically open new issues. '
@@ -310,7 +328,7 @@ registry.register(DeployMonitor(), oversight=AutomationOversight(
                   'Monitors deployment outcomes while CI/CD Doctor monitors build and test health.'),),
 ))
 registry.register(CapacityGovernor(), oversight=AutomationOversight(
-    Responsibility.EXECUTION, 'Fleet concurrency and per-product in-flight caps, derived from account quota, host capacity and the runner ledger.',
+    Job.KEEP_WORK_MOVING, 'Fleet concurrency and per-product in-flight caps, derived from account quota, host capacity and the runner ledger.',
     {
         'off': 'Disable capacity planning; every cap stays as configured.',
         'monitor': 'Compute the plan every tick and show it on Delivery → Capacity; apply nothing.',
@@ -320,7 +338,7 @@ registry.register(CapacityGovernor(), oversight=AutomationOversight(
      Relationship('shares_work_with', 'backlog-runner', 'Sets what the runner may claim per product.')),
 ))
 registry.register(DecisionEscalation(), oversight=AutomationOversight(
-    Responsibility.EXECUTION,
+    Job.KEEP_WORK_MOVING,
     'Held items across every onboarded product: which decisions are starving dispatch, ageing, or blocking work.',
     {
         'off': 'Disable escalation; the Inbox badge is the only signal.',
@@ -332,7 +350,7 @@ registry.register(DecisionEscalation(), oversight=AutomationOversight(
      Relationship('uses', 'pm-sync', 'Reads mirrored holds and decision proposals.')),
 ))
 registry.register(NeedsYouHygiene(), oversight=AutomationOversight(
-    Responsibility.ORGANIZATION,
+    Job.BOARD_IN_SYNC,
     'Board cards, holds and dependency edges across every onboarded product that read as '
     'needing a person but need only a machine (design 2026-10-14 §2).',
     {
@@ -356,7 +374,7 @@ registry.register(NeedsYouHygiene(), oversight=AutomationOversight(
      Relationship('uses', 'pm-sync', 'Reads the mirrored board, holds and dependency edges.')),
 ))
 registry.register(MilestonesRefresh(), oversight=AutomationOversight(
-    Responsibility.ORGANIZATION,
+    Job.BOARD_IN_SYNC,
     'Release-milestone gate measurements for every product with a milestone ladder '
     '(design 2026-11-05 §8).',
     {
