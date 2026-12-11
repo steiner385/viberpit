@@ -492,7 +492,9 @@ rather than act on a product that may have said off. The minimums are `ConfigFie
 `bad_policy`, not a browser courtesy) and published in the schema JSON so `ConfigInput` renders the
 same floor on the number input. `effective_policy`
 never raises: a `None` row (never opted in) and an unparseable one both read as the pure defaults,
-i.e. `dispatch: off` and `triage_auto_accept: off`.
+i.e. `dispatch: off` and `triage_auto_accept: off`. A product reaching onboarding `live` has
+`dispatch: auto` stored unless a value is already there (`seed_live_dispatch`, automation-jobs
+spec §7).
 
 It is edited from the product's **Automation** tab (`web/src/features/roadmap/detail/AutomationPolicyCard.tsx`,
 mounted by `ProductDetail.tsx` at `?tab=automation`), a card that renders every schema field through the same `ConfigInput` component the

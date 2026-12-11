@@ -7,13 +7,19 @@ from viberpit import brand
 from server.db import db_session
 from server.db.models import Automation as AutomationRow
 
-from .base import DEFAULT_WORK_CLASS, Automation, ConfigSchema, work_class_of
+from .base import DEFAULT_WORK_CLASS, Automation, ConfigSchema, operator_triggered, work_class_of
 from .context import AutomationContext
 from .jobs import LADDERS, Job, Rung
 from .oversight import AutomationOversight, Relationship
 
 
 class AutomationRegistry:
+    #: Whether ``ensure_rows`` gives a fresh install its recommended modes. Always on in
+    #: production; the server test suite turns it off (``server/tests/conftest.py``) so a
+    #: throwaway test DB — "fresh" by definition — does not start every engine loop in
+    #: every TestClient test. A test of the fresh-install defaults turns it back on.
+    seed_recommended_on_fresh_install: bool = True
+
     def __init__(self) -> None:
         self._by_id: dict[str, Automation] = {}
         self._oversight: dict[str, AutomationOversight] = {}
@@ -87,13 +93,26 @@ class AutomationRegistry:
         return AutomationContext(automation_id, create_session=create_session)
 
     async def ensure_rows(self) -> None:
-        """Upsert one row per registered automation. Creates absent rows with
-        enabled=False; NEVER overwrites existing state (idempotent across restarts)."""
+        """Upsert one row per registered automation; NEVER overwrites an existing row
+        (idempotent across restarts).
+
+        On a fresh install — the ``automation`` table empty at startup — every engine
+        with a ladder starts enabled at its recommended mode (automation-jobs spec §8).
+        On an existing install an absent row (an engine added since) is created
+        disabled, so an upgrade never switches anything on. Operator-triggered
+        origins have no control loop and are always created disabled."""
         async with db_session() as db:
             existing = set((await db.execute(select(AutomationRow.id))).scalars().all())
+            fresh = not existing and self.seed_recommended_on_fresh_install
             for a in self._by_id.values():
-                if a.id not in existing:
+                if a.id in existing:
+                    continue
+                ladder = LADDERS.get(a.id) if fresh and not operator_triggered(a) else None
+                if ladder is None:
                     db.add(AutomationRow(id=a.id, enabled=False))
+                else:
+                    db.add(AutomationRow(id=a.id, mode=ladder.recommended,
+                                         enabled=ladder.rungs[ladder.recommended] > Rung.OFF))
             await db.flush()
 
 

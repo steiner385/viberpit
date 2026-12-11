@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 
 import { ApiRequestError } from '@/api/client'
+import { productPath } from '@/features/roadmap/roadmapNavState'
 
 import { OnboardingWizard } from '../OnboardingWizard'
 
@@ -13,6 +14,8 @@ const proposeConstitution = vi.fn().mockResolvedValue({ sessionId: null })
 const fetchOnboarding = vi.fn()
 const advanceMap = vi.fn().mockResolvedValue({ onboardingState: 'map_merged' })
 const advanceLive = vi.fn().mockResolvedValue({ onboardingState: 'live' })
+// Unanswered unless a test answers it: the wizard's other steps never read it.
+const fetchProject = vi.fn<(...a: unknown[]) => Promise<unknown>>(() => new Promise(() => {}))
 
 vi.mock('@/api/pm', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/pm')>()),
@@ -22,6 +25,11 @@ vi.mock('@/api/pm', async (importOriginal) => ({
   proposeConstitution: (...a: unknown[]) => proposeConstitution(...a),
   advanceMap: (...a: unknown[]) => advanceMap(...a),
   advanceLive: (...a: unknown[]) => advanceLive(...a),
+}))
+
+vi.mock('@/api/roadmap', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/roadmap')>()),
+  fetchProject: (...a: unknown[]) => fetchProject(...a),
 }))
 
 const BASE_COUNTS = {
@@ -137,6 +145,34 @@ describe('OnboardingWizard', () => {
     expect(link).toHaveAttribute('href', '/roadmap?scope=inbox&product=viberpit')
     fireEvent.click(screen.getByRole('button', { name: /go live/i }))
     await waitFor(() => expect(advanceLive).toHaveBeenCalledWith('viberpit'))
+  })
+
+  // The final step states the newly-live dispatch default (automation-jobs spec §7).
+  const PICKUP = 'This product will start picking up Ready issues'
+  const awaitTriage = () => fetchOnboarding.mockResolvedValueOnce({
+    state: 'classifying', action: { type: 'await_triage' },
+    counts: BASE_COUNTS, mapPr: null,
+  })
+
+  it('await_triage: says the product will start picking up Ready issues, with a Change link to its jobs', async () => {
+    awaitTriage()
+    fetchProject.mockResolvedValueOnce({ slug: 'viberpit', automationPolicy: { trusted_authors: [] } })
+    renderWizard()
+    const line = await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent?.startsWith(PICKUP) === true)
+    const change = within(line).getByRole('link', { name: 'Change' })
+    expect(change).toHaveAttribute('href', `${productPath('viberpit')}?tab=automation`)
+  })
+
+  it.each([
+    ['dispatch is stored, even Off', { dispatch: 'off' }],
+    ['the project has not loaded', undefined],
+  ])('await_triage: no pickup line when %s', async (_, policy) => {
+    awaitTriage()
+    if (policy) fetchProject.mockResolvedValueOnce({ slug: 'viberpit', automationPolicy: policy })
+    renderWizard()
+    await screen.findByRole('button', { name: /go live/i })
+    await waitFor(() => expect(fetchProject).toHaveBeenCalled())
+    expect(screen.queryByText(new RegExp(PICKUP))).toBeNull()
   })
 
   it('register: says plainly that no repository is attached', async () => {

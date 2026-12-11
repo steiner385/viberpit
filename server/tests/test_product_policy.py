@@ -325,3 +325,15 @@ def test_rank_kwargs_is_the_one_policy_to_rank_reading():
     # A view's explicit overrides win over the policy's reach.
     kw = rank_kwargs(policy, min_status="Ready", respect_dependencies=True)
     assert kw["min_status"] == "Ready" and kw["respect_dependencies"] is True
+
+
+def test_seed_live_dispatch_only_when_absent():
+    """A newly-live product starts dispatching (automation-jobs spec §7) only when the
+    owner never chose: a stored ``dispatch`` — even ``off`` — is their decision."""
+    from server.automations.product_policy import seed_live_dispatch
+    assert seed_live_dispatch(None) == {"dispatch": "auto"}
+    assert seed_live_dispatch({}) == {"dispatch": "auto"}
+    assert seed_live_dispatch({"max_in_flight": 2}) == {"max_in_flight": 2, "dispatch": "auto"}
+    for chosen in ("off", "propose", "auto"):
+        policy = {"dispatch": chosen, "max_in_flight": 3}
+        assert seed_live_dispatch(policy) == {"dispatch": chosen, "max_in_flight": 3}

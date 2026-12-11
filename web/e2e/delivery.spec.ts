@@ -17,6 +17,8 @@
 
 import { test, expect, type Page, type Route } from '@playwright/test'
 
+import { RECOMMENDED_JOBS } from './fixtures/jobs'
+
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
 /** Mirrors `web/src/features/delivery/__fixtures__/automations.ts`. */
@@ -223,3 +225,33 @@ test('registry mode effects and relationships explain the workflow', async ({ pa
   await expect(page.getByText('Actionable count unknown', { exact: true })).toBeVisible()
   await expect(page.getByText('Unassigned workload unknown.')).toBeVisible()
 })
+
+// ── A fresh install: every job on at its recommendation, the note says so ────
+// automation-jobs spec §8. `RECOMMENDED_JOBS` is what a fresh install's
+// `/api/automations/jobs` answers. Set `AJ_SHOTS=<dir>` to write review shots.
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+  test.describe(`Delivery Jobs on a fresh install — ${viewport.width}×${viewport.height}`, () => {
+    test.use({ viewport })
+
+    test('shows the six jobs and the one-time note, which stays gone once dismissed', async ({ page }) => {
+      await interceptApi(page)
+      await page.route('**/api/automations/jobs', (route) => route.fulfill({ json: RECOMMENDED_JOBS }))
+      await page.goto('/delivery')
+
+      const jobs = page.getByRole('list', { name: 'Jobs' })
+      await expect(jobs.getByRole('listitem')).toHaveCount(6)
+      const note = page.getByText(/^These jobs are on\. Act means ViberPit does routine work inside your gates;/)
+      await expect(note).toBeVisible()
+      if (process.env.AJ_SHOTS) {
+        await page.screenshot({ path: `${process.env.AJ_SHOTS}/delivery-jobs-first-visit-${viewport.width}.png` })
+      }
+
+      await page.getByRole('button', { name: 'Dismiss', exact: true }).click()
+      await expect(note).toHaveCount(0)
+      await page.reload()
+      await expect(jobs.getByRole('listitem')).toHaveCount(6)
+      await expect(note).toHaveCount(0)
+    })
+  })
+}

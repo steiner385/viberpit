@@ -349,6 +349,17 @@ def effective_policy(raw: dict | None) -> dict:
     return validate_config(PRODUCT_POLICY_SCHEMA, {}, retired=PRODUCT_POLICY_RETIRED_KEYS)
 
 
+def seed_live_dispatch(policy: dict | None) -> dict:
+    """The stored policy for a product newly reaching onboarding ``live`` (automation-jobs
+    spec §7): ``dispatch`` becomes ``auto`` — the owner's "act on routine" default for a new
+    product — only when no ``dispatch`` is stored. A stored value, even ``off``, is the
+    owner's choice and comes back unchanged. Sparse like every stored policy: only the
+    seeded key is added, never the defaults."""
+    if policy is not None and "dispatch" in policy:
+        return policy
+    return {**(policy or {}), "dispatch": "auto"}
+
+
 # GitHub App logins that are UNREGISTERED as user logins (verified 2026-10-09). The mirror
 # records the apps as ``app/<slug>``, so a BARE entry can only ever match a user who
 # registers that login -- i.e. it would trust a squatter. Rejected on write, ignored on read.

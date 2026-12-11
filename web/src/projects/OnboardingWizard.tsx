@@ -7,12 +7,12 @@
 import { Link } from 'react-router-dom'
 
 import {
-  useAdvanceLive, useAdvanceMap, useClassify, useOnboarding, useProposeConstitution, useProposeMap,
+  useAdvanceLive, useAdvanceMap, useClassify, useOnboarding, useProject, useProposeConstitution, useProposeMap,
 } from '@/api/hooks'
 import type { OnboardingAction, OnboardingCounts, OnboardingMapPr } from '@/api/pm'
 import { extractMutationErrorMessage } from '@/api/queryClient'
 import { ROADMAP, onboardingStateLabel } from '@/features/products/vocab'
-import { inboxPath } from '@/features/roadmap/roadmapNavState'
+import { inboxPath, productPath } from '@/features/roadmap/roadmapNavState'
 import { Button } from '@/ui/Button'
 
 function InlineError({ error, fallback }: { error: unknown; fallback: string }) {
@@ -55,7 +55,13 @@ function AwaitMapPr({ slug, mapPr }: { slug: string; mapPr: OnboardingMapPr | nu
 
 function AwaitTriage({ slug, counts }: { slug: string; counts: OnboardingCounts }) {
   const advance = useAdvanceLive()
+  // Same query (and cache entry) as the product page around the wizard.
+  const { data: project } = useProject(slug)
   const n = counts.pendingProposalCount
+  // Going live sets Keep work moving to Act only when the owner never chose a
+  // level (automation-jobs spec §7), so the line is shown only then — a stored
+  // choice, even Off, is kept, and announcing pickup would be false.
+  const startsDispatching = project !== undefined && project.automationPolicy?.dispatch === undefined
   return (
     <>
       <span className="text-sm text-ink-muted">Drain the triage queue, then go live.</span>
@@ -72,6 +78,13 @@ function AwaitTriage({ slug, counts }: { slug: string; counts: OnboardingCounts 
           {advance.isPending ? 'Going live…' : 'Go live'}
         </Button>
       </div>
+      {startsDispatching && (
+        <p className="text-sm text-ink-muted">
+          This product will start picking up Ready issues —{' '}
+          {/* The Automation tab is the product card; its Jobs section leads it. */}
+          <Link className="text-accent underline" to={`${productPath(slug)}?tab=automation`}>Change</Link>
+        </p>
+      )}
       {advance.isError && <InlineError error={advance.error} fallback="Could not go live" />}
     </>
   )

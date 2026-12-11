@@ -2496,6 +2496,48 @@ def test_advance_live_transitions_state():
         assert r.status_code == 409
 
 
+@pytest.mark.parametrize("stored, expected", [
+    (None, {"dispatch": "auto"}),
+    ({"max_in_flight": 2}, {"max_in_flight": 2, "dispatch": "auto"}),
+    ({"dispatch": "off"}, {"dispatch": "off"}),
+    ({"dispatch": "propose"}, {"dispatch": "propose"}),
+])
+def test_advance_live_seeds_dispatch_only_when_absent(stored, expected):
+    """Reaching ``live`` writes the product's policy through ``seed_live_dispatch``
+    (automation-jobs spec §7): an unset ``dispatch`` becomes ``auto``; a stored one —
+    even ``off`` — is the owner's choice and survives. A seed bumps the policy
+    revision, so an editor open on the old one refreshes rather than overwrites."""
+    from server.db import db_session
+    from sqlalchemy import select
+    from server.db.models import Project
+
+    with _client_with_stubbed_seams() as c:
+        _register(c, "Viberpit", repo="o/r")
+
+        async def _prime():
+            async with db_session() as db:
+                p = (await db.execute(select(Project).where(
+                    Project.slug == "viberpit"))).scalar_one()
+                p.onboarding_state = "classifying"
+                p.automation_policy = stored
+                return p.automation_policy_updated_at
+        assert c.portal is not None
+        revision = c.portal.call(_prime)
+
+        r = c.post("/api/pm/projects/viberpit/advance-live", headers=IDENTITY_HEADERS)
+        assert r.status_code == 200, r.text
+
+        async def _read():
+            async with db_session() as db:
+                p = (await db.execute(select(Project).where(
+                    Project.slug == "viberpit"))).scalar_one()
+                return p.onboarding_state, p.automation_policy, p.automation_policy_updated_at
+        state, policy, after = c.portal.call(_read)
+        assert state == "live"
+        assert policy == expected
+        assert (after != revision) is (policy != stored)
+
+
 def test_triage_undo_restores_overlay_and_pending():
     """Controller ruling: the seed's starting triageState is 'unclassified', not
     the literal 'proposed' — read the pre-accept overlay and assert undo restores

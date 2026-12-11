@@ -17118,14 +17118,33 @@ class SessionOrchestrator:
     async def pm_advance_live(self, slug: str) -> None:
         """Advance a project from ``map_merged``/``classifying`` to ``live`` once
         the human has drained the triage queue. The wizard's tap calls this; the
-        pm-triage loop keeps classifying new items in the live loop regardless."""
+        pm-triage loop keeps classifying new items in the live loop regardless.
+
+        The same transaction seeds the product's policy through
+        ``seed_live_dispatch`` (automation-jobs spec §7): a product whose owner never
+        chose a ``dispatch`` starts at ``auto``; a stored one is left alone. A seed
+        that cannot be written never holds the product back from ``live``."""
         from sqlalchemy import select
+        from server.automations.product_policy import (
+            PolicyEditConflict, patch_project_policy, seed_live_dispatch)
         from server.db.models import Project
         async with db_session() as db:
             proj = (await db.execute(select(Project).where(
                 Project.slug == slug))).scalar_one_or_none()
             if proj is not None and proj.onboarding_state in ("map_merged", "classifying"):
                 proj.onboarding_state = "live"
+                await db.flush()
+                seeded = seed_live_dispatch(proj.automation_policy)
+                if seeded != proj.automation_policy:
+                    try:
+                        await patch_project_policy(db, proj, seeded)
+                    except PolicyEditConflict:
+                        # The owner wrote the policy in between: their write stands.
+                        log.info("pm_advance_live: %s policy changed concurrently; "
+                                 "dispatch not seeded", slug)
+                    except ValueError:
+                        log.warning("pm_advance_live: %s stored policy is invalid; "
+                                    "dispatch not seeded", slug, exc_info=True)
                 await db.commit()
 
     def pm_map_changes(self) -> "MapChangesService":

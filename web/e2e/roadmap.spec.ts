@@ -510,3 +510,49 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     })
   })
 }
+
+// ── The wizard's last step states the newly-live dispatch default ─────────────
+// automation-jobs spec §7: going live sets Keep work moving to Act unless the owner
+// already chose, and the step before says so with a way to change it. Set
+// `AJ_SHOTS=<dir>` to write review shots there (off by default, like ROADMAP_SHOTS).
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+  test.describe(`Onboarding wizard last step — ${viewport.width}×${viewport.height}`, () => {
+    test.use({ viewport })
+
+    test('says the product will start picking up Ready issues and links to its Jobs', async ({ page }) => {
+      await interceptApi(page)
+      // Registered after the catch-all, so these win for their paths.
+      await page.route('**/api/pm/projects/kindash/onboarding', (route) => route.fulfill({
+        json: { ...ONBOARDING, state: 'classifying', action: { type: 'await_triage' } },
+      }))
+      await page.route('**/api/pm/projects/kindash', (route) => route.fulfill({
+        json: { ...PROJECT, onboardingState: 'classifying', automationPolicy: null },
+      }))
+      // The Automation tab the Change link opens reads these as objects; the
+      // catch-all would answer them with the project fixture or `[]`.
+      await page.route('**/api/capacity', (route) => route.fulfill({ json: { products: [] } }))
+      await page.route('**/api/sdlc/gates', (route) => route.fulfill({
+        json: { gates: [], tolerances: ['cautious', 'balanced', 'bold'], autoresolveEnabled: true },
+      }))
+      for (const scope of ['coverage', 'effective']) {
+        await page.route(`**/api/pm/projects/kindash/policy/${scope}`, (route) => route.fulfill({
+          json: { projectSlug: 'kindash', observedAt: '2026-12-11T00:00:00Z', scope, explanation: '', repositories: [] },
+        }))
+      }
+      await page.goto('/roadmap/kindash')
+
+      const line = page.getByText('This product will start picking up Ready issues', { exact: false })
+      await expect(line).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Go live', exact: true })).toBeVisible()
+      if (process.env.AJ_SHOTS) {
+        await line.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: `${process.env.AJ_SHOTS}/wizard-last-step-${viewport.width}.png` })
+      }
+
+      await line.getByRole('link', { name: 'Change', exact: true }).click()
+      await expect(page).toHaveURL(/\/roadmap\/kindash\?tab=automation$/)
+      await expect(page.getByRole('group', { name: 'Jobs' })).toBeVisible()
+    })
+  })
+}

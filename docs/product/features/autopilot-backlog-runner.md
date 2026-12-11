@@ -114,7 +114,9 @@ PR linkage, never on labels alone.
   `docs/product/features/product-management-layer.md` § Product automation policy): each
   `Project.automation_policy` (`server/automations/product_policy.py`), not the runner's own
   config, decides. `_backlog_query_queue` keeps only products whose policy `dispatch != off`
-  (a product that never opted in is `off` and contributes nothing), and ranks each ON product
+  (a product with no stored `dispatch` reads as `off` and contributes nothing — but onboarding
+  writes `dispatch: auto` for a product the moment it reaches `live` unless the owner already
+  stored a value, automation-jobs spec §7, `seed_live_dispatch`), and ranks each ON product
   with ITS OWN `queue_min_status` (`Ready`, the safe default, or `Backlog` to reach untriaged
   items) and `respect_dependencies` (dependency-gated from the compiled graph: native
   blocked-by edges, `Depends on #N` body references and epic list order), merging the
