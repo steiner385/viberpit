@@ -1,5 +1,5 @@
 import { useRef, useEffect, useCallback, useMemo, useState, lazy, Suspense } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { fetchTranscriptSearch } from '@/api/transcript'
 import { useVirtualizer, elementScroll, type VirtualizerOptions } from '@tanstack/react-virtual'
 import { turnHoldsEngineTurn, type Turn as TurnType, type RotationMarker, type RewindMarker, type SubThread } from '@/session/reducer'
@@ -222,7 +222,7 @@ export function TranscriptView({ turns, rotations = [], rewind, model, toolDetai
   }, [])
 
   const runSearch = useCallback((q: string) => fetchTranscriptSearch(sessionId ?? '', q), [sessionId])
-  const onSearchError = useCallback((message: string) => { toast.error(message) }, [])
+  const onSearchError = useCallback((message: string) => { notify.error(message) }, [])
 
   function ensureKit() {
     if (!kit) void loadSearchKit().then(setKit, () => undefined)
@@ -267,7 +267,7 @@ export function TranscriptView({ turns, rotations = [], rewind, model, toolDetai
         if (el) prevScrollHeightRef.current = el.scrollHeight
         onLoadOlder()
       }),
-      notify: (message) => toast.info(message),
+      notify: (message) => notify.warning(message, { pill: true }),
       land: setCurrent,
       unpin,
       virtualizer,

@@ -106,16 +106,14 @@ vi.mock('@/ws/client', async (importOriginal) => {
   return { ...actual, useSessionSocket: () => socket }
 })
 
-// sonner's `toast` is a spy over the real one: the shell's own Toaster is mounted
-// by `main.tsx`, outside `renderApp`, so the call is what is observable here.
-const toastSpy = vi.hoisted(() => vi.fn())
-vi.mock('sonner', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('sonner')>()
-  return { ...actual, toast: Object.assign(toastSpy, actual.toast) }
-})
+// The facade is a spy: the shell's own Toaster is mounted by `main.tsx`, outside
+// `renderApp`, so the call is what is observable here.
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+const toastSpy = vi.mocked(notify.info)
 
 import { renderApp } from '@/test/renderApp'
 import { MEDIA } from '@/test/matchMedia'
+import { notify } from '@/shell/notify'
 import { resetOverlayState } from './useOverlayState'
 
 // ── helpers ──────────────────────────────────────────────────────────────────

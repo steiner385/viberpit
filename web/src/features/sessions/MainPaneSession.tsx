@@ -39,7 +39,7 @@
  * status pill. This component keeps what only it can know: the socket-detaching
  * `leave()` that every exit path runs through.
  */
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import type { SessionStatus } from '@/api/types'
 import { useReloadSession, useRotateSession } from '@/api/hooks'
 import { useSessionSocket } from '@/ws/client'
@@ -102,7 +102,7 @@ export function MainPaneSession({ sessionId, onClosed, onDetach }: MainPaneSessi
     busy: statusTier(rt.state.status.state) === 'busy',
     onStop: () => {
       rt.onInterrupt()
-      toast('Stopped · Esc')
+      notify.info('Stopped · Esc')
     },
     hasDeniablePermission: deniablePermId !== null,
     denyOldestPermission: () => { if (deniablePermId !== null) rt.onDecision(deniablePermId, 'deny') },

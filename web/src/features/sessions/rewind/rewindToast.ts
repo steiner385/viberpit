@@ -1,5 +1,5 @@
 /** The rewind toasts (D-9), on the lazy chunk beside the copy they read. */
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import * as copy from './rewindCopy'
 
 /** One error toast: `code`'s copy from `rewindCopy`, else the server's `message`, else
@@ -8,15 +8,15 @@ import * as copy from './rewindCopy'
 export function toastRewindError(code: string | null, message: string, undo: boolean, failed: readonly string[]): void {
   const mapped = undo && code === 'REWIND_FAILED' ? copy.undoFailed(failed)
     : code !== null ? copy.REWIND_ERROR_MESSAGES[code] : undefined
-  toast.error(mapped ?? (message || (undo ? copy.UNDO_FAILED_FALLBACK : copy.REWIND_FAILED_FALLBACK)))
+  notify.error(mapped ?? (message || (undo ? copy.UNDO_FAILED_FALLBACK : copy.REWIND_FAILED_FALLBACK)))
 }
 
 /** An undo that left some paths alone lists them. */
 export function toastUndoSkipped(paths: readonly string[]): void {
-  toast(copy.undoSkipped(paths))
+  notify.warning(copy.undoSkipped(paths), { pill: true })
 }
 
 /** `/rewind` that opens nothing: busy, or no prompt to rewind to. */
 export function toastNoPicker(busy: boolean): void {
-  toast(busy ? copy.REWIND_ERROR_MESSAGES.REWIND_BUSY : copy.REWIND_NOTHING)
+  notify.warning(busy ? copy.REWIND_ERROR_MESSAGES.REWIND_BUSY : copy.REWIND_NOTHING, { pill: true })
 }

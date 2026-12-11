@@ -8,8 +8,8 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 import { api, ApiRequestError } from '@/api/client'
 import type { WorktreePreflight } from '@/api/types'
 import { sessionPath, subAgentPath } from '@/session/sessionNavState'
@@ -34,8 +34,8 @@ let reply: unknown
 beforeEach(() => {
   // The discard leaves the session only while the page still shows it (the live URL).
   window.history.replaceState(null, '', sessionPath('s1'))
-  vi.mocked(toast.success).mockReset()
-  vi.mocked(toast.error).mockReset()
+  vi.mocked(notify.success).mockReset()
+  vi.mocked(notify.error).mockReset()
   preflight = PF
   posts = []
   reply = DISCARDED
@@ -113,7 +113,7 @@ describe('WorktreeControls — Repair', () => {
     mount()
     await userEvent.click(await screen.findByRole('button', { name: 'Repair' }))
     expect(screen.queryByRole('button', { name: 'Discard…' })).toBeNull()
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Worktree recreated on viberpit/s1'))
+    await waitFor(() => expect(notify.success).toHaveBeenCalledWith('Worktree recreated on viberpit/s1'))
     expect(posts).toEqual([{ path: '/sessions/s1/worktree/repair', body: undefined }])
   })
 
@@ -129,7 +129,7 @@ describe('WorktreeControls — Repair', () => {
     reply = new ApiRequestError(409, { detail: { code: 'WORKTREE_REPAIR_FAILED', message: 'server' } })
     mount()
     await userEvent.click(await screen.findByRole('button', { name: 'Repair' }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(WORKTREE_ERROR_MESSAGES.WORKTREE_REPAIR_FAILED))
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(WORKTREE_ERROR_MESSAGES.WORKTREE_REPAIR_FAILED))
   })
 })
 
@@ -163,10 +163,10 @@ describe('WorktreeControls — Discard', () => {
     await userEvent.click(discard)
     await waitFor(() => expect(onDiscarded).toHaveBeenCalledTimes(1))
     expect(posts).toEqual([{ path: '/sessions/s1/worktree/discard', body: { confirm: true } }])
-    expect(toast.success).toHaveBeenCalledWith('Discarded — worktree and branch viberpit/s1 removed',
-      expect.objectContaining({ duration: Infinity }))
+    expect(notify.success).toHaveBeenCalledWith('Discarded — worktree and branch viberpit/s1 removed',
+      expect.objectContaining({ pill: true, historyText: expect.stringContaining('Saved: refs/') }))
     // The description carries every ref and the restore command (copy on click).
-    const { description } = vi.mocked(toast.success).mock.calls[0][1] as { description: React.ReactElement }
+    const { description } = vi.mocked(notify.success).mock.calls[0][1] as { description: React.ReactElement }
     render(<>{description}</>)
     expect(screen.getByText(/refs\/viberpit\/recovery\/s1-discard, refs\/viberpit\/recovery\/s1-tip/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: DISCARDED.restoreCommand })).toHaveAttribute('title', 'Copy restore command')
@@ -237,8 +237,8 @@ describe('WorktreeControls — Discard', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     pending.resolve(DISCARDED)
     await waitFor(() => expect(onDiscarded).toHaveBeenCalledTimes(1))
-    expect(toast.success).toHaveBeenCalledWith('Discarded — worktree and branch viberpit/s1 removed',
-      expect.objectContaining({ duration: Infinity }))
+    expect(notify.success).toHaveBeenCalledWith('Discarded — worktree and branch viberpit/s1 removed',
+      expect.objectContaining({ pill: true, historyText: expect.stringContaining('Saved: refs/') }))
   })
 
   it.each([
@@ -269,8 +269,8 @@ describe('WorktreeControls — Discard', () => {
     window.history.pushState(null, '', sessionPath('s2'))
     dropControls()
     pending.resolve(DISCARDED)
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(
-      'Discarded — worktree and branch viberpit/s1 removed', expect.objectContaining({ duration: Infinity })))
+    await waitFor(() => expect(notify.success).toHaveBeenCalledWith(
+      'Discarded — worktree and branch viberpit/s1 removed', expect.objectContaining({ pill: true, historyText: expect.stringContaining('Saved: refs/') })))
     expect(onDiscarded).not.toHaveBeenCalled()
   })
 
@@ -285,8 +285,8 @@ describe('WorktreeControls — Discard', () => {
     pending.reject(new ApiRequestError(500, { detail: {
       code: 'WORKTREE_REMOVE_FAILED', message: 's', recoveryRefs: ['refs/viberpit/recovery/s1-discard'], restoreCommand: 'git x',
     } }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(WORKTREE_ERROR_MESSAGES.WORKTREE_REMOVE_FAILED,
-      expect.objectContaining({ duration: Infinity })))
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(WORKTREE_ERROR_MESSAGES.WORKTREE_REMOVE_FAILED,
+      expect.objectContaining({ pill: true, historyText: expect.stringContaining('git x') })))
     expect(onDiscarded).not.toHaveBeenCalled()
   })
 

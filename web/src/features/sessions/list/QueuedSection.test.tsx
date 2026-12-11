@@ -13,9 +13,9 @@ vi.mock('@/api/hooks', async (orig) => ({
   useAssessDispatch: vi.fn(() => ({ assess: vi.fn() })),
 }))
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { ApiRequestError } from '@/api/client'
 import { QueuedSection } from './QueuedSection'
 
@@ -110,16 +110,16 @@ describe('QueuedSection', () => {
     // The server ended the session; the refetch drops it from the queue.
     rerender(<MemoryRouter><QueuedSection sessions={[]} onOpen={() => {}} /></MemoryRouter>)
     expect(screen.queryByRole('status')).toBeNull()
-    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('worktree exploded'))
+    expect(notify.error).toHaveBeenCalledWith(expect.stringContaining('worktree exploded'))
   })
 
   it('does not toast a still-queued refusal', () => {
-    vi.mocked(toast.error).mockClear()
+    vi.mocked(notify.error).mockClear()
     startNow.mockImplementationOnce((_v, opts) =>
       opts.onError(new ApiRequestError(409, { error: { code: 'all_accounts_limited' } })))
     render(<MemoryRouter><QueuedSection sessions={[qs('a', 1)]} onOpen={() => {}} /></MemoryRouter>)
     fireEvent.click(screen.getByRole('button', { name: /now, over capacity limits/ }))
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(notify.error).not.toHaveBeenCalled()
   })
 
   it('drops a row error once its stall reason changes', () => {

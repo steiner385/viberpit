@@ -4,7 +4,7 @@
  */
 import { useRef, useState } from 'react'
 import { MoreHorizontal } from 'lucide-react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { cn } from '@/lib/utils'
 import { Menu } from '@/ui/Menu'
 import type { Turn } from '@/session/reducer'
@@ -42,8 +42,8 @@ const ACTIONS: readonly MessageAction[] = [
     available: (turn) => turnMarkdown(turn) !== null,
     run: async (turn) => {
       const md = turnMarkdown(turn)
-      if (md !== null && (await copyText(md))) toast('Copied')
-      else toast.error("Couldn't copy")
+      if (md !== null && (await copyText(md))) notify.success('Copied')
+      else notify.error("Couldn't copy")
     },
   },
   {

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Pencil, Archive, Trash2, FolderGit2, ChevronRight, ChevronDown, Sparkles, Loader2, Target, Wrench, Bot, Monitor, Eye, CircleDot, AlarmClock } from 'lucide-react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { inGroup, matchShortcut } from '@/shell/shortcuts'
 import { useQuickReplies } from '@/api/quickReplies'
 import { cn } from '@/lib/utils'
@@ -182,10 +182,10 @@ export function SessionCard({ session, account, selected = false, open = false, 
       if (items.length > 0) {
         onQuickResume(session.id, items[0], 'suggested')
       } else {
-        toast.info('No suggestion right now — pick a quick reply from the menu.')
+        notify.info('No suggestion right now — pick a quick reply from the menu.')
       }
     } catch {
-      toast.error('Could not generate a suggestion.')
+      notify.error('Could not generate a suggestion.')
     } finally {
       setGenerating(false)
     }

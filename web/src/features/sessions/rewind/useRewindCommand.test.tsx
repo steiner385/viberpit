@@ -10,8 +10,8 @@ import { render, renderHook, act, screen, waitFor } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 import { api } from '@/api/client'
 import type { Command } from '@/session/events'
 import type { Turn } from '@/session/reducer'
@@ -78,7 +78,7 @@ describe('useRewindCommand', () => {
     const { rt } = rtWith([ask(1), reply(1)], { state: 'working' })
     const run = mount(rt)
     run('rewind')
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("Claude is working or waiting on you — rewind once that's settled"))
+    await waitFor(() => expect(notify.warning).toHaveBeenCalledWith("Claude is working or waiting on you — rewind once that's settled", { pill: true }))
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
@@ -86,7 +86,7 @@ describe('useRewindCommand', () => {
     const { rt } = rtWith([ask(1), reply(1)], { state })
     const run = mount(rt)
     run('rewind')
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("Claude is working or waiting on you — rewind once that's settled"))
+    await waitFor(() => expect(notify.warning).toHaveBeenCalledWith("Claude is working or waiting on you — rewind once that's settled", { pill: true }))
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
@@ -94,7 +94,7 @@ describe('useRewindCommand', () => {
     const { rt } = rtWith([reply(1)])
     const run = mount(rt)
     run('rewind')
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('Nothing to rewind to yet'))
+    await waitFor(() => expect(notify.warning).toHaveBeenCalledWith('Nothing to rewind to yet', { pill: true }))
     expect(screen.queryByRole('menu')).toBeNull()
   })
 

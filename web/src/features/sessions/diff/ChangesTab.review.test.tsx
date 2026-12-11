@@ -15,10 +15,10 @@ import type { LineComment } from '../review/reviewComments'
 import type { FileDiff, SessionDiff } from './types'
 
 vi.mock('@/api/hooks', () => ({ useSessionDiff: vi.fn() }))
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 import { useSessionDiff } from '@/api/hooks'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import ChangesTab from './ChangesTab'
 
 const FILE: FileDiff = {
@@ -78,8 +78,8 @@ function renderTab(onSendReview = vi.fn<Send>(() => 'sent')) {
 
 beforeEach(() => {
   sessionStorage.clear()
-  vi.mocked(toast.success).mockReset()
-  vi.mocked(toast.error).mockReset()
+  vi.mocked(notify.success).mockReset()
+  vi.mocked(notify.error).mockReset()
   vi.mocked(useSessionDiff).mockReset()
   serve(DIFF)
   Element.prototype.scrollIntoView = vi.fn()
@@ -114,7 +114,7 @@ describe('ChangesTab review bar', () => {
     expect(onSendReview).toHaveBeenCalledWith(EXPECTED_PROMPT, [])
     expect(screen.queryByRole('region', { name: 'Review comments' })).not.toBeInTheDocument()
     expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull()
-    expect(toast.success).toHaveBeenCalledWith('Sent 2 comments')
+    expect(notify.success).toHaveBeenCalledWith('Sent 2 comments')
   })
 
   it('a held (buffered) send also clears the draft, and says it is held', async () => {
@@ -123,7 +123,7 @@ describe('ChangesTab review bar', () => {
     renderTab(vi.fn<Send>(() => 'buffered'))
     await user.click(screen.getByRole('button', { name: 'Send to Claude' }))
     expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull()
-    expect(toast.success).toHaveBeenCalledWith('Queued 2 comments — they send when the connection is back')
+    expect(notify.success).toHaveBeenCalledWith('Queued 2 comments — they send when the connection is back')
   })
 
   it('a failed send keeps the draft and toasts an error', async () => {
@@ -133,8 +133,8 @@ describe('ChangesTab review bar', () => {
     await user.click(screen.getByRole('button', { name: 'Send to Claude' }))
     expect(screen.getByRole('region', { name: 'Review comments' })).toHaveTextContent('2 comments')
     expect(JSON.parse(sessionStorage.getItem(DRAFT_KEY) ?? '[]')).toHaveLength(2)
-    expect(toast.success).not.toHaveBeenCalled()
-    expect(toast.error).toHaveBeenCalledWith('Couldn’t send the review — your comments are kept.')
+    expect(notify.success).not.toHaveBeenCalled()
+    expect(notify.error).toHaveBeenCalledWith('Couldn’t send the review — your comments are kept.')
   })
 
   it('Discard all asks first', async () => {

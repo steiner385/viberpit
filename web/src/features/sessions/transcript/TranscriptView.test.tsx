@@ -8,12 +8,10 @@ import type { Turn } from '@/session/reducer'
 import { SessionGestureProvider, useTranscriptJumpHandle, type TranscriptJump } from '@/shell/sessionGestures'
 import { loadSearchKit } from './search/loadSearchKit'
 
-// The jump's dead ends toast (D-11).
-const toastInfo = vi.hoisted(() => vi.fn())
-vi.mock('sonner', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('sonner')>()
-  return { ...actual, toast: Object.assign(vi.fn(), actual.toast, { info: toastInfo }) }
-})
+// The jump's dead ends pill a warning (D-11).
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
+const notifyWarning = vi.mocked(notify.warning)
 
 type Opts = VirtualizerOptions<HTMLDivElement, Element>
 
@@ -374,7 +372,7 @@ describe('TranscriptView scrollToTurn', () => {
     return null
   }
 
-  beforeEach(() => { toastInfo.mockReset() })
+  beforeEach(() => { notifyWarning.mockReset() })
 
   type ViewProps = Partial<React.ComponentProps<typeof TranscriptView>>
   function renderPaged(props: ViewProps) {
@@ -488,7 +486,7 @@ describe('TranscriptView scrollToTurn', () => {
     t.rerender({ turns: [...exchanges(10, 12)] })
     expect(t.onLoadOlder).toHaveBeenCalledTimes(1)
     expect(t.scrollToIndex()).not.toHaveBeenCalled()
-    expect(toastInfo).toHaveBeenCalledTimes(1)
+    expect(notifyWarning).toHaveBeenCalledTimes(1)
   })
 
   it('more than 2000 turns back is refused up front, and says so', async () => {
@@ -496,14 +494,14 @@ describe('TranscriptView scrollToTurn', () => {
     await t.jump('a5', 5)
     expect(t.onLoadOlder).not.toHaveBeenCalled()
     expect(t.scrollToIndex()).not.toHaveBeenCalled()
-    expect(toastInfo).toHaveBeenCalledWith(expect.stringMatching(/too far back/))
+    expect(notifyWarning).toHaveBeenCalledWith(expect.stringMatching(/too far back/), { pill: true })
   })
 
   it('a loaded hit with no row to land on says so instead of doing nothing', async () => {
     const t = renderPaged({ turns: exchanges(0, 5), earliestTurn: 0 })
     await t.jump('gone', 9)
     expect(t.scrollToIndex()).not.toHaveBeenCalled()
-    expect(toastInfo).toHaveBeenCalledWith(expect.stringMatching(/find that match/))
+    expect(notifyWarning).toHaveBeenCalledWith(expect.stringMatching(/find that match/), { pill: true })
   })
 
   it('centres a TALL turn on its current mark, not on the row\'s middle', async () => {

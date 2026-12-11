@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { useConfig, useEngineOffers, useSessions } from '@/api/hooks'
 import type { Session } from '@/api/types'
 import { uploadAttachmentFile, type Attachment } from '@/features/sessions/composer/useImageAttachments'
@@ -14,7 +14,7 @@ import { resetBridgeForTests } from './bridge'
 import { resetCapabilitiesForTests } from './capabilities'
 import NativeHost from './NativeHost'
 
-vi.mock('sonner', () => ({ toast: vi.fn() }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 vi.mock('@/api/hooks', () => ({ useConfig: vi.fn(), useEngineOffers: vi.fn(), useSessions: vi.fn() }))
 vi.mock('./useDeviceTokenHandshake', () => ({ useDeviceTokenHandshake: () => {}, requestDeviceTokenHandshake: () => {} }))
 vi.mock('@/shell/openSessionId', () => ({ useOpenSessionId: vi.fn() }))
@@ -174,7 +174,7 @@ describe('ShareHost', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Session old' }))
     await waitFor(() => expect(addShared).toHaveBeenCalledWith('https://example.com', [{ id: 'att1', mime: 'image/png', name: 'a.png' }]))
     expect(screen.getByTestId('location')).toHaveTextContent('/sessions')
-    expect(vi.mocked(toast).mock.calls[0][0]).toMatch(/2 files not attached/)
+    expect(vi.mocked(notify.warning).mock.calls[0][0]).toMatch(/2 files not attached/)
     await waitFor(() => expect(called('finishShare')).toHaveLength(1))
   })
 
@@ -194,8 +194,8 @@ describe('ShareHost', () => {
     seedSessionDraft('new', '', Array.from({ length: 5 }, (_, i) => ({ id: `m${i}`, mime: 'image/png', name: `m${i}.png` })))
     renderHost()
     await userEvent.click(await screen.findByRole('button', { name: 'Session new' }))
-    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1))
-    expect(vi.mocked(toast).mock.calls[0][0]).toMatch(/1 file not attached/)
+    await waitFor(() => expect(notify.warning).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(notify.warning).mock.calls[0][0]).toMatch(/1 file not attached/)
   })
 
   it('Cancel finishes the share without uploading', async () => {

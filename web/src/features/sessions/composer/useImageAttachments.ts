@@ -1,7 +1,7 @@
 // web/src/features/sessions/composer/useImageAttachments.ts
 import { useCallback, useState } from 'react'
 import type { AgentEngine } from '@/api/types'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { maybeConvertHeic } from './heicConvert'
 import type { DraftAttachment } from './useSessionDraft'
 
@@ -42,7 +42,7 @@ export const draftChip = (a: DraftAttachment): Attachment =>
 
 /** The one-line notice for attachments refused past `MAX_IMAGES`. */
 export const toastRefused = (n: number) => {
-  if (n) toast(`${n} file${n > 1 ? 's' : ''} not attached (max ${MAX_IMAGES})`)
+  if (n) notify.warning(`${n} file${n > 1 ? 's' : ''} not attached (max ${MAX_IMAGES})`, { pill: true })
 }
 
 /** One file through the gates (HEIC conversion, `ALLOWED`, the engine, `MAX_BYTES`)

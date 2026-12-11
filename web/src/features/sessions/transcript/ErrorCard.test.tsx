@@ -4,8 +4,8 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
-import { toast } from 'sonner'
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
+import { notify } from '@/shell/notify'
 import { api, ApiRequestError } from '@/api/client'
 import type { RewindResult } from '@/api/hooks'
 import type { Turn } from '@/session/reducer'
@@ -197,7 +197,7 @@ describe('ErrorCard — Rewind & retry', () => {
     mockApi({ result: new ApiRequestError(409, { detail: { code: 'REWIND_SPLITS_TOOL_CALL', message: 'server text' } }) })
     host(card())
     await confirmRetry()
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
       "Can't rewind here — it would split a tool call from its result"))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(send).not.toHaveBeenCalled()
@@ -207,7 +207,7 @@ describe('ErrorCard — Rewind & retry', () => {
     mockApi({ preview: new ApiRequestError(409, { detail: { code: 'REWIND_BUSY', message: 'busy' } }) })
     host(card())
     await userEvent.click(screen.getByRole('button', { name: RETRY }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
       "Claude is working or waiting on you — rewind once that's settled"))
     expect(send).not.toHaveBeenCalled()
   })

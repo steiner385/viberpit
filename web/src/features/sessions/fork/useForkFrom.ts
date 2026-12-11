@@ -6,7 +6,7 @@
  */
 import { useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { useForkSession } from '@/api/hooks'
 import { apiErrorCode } from '@/api/client'
 import { extractMutationErrorMessage } from '@/api/queryClient'
@@ -35,7 +35,7 @@ export function useForkFrom(sessionId: string): (target: ForkTarget) => Promise<
       // Before navigating: the child's composer reads its draft once, on mount.
       if (prefill !== null) seedSessionDraft(childId, prefill)
       navigate(sessionPath(childId))
-      toast((await copy).FORK_SUCCESS)
+      notify.success((await copy).FORK_SUCCESS)
     } catch (err) {
       const { FORK_ERROR_MESSAGES, FORK_FAILED_FALLBACK } = await copy
       const code = apiErrorCode(err)
@@ -43,7 +43,7 @@ export function useForkFrom(sessionId: string): (target: ForkTarget) => Promise<
       // that module is already on the entry chunk (the dock's dispatch bar reads it).
       const mapped = code === 'accounts_need_reauth' ? REAUTH_MESSAGE
         : code !== null ? FORK_ERROR_MESSAGES[code] : undefined
-      toast.error(mapped ?? extractMutationErrorMessage(err, FORK_FAILED_FALLBACK))
+      notify.error(mapped ?? extractMutationErrorMessage(err, FORK_FAILED_FALLBACK))
     } finally {
       inFlight.current = false
     }
@@ -64,6 +64,6 @@ export function useForkCommand(rt: SessionRuntime): SessionRuntime['onCommand'] 
     if (name !== 'fork' || !ours) { onCommand(name, args); return }
     const target = latestReplyTarget(turns)
     if (target) void forkFrom(target)
-    else void loadCopy().then((copy) => toast(copy.FORK_NOTHING_TO_FORK))
+    else void loadCopy().then((copy) => notify.warning(copy.FORK_NOTHING_TO_FORK, { pill: true }))
   }, [ours, onCommand, turns, forkFrom])
 }

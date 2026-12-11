@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import userEvent from '@testing-library/user-event'
 import { DispatchBar, type DispatchRequest } from './DispatchBar'
 import { MAX_IMAGES } from '@/features/sessions/composer/useImageAttachments'
@@ -10,7 +10,7 @@ import { caretLineEdges } from '@/lib/caretLineEdges'
 import type { GithubRepo } from '@/api/hooks'
 import type { Account, ModelOption } from '@/api/types'
 
-vi.mock('sonner', () => ({ toast: vi.fn() }))
+vi.mock('@/shell/notify', async () => (await import('@/test/mockNotify')).notifyModuleMock())
 
 const REPOS: GithubRepo[] = [
   { nameWithOwner: 'cairnea/KinDash', name: 'KinDash', owner: 'cairnea', isPrivate: true, url: '', defaultBranch: 'main', pushedAt: null, cloned: true },
@@ -645,7 +645,7 @@ describe('DispatchBar — a shared payload (share request)', () => {
     expect(screen.getByAltText('shot.png')).toHaveAttribute('src', '/api/attachments/a1')
     rerender(<DispatchBar {...props} dispatchRequest={request} />)
     await waitFor(() => expect(onDispatchRequestHandled).toHaveBeenCalledTimes(1))
-    expect(toast).not.toHaveBeenCalled()
+    expect(notify.warning).not.toHaveBeenCalled()
     // The bar persists text only — the shared chips are adopted, never seeded.
     expect(JSON.parse(localStorage.getItem('viberpit.draft.new-session')!).attachments).toEqual([])
   })
@@ -654,8 +654,8 @@ describe('DispatchBar — a shared payload (share request)', () => {
     const attachments = Array.from({ length: MAX_IMAGES + 2 }, (_, i) => ({ id: `a${i}`, mime: 'image/png', name: `a${i}.png` }))
     render(<DispatchBar {...makeProps()} dispatchRequest={{ kind: 'share', text: 'x', attachments }} />)
     expect(screen.getAllByRole('img')).toHaveLength(MAX_IMAGES)
-    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1))
-    expect(vi.mocked(toast).mock.calls[0][0]).toMatch(/2 files not attached/)
+    await waitFor(() => expect(notify.warning).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(notify.warning).mock.calls[0][0]).toMatch(/2 files not attached/)
   })
 
   it('adopts a share request\'s chips exactly once under StrictMode', async () => {
@@ -666,6 +666,6 @@ describe('DispatchBar — a shared payload (share request)', () => {
     expect(screen.getAllByRole('img').map((i) => i.getAttribute('alt'))).toEqual(['one.png', 'two.png'])
     expect((screen.getByRole('textbox', { name: /new session prompt/i }) as HTMLTextAreaElement).value).toBe('see')
     await waitFor(() => expect(onDispatchRequestHandled).toHaveBeenCalled())
-    expect(toast).not.toHaveBeenCalled()
+    expect(notify.warning).not.toHaveBeenCalled()
   })
 })

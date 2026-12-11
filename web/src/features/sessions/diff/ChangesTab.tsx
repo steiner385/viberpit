@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { cn } from '@/lib/utils'
 import { useSessionDiff } from '@/api/hooks'
 import { useViewport } from '@/shell/useViewport'
@@ -104,11 +104,11 @@ export default function ChangesTab({ sessionId, onSendReview }: {
     try {
       stage = onSendReview(composeReviewPrompt(draft.comments, staleCommentIds(draft.comments, hunksByPath)), [])
     } catch {
-      toast.error('Couldn’t send the review — your comments are kept.')
+      notify.error('Couldn’t send the review — your comments are kept.')
       return
     }
     clearDraft()
-    toast.success(stage === 'sent'
+    notify.success(stage === 'sent'
       ? `Sent ${countLabel(n)}`
       : `Queued ${countLabel(n)} — they send when the connection is back`)
   }

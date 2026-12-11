@@ -9,7 +9,7 @@
  * - Repair: only when the worktree is missing or empty and the server can recreate it.
  */
 import { lazy, Suspense, useState } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { useRepairWorktree, useWorktreePreflight } from '@/api/worktreeHooks'
 import { TOUCH_FLOOR } from '@/ui/list/listControlStyles'
 import { BRANCH_KEPT_NOTE, BRANCH_KEPT_UNKNOWN, REPAIR_FAILED_FALLBACK, worktreeError } from './worktreeCopy'
@@ -44,8 +44,8 @@ export function WorktreeControls({ sessionId, busy, onDiscarded }: WorktreeContr
   // `mutateAsync`, not `mutate`'s callbacks: the result toasts even if the card has gone.
   function runRepair() {
     repair.mutateAsync(sessionId).then(
-      (res) => { toast.success(res.branch ? `Worktree recreated on ${res.branch}` : 'Worktree recreated') },
-      (err: unknown) => { toast.error(worktreeError(err, REPAIR_FAILED_FALLBACK).text) },
+      (res) => { notify.success(res.branch ? `Worktree recreated on ${res.branch}` : 'Worktree recreated') },
+      (err: unknown) => { notify.error(worktreeError(err, REPAIR_FAILED_FALLBACK).text) },
     )
   }
 

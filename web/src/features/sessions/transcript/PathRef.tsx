@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { cn } from '@/lib/utils'
 import { copyText } from '@/lib/copyText'
 import { Menu } from '@/ui/Menu'
@@ -67,8 +67,8 @@ function FileLink({ text, path, rel, line, actions, label }: {
   }, [open, attachMention])
   const onSelect = async (id: string) => {
     if (id === 'attach') { pendingAttach.current = rel; return }
-    if (await copyText(path)) toast('Copied')
-    else toast.error("Couldn't copy")
+    if (await copyText(path)) notify.success('Copied')
+    else notify.error("Couldn't copy")
   }
   const labelled = label !== undefined
 

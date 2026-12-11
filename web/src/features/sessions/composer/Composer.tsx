@@ -1,6 +1,6 @@
 import { useRef, useState, useCallback, useEffect, useId, useImperativeHandle, type Ref } from 'react'
 import { X, Sparkles, Loader2, ChevronUp } from 'lucide-react'
-import { toast } from 'sonner'
+import { notify } from '@/shell/notify'
 import { cn } from '@/lib/utils'
 import { useQuickReplies } from '@/api/quickReplies'
 import { useSessions } from '@/api/hooks'
@@ -379,10 +379,10 @@ export function Composer({ status, onPrompt, onInterrupt, onInterruptAndPrompt, 
       if (items.length > 0) {
         onPrompt(items[0], [], undefined, 'suggested')
       } else {
-        toast.info('No suggestion right now — pick a quick reply from the menu.')
+        notify.info('No suggestion right now — pick a quick reply from the menu.')
       }
     } catch {
-      toast.error('Could not generate a suggestion.')
+      notify.error('Could not generate a suggestion.')
     } finally {
       setGenerating(false)
     }
