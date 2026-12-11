@@ -450,17 +450,16 @@ async def test_the_digest_push_skips_quiet_hours_and_products_with_hygiene_off()
 
 
 @pytest.mark.asyncio
-async def test_the_digest_carries_decision_escalations_line_and_its_products():
+async def test_the_digest_carries_decision_escalations_line():
     """Automation-jobs spec §9.1: one digest per product composed from both engines.
-    Hygiene sends Decision Escalation's line with its own summary, and covers the
-    products escalation watches even where hygiene's own toggle is off."""
+    Hygiene sends Decision Escalation's line with its own summary; a product whose
+    hygiene toggle is off is left to escalation's own loop."""
     t = _Harness([_product([], slug="p"), _product([], slug="q", toggle="off")])
     digest = _Digest(_view(p=_ITEMS, q=_ITEMS), lines={"p": "2 held", "q": "1 held"})
     t.loop._digest = digest
     await t.loop.tick()
     assert [(slug, body) for _t, body, slug, _u in digest.sent] == [
-        ("p", "2 items need you — 1 has a recommendation\n2 held"),
-        ("q", "2 items need you — 1 has a recommendation\n1 held")]
+        ("p", "2 items need you — 1 has a recommendation\n2 held")]
 
 
 @pytest.mark.asyncio

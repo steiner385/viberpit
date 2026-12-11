@@ -654,16 +654,17 @@ class NeedsYouHygieneLoop:
                             now: datetime) -> None:
         """The daily owner digest push (§5; one digest shared with Decision
         Escalation, automation-jobs spec §9.1): for every product whose
-        ``needs_you_automation`` is not off, plus every product Decision Escalation
-        has a line for, through ``digest.send_due_owner_digests`` — once a day per
-        product whichever loop is first, never inside quiet hours."""
+        ``needs_you_automation`` is not off, through ``digest.send_due_owner_digests``
+        with Decision Escalation's lines (computed live when a send is due) — once a
+        day per product whichever loop is first, never inside quiet hours. The
+        products only Decision Escalation watches are its own loop's to send."""
         if self._digest is None:
             return
-        lines = await self._digest.escalation_lines()
         on = {p.slug for p in products if h.effective_mode(
-            mode, str(p.policy.get("needs_you_automation", "off"))) != "off"} | set(lines)
+            mode, str(p.policy.get("needs_you_automation", "off"))) != "off"}
         sent = await dg.send_due_owner_digests(
-            now=now, products_on=on, escalations=lines, view_loader=self._digest.load,
+            now=now, products_on=on, escalations=self._digest.escalation_lines,
+            view_loader=self._digest.load,
             notify=self._digest.notify, last_sent=self._digest.last_sent,
             record_sent=self._digest.record_sent, in_quiet_hours=self._digest.in_quiet_hours,
             lock=self._digest.lock)

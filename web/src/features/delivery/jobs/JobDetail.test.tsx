@@ -19,6 +19,18 @@ const inbox = vi.hoisted(() => ({
     { id: 'e1', title: 'KeyError in pm_sync', subtitle: '3 times today', url: null, actions: [] },
     { id: 'e2', title: 'Muted: retry storm', actions: [], kind: 'maintenance' },
   ] as unknown[],
+  events: {
+    'session-feedback': [
+      { ts: '2026-12-11T10:00:00Z', level: 'info', kind: 'filed', summary: 'filed #41: Draft lost',
+        target: 'r1', sessionId: null, detail: { url: 'https://github.com/o/r/issues/41' } },
+      { ts: '2026-12-11T11:00:00Z', level: 'warn', kind: 'file_failed', summary: 'issue create failed',
+        target: 'r2', sessionId: null, detail: null },
+    ],
+    'error-triage': [
+      { ts: '2026-12-11T12:00:00Z', level: 'info', kind: 'regressed', summary: 'filed #42: KeyError again',
+        target: 'fp', sessionId: null, detail: { url: 'https://github.com/o/r/issues/42' } },
+    ],
+  } as Record<string, unknown[]>,
   seen: [] as string[],
 }))
 
@@ -28,6 +40,7 @@ vi.mock('@/api/hooks', () => ({
     inbox.seen.push(id)
     return { data: inbox.clusters, isLoading: false, isError: false }
   },
+  useAutomationEvents: (id: string) => ({ data: inbox.events[id] ?? [], isLoading: false, isError: false }),
   useAutomationActionable: (id: string) => {
     inbox.seen.push(id)
     return { data: inbox.errors, isLoading: false, isError: false }
@@ -114,6 +127,14 @@ describe('JobDetail', () => {
     expect(within(rows[1]!).getByText('KeyError in pm_sync')).toBeInTheDocument()
     expect(within(rows[1]!).getByRole('link')).toHaveAttribute(
       'href', '/delivery/automations/error-triage?tab=needs-you')
+    // Then what was filed, newest first, from both sources, each to its issue.
+    const filed = within(screen.getByRole('list', { name: 'Filed' })).getAllByRole('listitem')
+    expect(filed).toHaveLength(2)   // a failed file is not filed
+    expect(within(filed[0]!).getByText('Runtime error')).toBeInTheDocument()
+    expect(within(filed[0]!).getByText('filed #42: KeyError again')).toBeInTheDocument()
+    expect(within(filed[0]!).getByRole('link')).toHaveAttribute('href', 'https://github.com/o/r/issues/42')
+    expect(within(filed[1]!).getByText('Session report')).toBeInTheDocument()
+    expect(within(filed[1]!).getByRole('link')).toHaveAttribute('href', 'https://github.com/o/r/issues/41')
   })
 
   it('other jobs show no problems inbox', () => {

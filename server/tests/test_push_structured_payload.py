@@ -206,6 +206,13 @@ async def test_a_decision_digest_is_tagged_per_product(db, sink):
     assert "proposalId" not in p
 
 
+def test_the_daily_digest_tag_differs_from_the_products_alert_tag():
+    from server.sessions.push import notification_tag
+    alert = notification_tag("decision_needed", None, {"product": "kd"})
+    digest = notification_tag("decision_needed", None, {"product": "kd", "digest": True})
+    assert alert == "decision:product:kd" and digest == "decision:product:kd:digest"
+
+
 @pytest.mark.asyncio
 async def test_pr_broke_and_session_ended_tags(db, sink):
     from server.sessions import push as push_mod

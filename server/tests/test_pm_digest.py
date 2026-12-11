@@ -252,6 +252,7 @@ class _Seams:
         self.recorded: list[tuple[str, dict]] = []
         self.lock = asyncio.Lock()
         self.loads = 0
+        self.line_reads = 0
 
     async def in_quiet_hours(self, now):
         return self.quiet
@@ -270,10 +271,14 @@ class _Seams:
         self.recorded.append((slug, detail))
         self.last[slug] = self.now
 
+    async def lines(self, escalations):
+        self.line_reads += 1
+        return dict(escalations or {})
+
     async def send(self, now, products_on, escalations=None):
         self.now = now
         return await dg.send_due_owner_digests(
-            now=now, products_on=products_on, escalations=escalations or {},
+            now=now, products_on=products_on, escalations=lambda: self.lines(escalations),
             view_loader=self.load, notify=self.notify, last_sent=self.last_sent,
             record_sent=self.record_sent, in_quiet_hours=self.in_quiet_hours, lock=self.lock)
 
@@ -334,7 +339,7 @@ async def test_only_products_on_and_with_something_to_say_are_sent():
 async def test_quiet_hours_defer_the_digest_to_the_next_tick_after():
     s = _Seams(_digest_view(p=_TWO), quiet=True)
     assert await s.send(NOW, {"p"}) == []
-    assert s.sent == [] and s.recorded == [] and s.loads == 0
+    assert s.sent == [] and s.recorded == [] and s.loads == 0 and s.line_reads == 0
     s.quiet = False
     assert await s.send(NOW + timedelta(minutes=15), {"p"}) == ["p"]
 
@@ -345,6 +350,7 @@ async def test_the_view_is_not_read_until_a_send_is_due(caplog):
     s = _Seams(_digest_view(p=_TWO))
     s.last["p"] = NOW - timedelta(hours=2)
     assert await s.send(NOW, {"p"}) == [] and s.loads == 0
+    assert s.line_reads == 0, "escalation's lines are a read-model load: only when due"
 
     async def boom(*a, **k):
         raise RuntimeError("push down")
@@ -353,3 +359,17 @@ async def test_the_view_is_not_read_until_a_send_is_due(caplog):
     with caplog.at_level(logging.WARNING):
         assert await s2.send(NOW, {"p"}) == []
     assert s2.recorded == [] and "digest_send_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_escalation_read_sends_nothing_rather_than_dropping_the_line():
+    s = _Seams(_digest_view(p=_TWO))
+
+    async def boom():
+        raise RuntimeError("read model down")
+    with pytest.raises(RuntimeError):
+        await dg.send_due_owner_digests(
+            now=NOW, products_on={"p"}, escalations=boom, view_loader=s.load,
+            notify=s.notify, last_sent=s.last_sent, record_sent=s.record_sent,
+            in_quiet_hours=s.in_quiet_hours, lock=s.lock)
+    assert s.sent == [] and s.recorded == []

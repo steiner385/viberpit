@@ -3,9 +3,9 @@ decisions are starving dispatch, ageing, or blocking a lot of work.
 
 Those threshold pushes are urgent alerts. The DAILY owner digest is one push per
 product shared with Needs-you Hygiene (automation-jobs spec §9.1,
-``server.pm.digest.send_due_owner_digests``): this loop contributes its
-``digest_line`` per product and sends the digest itself while it is on, so turning
-hygiene off never drops it.
+``server.pm.digest.send_due_owner_digests``): this engine contributes its
+``digest_line`` per product (computed live whenever a digest is due) and its loop
+sends the digest itself while it is on, so turning hygiene off never drops it.
 
 Pure half first — ``decide``/``fingerprint``/``should_send``/``digest_text`` take
 the read model (``server/pm/escalation.py``) and answer without I/O. A digest
@@ -149,6 +149,16 @@ def digest_line(esc: ProductEscalation, verdict: Verdict) -> str | None:
     return f"{title} — why: {', '.join(verdict.reasons)}" if verdict.reasons else title
 
 
+def digest_lines(escs: list[ProductEscalation], t: Thresholds) -> dict[str, str]:
+    """slug -> ``digest_line`` for every product with something held."""
+    out: dict[str, str] = {}
+    for esc in escs:
+        line = digest_line(esc, decide(esc, t))
+        if line:
+            out[esc.slug] = line
+    return out
+
+
 class DecisionEscalation:
     id = AUTOMATION_ID
     name = "Decision Escalation"
@@ -238,13 +248,6 @@ class DecisionEscalationLoop:
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._lock = asyncio.Lock()
         self._held: list[HeldItem] = []
-        #: slug -> this engine's line for the daily owner digest, from the last tick.
-        self._digest_lines: dict[str, str] = {}
-
-    def digest_lines(self) -> dict[str, str]:
-        """The last tick's owner-digest lines (empty while off): what hygiene's send
-        attaches when it, not this loop, sends a product's digest first."""
-        return dict(self._digest_lines)
 
     async def tick(self) -> None:
         async with self._lock:
@@ -257,7 +260,6 @@ class DecisionEscalationLoop:
     async def _run_once(self) -> None:
         mode, config = await self._read_config()
         if mode == "off":
-            self._digest_lines = {}
             return
         now = self._now()
         start, end, tz = await self._quiet_window()
@@ -270,16 +272,12 @@ class DecisionEscalationLoop:
         last_by_slug = await self._last_digests()
         held_all: list[HeldItem] = []
         products: list[dict] = []
-        lines: dict[str, str] = {}
         for esc in escs:
             held_all.extend(esc.held)
             products.append({"slug": esc.slug, "dispatchable": esc.dispatchable,
                              "held": len(esc.held), "starving": esc.starving,
                              "oldestHoldHours": esc.oldest_hold_hours})
             verdict = decide(esc, t)
-            line = digest_line(esc, verdict)
-            if line:
-                lines[esc.slug] = line
             last = last_by_slug.get(esc.slug)
             if not should_send(verdict, last, now=now.replace(tzinfo=None), t=t):
                 continue
@@ -300,8 +298,7 @@ class DecisionEscalationLoop:
                 log.warning("decision_escalation.product_failed slug=%s", esc.slug,
                             exc_info=True)
         self._held = rank_held(held_all)
-        self._digest_lines = lines
-        await self._send_owner_digests({esc.slug for esc in escs}, lines, now)
+        await self._send_owner_digests({esc.slug for esc in escs}, digest_lines(escs, t), now)
         publish_observation(self._ctx, "decision_escalation_counts", {
             "held": len(held_all),
             "decisions": sum(1 for i in held_all if i.hold_kind == "decision"),
@@ -319,7 +316,8 @@ class DecisionEscalationLoop:
             return
         try:
             sent = await dg.send_due_owner_digests(
-                now=now, products_on=slugs, escalations=lines, view_loader=d.load,
+                now=now, products_on=slugs, escalations=lambda: _ready(lines),
+                view_loader=d.load,
                 notify=d.notify, last_sent=d.last_sent, record_sent=d.record_sent,
                 in_quiet_hours=d.in_quiet_hours, lock=d.lock)
         except Exception:
@@ -331,6 +329,11 @@ class DecisionEscalationLoop:
 
     async def actionable_items(self, limit: int = 50) -> list[ActionableItem]:
         return actionable_from(self._held, limit=limit)
+
+
+async def _ready(lines: dict[str, str]) -> dict[str, str]:
+    """This tick's lines as the sender's lazy ``escalations`` (already computed)."""
+    return lines
 
 
 async def _pending_proposal(db, work_item_id: str):

@@ -127,15 +127,25 @@ def test_the_digest_push_reuses_the_decision_needed_notify_path():
     assert isinstance(seams.lock, asyncio.Lock)
 
 
-def test_hygiene_attaches_escalation_lines_only_while_escalation_is_on():
-    """Spec §9.1: escalation off -> the digest carries no escalation line, even one
-    its loop computed before it was turned off."""
-    from types import SimpleNamespace
+def test_escalation_lines_are_computed_live_and_only_while_escalation_is_on():
+    """Spec §9.1: a fresh orchestrator (no escalation tick yet, as after a restart)
+    still answers the line, from escalation's read model; escalation off -> none."""
+    from server.pm.escalation import ProductEscalation
     from server.sessions import orchestrator as mod
+    from server.tests.test_decision_escalation_policy import _item
     orch = mod.SessionOrchestrator.__new__(mod.SessionOrchestrator)
-    orch._decision_escalation_loop = SimpleNamespace(digest_lines=lambda: {"p": "2 held"})
-    for mode, want in (("notify", {"p": "2 held"}), ("off", {})):
+    esc = ProductEscalation(slug="p", dispatchable=0, skipped={}, held=(_item("o/p#1"),),
+                            starving=True, oldest_hold_hours=None)
+    seen: list = []
+
+    async def load(config):
+        seen.append(config)
+        return [esc]
+    orch._decision_escalation_load = load  # type: ignore[attr-defined]
+    for mode, want in (("notify", {"p": "1 held (1 decision), 0 dispatchable — why: starving"}),
+                       ("off", {})):
         async def read(mode=mode):
-            return mode, {}
+            return mode, {"hold_age_hours": 48}
         orch._decision_escalation_read_config = read  # type: ignore[attr-defined]
         assert asyncio.run(mod.SessionOrchestrator._owner_digest_escalation_lines(orch)) == want
+    assert seen == [{"hold_age_hours": 48}], "off reads nothing"

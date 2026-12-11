@@ -217,7 +217,6 @@ def test_escalation_on_sends_the_daily_owner_digest_with_its_line():
     assert (title, slug) == ("kindash: today's digest", "kindash")
     assert body == ("1 item needs you — 0 have a recommendation\n"
                     "1 held (1 decision), 0 dispatchable — why: starving")
-    assert loop.digest_lines() == {"kindash": "1 held (1 decision), 0 dispatchable — why: starving"}
 
 
 def test_the_threshold_push_fires_independently_of_the_daily_digest():
@@ -239,27 +238,22 @@ def test_quiet_hours_hold_both_the_alert_and_the_digest():
     assert f.sent == [] and d.sent == []
 
 
-def test_off_clears_the_line_hygiene_would_attach():
-    f = Fakes([_esc("kindash", held=[_item("o/k#1")])])
-    loop = _with_digest(f, _OwnerDigest(_VIEW))
-    asyncio.run(loop.tick())
-    assert loop.digest_lines()
-    f.mode = "off"
-    asyncio.run(loop.tick())
-    assert loop.digest_lines() == {}
-
-
 def test_both_loops_on_one_day_send_one_digest_per_product():
     """Hygiene and escalation share one seam set: whichever ticks first sends, the
-    other finds it sent — exactly one notify per product."""
+    other finds it sent — exactly one notify per product. Hygiene ticks first on a
+    fresh seam (no escalation tick yet, as after a restart): the line is computed
+    live from escalation's read model, so the digest still carries it."""
+    from server.automations.decision_escalation import digest_lines, thresholds_from
     from server.automations.needs_you_hygiene import NeedsYouHygieneLoop
     from server.pm import hygiene as h
     f = Fakes([_esc("kindash", held=[_item("o/k#1")])])
     d = _OwnerDigest(_VIEW)
     esc_loop = _with_digest(f, d)
 
-    async def lines():
-        return esc_loop.digest_lines()
+    async def lines():   # the orchestrator's live seam, in miniature
+        mode, config = await f.read_config()
+        return {} if mode == "off" else digest_lines(await f.load_escalations(config),
+                                                     thresholds_from(config))
     d.escalation_lines = lines  # type: ignore[method-assign]
 
     async def hygiene_config():
@@ -280,7 +274,7 @@ def test_both_loops_on_one_day_send_one_digest_per_product():
                                   digest=d, now=lambda: f.now)
 
     async def both():
-        await esc_loop.tick()
+        await hygiene.tick()
         await asyncio.gather(hygiene.tick(), esc_loop.tick())
     asyncio.run(both())
     assert sorted(slug for _t, _b, slug in d.sent) == ["kindash", "other"]

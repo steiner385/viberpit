@@ -446,7 +446,7 @@ def owner_digest_text(slug: str, total: int, with_rec: int,
 
 
 async def send_due_owner_digests(*, now: datetime, products_on: Iterable[str],
-                                 escalations: Mapping[str, str],
+                                 escalations: Callable[[], Awaitable[Mapping[str, str]]],
                                  view_loader: Callable[[], Awaitable[dict]],
                                  notify: Callable[..., Awaitable[None]],
                                  last_sent: Callable[[], Awaitable[Mapping[str, datetime]]],
@@ -458,8 +458,11 @@ async def send_due_owner_digests(*, now: datetime, products_on: Iterable[str],
     Escalation on — that is due (``digest_due`` on its newest ``pm.digest.sent``
     row) and has something to say: listed items, or an *escalations* line. Never in
     quiet hours (deferred, not dropped: nothing is recorded, so the next tick after
-    sends it). A failed push records nothing and is retried next tick. Answers the
-    slugs sent."""
+    sends it). *escalations* is called only once a send is due — Decision
+    Escalation's lines are a read-model load, computed live so a restart never
+    drops them; if it fails nothing is sent (retried next tick) rather than a digest
+    silently missing them. A failed push records nothing and is retried next tick.
+    Answers the slugs sent."""
     on = set(products_on)
     if not on:
         return []
@@ -470,13 +473,14 @@ async def send_due_owner_digests(*, now: datetime, products_on: Iterable[str],
         due = sorted(slug for slug in on if digest_due(last.get(slug), now))
         if not due:
             return []   # the composition is a full map read: skip it until a send is due
+        lines = await escalations()
         view = await view_loader()
         items_by_slug = {p.get("slug"): list(p.get("items") or ())
                          for p in view.get("products") or ()}
         sent: list[str] = []
         for slug in due:
             items = items_by_slug.get(slug) or []
-            line = escalations.get(slug) or None
+            line = lines.get(slug) or None
             if not items and not line:
                 continue
             with_rec = sum(1 for i in items if i.get("recommendation"))

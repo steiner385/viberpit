@@ -13,20 +13,20 @@
  * restorable digest.
  *
  * `ProblemsInbox` is the Report problems job's one list (automation-jobs spec
- * §9.2): Session Feedback's pending clusters and Error Triage's decisions, each
- * tagged with its source and linked to the engine page that settles it.
+ * §9.2): Session Feedback's pending clusters and Error Triage's decisions, then
+ * the issues recently filed from either, each tagged with its source.
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { notify } from '@/shell/notify'
 import {
-  useAttachFeedbackCluster, useAutomationActionable, useDismissFeedbackCluster,
+  useAttachFeedbackCluster, useAutomationActionable, useAutomationEvents, useDismissFeedbackCluster,
   useFeedbackClusterDraft, useFeedbackClusters, useFileFeedbackCluster,
   useRestoreFeedbackReports, useSessions,
 } from '@/api/hooks'
 import {
   splitActionable,
-  type ClusterAttachTarget, type ClusterDraft, type InboxClusters, type InboxReport,
+  type AutomationEvent, type ClusterAttachTarget, type ClusterDraft, type InboxClusters, type InboxReport,
   type PossibleFix, type ReportCluster,
 } from '@/api/automations'
 import { extractMutationErrorMessage } from '@/api/queryClient'
@@ -172,22 +172,53 @@ export function FeedbackInbox({ automationId, paused = false }: {
 const SESSION_FEEDBACK = 'session-feedback'
 const ERROR_TRIAGE = 'error-triage'
 
+type ProblemSource = 'Session report' | 'Runtime error'
+
 interface Problem {
   key: string
-  source: 'Session report' | 'Runtime error'
+  source: ProblemSource
   title: string
   detail: string | null
   /** The engine page whose Needs you tab settles it. */
   href: string
 }
 
-/** The Report problems job's one list (spec §9.2): Session Feedback's pending
- *  report clusters and Error Triage's decisions, source-tagged. Settling stays
- *  on each engine's own Needs you tab — the two engines keep their own dedupe,
- *  caps and actions; this only puts what is waiting in one place. */
+interface FiledProblem {
+  key: string
+  source: ProblemSource
+  /** The engine's own line, e.g. "filed #123: Composer loses the draft". */
+  title: string
+  ts: string
+  /** The GitHub issue it was filed as. */
+  url: string
+}
+
+/** How many recently filed issues the Filed group lists, both sources together. */
+export const FILED_ROWS = 10
+
+/** The event kinds both engines emit when an issue is filed for a problem (a
+ *  regression re-files as a new issue); `detail.url` is that issue. */
+const FILED_KINDS: ReadonlySet<string> = new Set(['filed', 'regressed'])
+
+function filedFrom(source: ProblemSource, events: AutomationEvent[] | undefined): FiledProblem[] {
+  return (events ?? []).flatMap((e, n) => {
+    const url = e.detail?.url
+    if (!e.kind || !FILED_KINDS.has(e.kind) || typeof url !== 'string') return []
+    return [{ key: `${source}:${e.ts}:${n}`, source, title: e.summary, ts: e.ts, url }]
+  })
+}
+
+/** The Report problems job's one list (spec §9.2): what is pending — Session
+ *  Feedback's report clusters and Error Triage's decisions — then what was
+ *  recently filed from either, each source-tagged. Settling stays on each
+ *  engine's own Needs you tab — the two engines keep their own dedupe, caps and
+ *  actions; this only puts both in one place. Filed history is each engine's
+ *  `filed` activity events (the newest of its last 100). */
 export function ProblemsInbox() {
   const reports = useFeedbackClusters(SESSION_FEEDBACK)
   const errors = useAutomationActionable(ERROR_TRIAGE)
+  const reportEvents = useAutomationEvents(SESSION_FEEDBACK)
+  const errorEvents = useAutomationEvents(ERROR_TRIAGE)
   if (reports.isLoading || errors.isLoading) return <p className="text-sm text-ink-muted">Loading…</p>
   const needsYou = (id: string) => `${automationPath(id)}?tab=needs-you`
   const problems: Problem[] = [
@@ -201,9 +232,13 @@ export function ProblemsInbox() {
       detail: i.subtitle ?? null, href: needsYou(ERROR_TRIAGE),
     })),
   ]
+  const filed = [
+    ...filedFrom('Session report', reportEvents.data),
+    ...filedFrom('Runtime error', errorEvents.data),
+  ].sort((x, y) => y.ts.localeCompare(x.ts)).slice(0, FILED_ROWS)
   const failed = [reports.isError && 'session reports', errors.isError && 'runtime errors'].filter(Boolean)
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       {failed.length > 0 && <p className="text-sm text-danger">Could not load {failed.join(' or ')}.</p>}
       {problems.length === 0
         ? failed.length === 0 && <p className="text-sm text-ink-muted">Nothing needs you.</p>
@@ -224,6 +259,27 @@ export function ProblemsInbox() {
             ))}
           </ul>
         )}
+      {filed.length > 0 && (
+        <div className="space-y-2">
+          <h3 id="problems-filed" className="text-xs font-medium text-ink-muted">Filed</h3>
+          <ul aria-labelledby="problems-filed" className="space-y-2">
+            {filed.map((f) => (
+              <li key={f.key} className="flex flex-wrap items-start gap-2 rounded-md border border-edge p-2 text-sm">
+                <Badge>{f.source}</Badge>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{f.title}</span>
+                  <span className="block text-xs text-ink-muted">{when(f.ts)}</span>
+                </span>
+                <a href={f.url} target="_blank" rel="noreferrer"
+                  className="whitespace-nowrap text-accent hover:underline"
+                  aria-label={`Open the issue on GitHub: ${f.title}`}>
+                  Issue ↗
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   )
 }

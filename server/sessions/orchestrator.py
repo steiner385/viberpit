@@ -18794,15 +18794,19 @@ class SessionOrchestrator:
                                               automation="decision-escalation")
 
     async def _pm_decision_needed_notify(self, title: str, body: str, *, slug: str,
-                                         url: str | None, automation: str) -> None:
+                                         url: str | None, automation: str,
+                                         digest: bool = False) -> None:
         """One ``decision_needed`` push scoped to *slug*'s primary repo — decision
-        escalation's digest and the needs-you hygiene's daily owner digest."""
+        escalation's threshold alert, or (*digest*) the daily owner digest, which is
+        tagged apart so neither replaces the other on the device."""
         from server.pm.repo_project import primary_repo_for_slug
         async with db_session() as db:
             repo = await primary_repo_for_slug(db, slug)
         # A digest spans the product's held decisions, so it carries no single
         # proposalId: its tag is per product, and the next digest replaces it.
-        kind_fields = {"product": slug}
+        kind_fields: dict = {"product": slug}
+        if digest:
+            kind_fields["digest"] = True
         self._publish_attention(push_mod.attention_frame(
             "decision_needed", title, body, url=url, session_id=None,
             kind_fields=kind_fields))
@@ -18986,12 +18990,16 @@ class SessionOrchestrator:
         return in_quiet_hours(start, end, localize_now(now, tz))
 
     async def _owner_digest_escalation_lines(self) -> dict:
-        """Decision Escalation's per-product digest lines from its last tick — none
-        while it is off (its loop may not have ticked since being turned off)."""
-        mode, _ = await self._decision_escalation_read_config()
+        """Decision Escalation's per-product digest lines, computed live from its
+        read model (never a cache: the first digest after a restart carries them
+        too) — none while it is off. The shared sender calls this only when a
+        digest is due."""
+        from server.automations.decision_escalation import digest_lines, thresholds_from
+        mode, config = await self._decision_escalation_read_config()
         if mode == "off":
             return {}
-        return self._decision_escalation_loop.digest_lines()
+        return digest_lines(await self._decision_escalation_load(config),
+                            thresholds_from(config))
 
     async def _owner_digest_load(self) -> dict:
         from server.api.pm_digest import load_digest
@@ -19016,7 +19024,7 @@ class SessionOrchestrator:
 
     async def _owner_digest_notify(self, title: str, body: str, *, slug: str, url: str) -> None:
         await self._pm_decision_needed_notify(title, body, slug=slug, url=url,
-                                              automation="needs-you-hygiene")
+                                              automation="needs-you-hygiene", digest=True)
 
     async def _owner_digest_record_sent(self, slug: str, detail: dict) -> None:
         from server.pm.digest import SENT_AUDIT_TYPE
