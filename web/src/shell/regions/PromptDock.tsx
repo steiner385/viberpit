@@ -278,7 +278,7 @@ function NewSessionBar({
           onSuccess: (session) => {
             if (repo) setLastRepo(repo)
             if (session.usageUnverified) {
-              notify.warning("Couldn't verify account usage — started anyway.")
+              notify.warning("Couldn't verify account usage — started anyway.", { pill: true })
             }
             if (session.status === 'queued') {
               notify.info(`Queued — ${session.queueStallReason?.message ?? 'waiting for capacity. Use Start now in the queue to override.'}`)

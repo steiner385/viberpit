@@ -62,7 +62,8 @@ describe('usePermanentDeleteSession — 202 keeps the row (FR-404)', () => {
     result.current.mutate('a-1')
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(qc.getQueryData<ArchivedSession[]>(QK.archived)).toEqual([{ ...arch, deleteState: 'stuck' }])
-    expect(notify.info).toHaveBeenCalledWith(expect.stringMatching(/stuck.*manual cleanup/i))
+    expect(notify.warning).toHaveBeenCalledWith(expect.stringMatching(/stuck.*manual cleanup/i), { pill: true })
+    expect(notify.info).not.toHaveBeenCalled()
   })
 
   it('restores a live row too when the server kept it', async () => {

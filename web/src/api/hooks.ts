@@ -1332,9 +1332,12 @@ export function usePermanentDeleteSession() {
       }
       // `Session` carries no deleteState; the live row just comes back as it was.
       if (ctx?.prevSessions) qc.setQueryData(QK.sessions, ctx.prevSessions)
-      notify.info(state === 'stuck'
-        ? `Delete stuck — ${ctx?.name ?? 'session'} needs manual cleanup`
-        : `Deleting… the worktree for ${ctx?.name ?? 'session'} is still being removed`)
+      if (state === 'stuck') {
+        // Needs manual cleanup: interrupt, don't leave it to history alone.
+        notify.warning(`Delete stuck — ${ctx?.name ?? 'session'} needs manual cleanup`, { pill: true })
+      } else {
+        notify.info(`Deleting… the worktree for ${ctx?.name ?? 'session'} is still being removed`)
+      }
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: QK.archived })

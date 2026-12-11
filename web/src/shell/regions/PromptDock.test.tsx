@@ -594,6 +594,20 @@ describe('PromptDock — dispatch', () => {
     )
   })
 
+  it('pills the fail-open "could not verify usage" warning so it is noticed at start time', async () => {
+    const user = userEvent.setup()
+    vi.mocked(notify.warning).mockClear()
+    POST_SESSIONS = async () => session({ id: 'u-1', usageUnverified: true })
+    renderAt('/sessions')
+
+    await user.type(await screen.findByLabelText('New session prompt'), 'go')
+    await user.keyboard('{Enter}')
+
+    await waitFor(() =>
+      expect(notify.warning).toHaveBeenCalledWith(expect.stringMatching(/verify account usage/), { pill: true }),
+    )
+  })
+
   it('keeps the draft when creation fails, and says why inline in the bar', async () => {
     const user = userEvent.setup()
     POST_SESSIONS = async () => {

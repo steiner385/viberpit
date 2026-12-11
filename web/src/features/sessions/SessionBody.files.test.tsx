@@ -32,9 +32,8 @@ vi.mock('@/features/sessions/transcript/TranscriptView', () => ({
   },
 }))
 
-const { sessionsHook, toastError } = vi.hoisted(() => ({ sessionsHook: vi.fn(), toastError: vi.fn() }))
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
-vi.mock('@/shell/notify', () => ({ notify: Object.assign(vi.fn(), { error: toastError }) }))
+const { sessionsHook, notifyError } = vi.hoisted(() => ({ sessionsHook: vi.fn(), notifyError: vi.fn() }))
+vi.mock('@/shell/notify', () => ({ notify: Object.assign(vi.fn(), { error: notifyError }) }))
 
 // Dev-server presence (D-18) lists the Browser tab; none here.
 vi.mock('@/api/devServers', () => ({ useSessionDevServers: () => ({ servers: null, refetch: () => {} }) }))
@@ -185,7 +184,7 @@ describe('SessionBody — transcript path links (D-7)', () => {
 
   it('Attach as @ with no dock composer mounted says so instead of doing nothing', () => {
     withCwd('/w/x')
-    toastError.mockClear()
+    notifyError.mockClear()
     render(
       <MemoryRouter>
         <SessionGestureProvider>
@@ -194,6 +193,6 @@ describe('SessionBody — transcript path links (D-7)', () => {
       </MemoryRouter>,
     )
     fireEvent.click(screen.getByRole('button', { name: 'attach' }))
-    expect(toastError).toHaveBeenCalledWith('No message box to attach to')
+    expect(notifyError).toHaveBeenCalledWith('No message box to attach to')
   })
 })
