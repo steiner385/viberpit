@@ -54,13 +54,6 @@ export function wordForValue(key: JobCapKey, value: string, jobs: readonly Job[]
   return key === 'session_assistance' && rung === 'Act' ? FOLLOW_FLEET : rung
 }
 
-/** The stored value a word writes back (first value at that word). */
-export function valueForWord(key: JobCapKey, word: string, jobs: readonly Job[] | undefined): string | null {
-  const rungs = capRungs(key, jobs)
-  if (!rungs) return null
-  return Object.keys(rungs).find((value) => wordForValue(key, value, jobs) === word) ?? null
-}
-
 /** One option per word, in the stored enum's order; a rung two values share
  *  (none today) would list once, under its first value. */
 export function capOptions(key: JobCapKey, jobs: readonly Job[] | undefined): { value: string; word: string }[] {

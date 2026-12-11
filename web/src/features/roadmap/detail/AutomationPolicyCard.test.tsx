@@ -49,7 +49,7 @@ const h = vi.hoisted(() => ({
   schema: { data: undefined as unknown, isLoading: false, isError: false },
   gates: { data: undefined as unknown, isPending: false, isError: false },
   capacity: { data: undefined as unknown, isPending: false, isError: false },
-  jobs: { data: undefined as unknown },
+  jobs: { data: undefined as unknown, isError: false },
   update: vi.fn(),
   updateState: { isPending: false, isError: false, error: null as unknown },
 }))
@@ -96,6 +96,7 @@ beforeEach(() => {
   Object.assign(h.gates, { data: GATES, isPending: false, isError: false })
   Object.assign(h.capacity, { data: CAPACITY, isPending: false, isError: false })
   h.jobs.data = JOBS
+  h.jobs.isError = false
 })
 
 // Every render needs Router context: the read-only capacity line links to the
@@ -280,6 +281,19 @@ describe('AutomationPolicyCard', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
     expect(screen.getByLabelText('Keep the board in sync')).toBeDisabled()
     expect(screen.getByLabelText('Keep work moving')).toBeEnabled()
+  })
+
+  it('keeps the board cap editable over the raw choices, with a note, when the jobs fetch fails', () => {
+    h.jobs.data = undefined
+    h.jobs.isError = true
+    renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: { needs_you_automation: 'dry_run' } })} />)
+    const select = screen.getByLabelText('Keep the board in sync') as HTMLSelectElement
+    expect(select).toBeEnabled()
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['off', 'dry_run', 'on'])
+    expect(select).toHaveValue('dry_run')
+    expect(screen.getByText(/Could not load the job levels/)).toBeInTheDocument()
+    fireEvent.change(select, { target: { value: 'on' } })
+    expect(h.update).toHaveBeenLastCalledWith({ policy: { needs_you_automation: 'on' }, expectedUpdatedAt: null })
   })
 
   it('shows Land PRs and Report problems read-only at the fleet rung, linking to Delivery', () => {

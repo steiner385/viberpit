@@ -190,12 +190,21 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
   function renderCap(cap: (typeof JOB_CAPS)[number]) {
     if (!fieldByKey.has(cap.key)) return null
     const current = String(effective[cap.key])
-    const options = capOptions(cap.key, jobs.data)
+    let options = capOptions(cap.key, jobs.data)
+    // The served ladder failed to load: keep the stored value editable over the
+    // schema's own choices rather than leaving the cap dead.
+    const ladderFailed = options.length === 0 && jobs.isError
+    if (ladderFailed) options = (fieldByKey.get(cap.key)?.choices ?? []).map((c) => ({ value: c, word: c }))
     // A stored value the ladder does not know still shows, as itself.
     if (options.length > 0 && !options.some((o) => o.value === current)) options.unshift({ value: current, word: current })
     const promise = jobs.data?.find((j) => j.id === cap.jobId)?.promise
     return (
-      <Field key={cap.key} label={cap.label} htmlFor={cap.key} help={promise ? `Fleet job: ${promise}` : undefined}>
+      <Field
+        key={cap.key} label={cap.label} htmlFor={cap.key}
+        help={ladderFailed
+          ? 'Could not load the job levels, so the stored values show. They refresh on their own.'
+          : promise ? `Fleet job: ${promise}` : undefined}
+      >
         {options.length === 0
           ? <Select id={cap.key} disabled><option>Loading…</option></Select>
           : (

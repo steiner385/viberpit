@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Job } from '@/api/automations'
-import { capOptions, capRungs, valueForWord, wordForValue, JOB_CAPS } from './productJobCaps'
+import { capOptions, capRungs, wordForValue, JOB_CAPS } from './productJobCaps'
 
 const BOARD = {
   id: 'board',
@@ -42,7 +42,7 @@ describe('productJobCaps', () => {
     for (const value of values) {
       const word = wordForValue(key, value, [BOARD])
       expect(word).not.toBeNull()
-      expect(valueForWord(key, word as string, [BOARD])).toBe(value)
+      expect(capOptions(key, [BOARD]).find((o) => o.word === word)?.value).toBe(value)
     }
   })
 
