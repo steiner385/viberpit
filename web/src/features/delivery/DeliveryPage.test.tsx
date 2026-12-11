@@ -10,6 +10,7 @@ import type { AutomationStatus } from '@/api/automations'
 import { ViewportProvider } from '@/shell/useViewport'
 import { LAYOUT_MODE_QUERIES, stubMatchMedia } from '@/test/matchMedia'
 import { AUTOMATIONS } from './__fixtures__/automations'
+import { JOBS } from './__fixtures__/jobs'
 import { CAPACITY } from './capacity/__fixtures__/capacity'
 import { DeliveryPage } from './DeliveryPage'
 import { AUTOMATION_ROUTE, CAPACITY_ROUTE, CI_REPO_ROUTE, DELIVERY_PATH } from './deliveryNavState'
@@ -30,6 +31,8 @@ const hookState: {
 // The page's own hooks plus everything the two detail bodies reach for — the
 // same set `AutomationDetail.test.tsx` mocks, so the real panes render.
 vi.mock('@/api/hooks', () => ({
+  useJobs: () => ({ data: JOBS, isLoading: false, isError: false }),
+  useSetJobLevel: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useAutomations: () => ({
     data: hookState.automationsIsError ? undefined : AUTOMATIONS.map((a) => {
       if (a.id === 'pr-doctor' && hookState.status) return { ...a, status: hookState.status }
@@ -163,6 +166,20 @@ describe('DeliveryPage', () => {
     expect(h1()).toHaveTextContent('Delivery')
     expect(screen.getByText('Pick an automation')).toBeInTheDocument()
     expect(screen.getByText(/3 registered/)).toBeInTheDocument()
+  })
+
+  it('?job= opens the job page, titled by its label, with a Back link on a phone', () => {
+    stubMatchMedia(LAYOUT_MODE_QUERIES.phone)
+    mount('/delivery?job=prs')
+    expect(h1()).toHaveTextContent('Land PRs')
+    expect(screen.getByRole('table', { name: 'Engines' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Back to Automations' })).toHaveAttribute('href', '/delivery')
+    expect(screen.queryByText('Pick an automation')).not.toBeInTheDocument()
+  })
+
+  it('an unknown job says so rather than rendering blank', () => {
+    mount('/delivery?job=nope')
+    expect(screen.getByText('Job not found')).toBeInTheDocument()
   })
 
   // 2026-10-01 Delivery re-critique, P0: below desktop the single band goes

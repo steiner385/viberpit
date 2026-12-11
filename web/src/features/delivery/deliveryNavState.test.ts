@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   AUTOMATION_ROUTE, CAPACITY_KEY, CAPACITY_ROUTE, CI_REPO_ROUTE, DELIVERY_PATH, automationKey, automationPath,
-  capacityPath, ciRepoKey, ciRepoPath,
+  automationsView, automationsViewPath, capacityPath, ciRepoKey, ciRepoPath, jobKey, jobPath,
   deliveryOpenItem, deliveryPath, deliveryScope, deliveryScopeForSearch, keyForDeliveryItem,
 } from './deliveryNavState'
 
@@ -51,5 +51,24 @@ describe('deliveryNavState', () => {
     expect(keyForDeliveryItem({ kind: 'ciRepo', repo: 'o/r' })).toBe(ciRepoKey('o/r'))
     expect(keyForDeliveryItem({ kind: 'capacity' })).toBe(CAPACITY_KEY)
     expect(keyForDeliveryItem(null)).toBeNull()
+  })
+  it('Jobs | All engines: the segment is URL state, Jobs by default', () => {
+    expect(automationsViewPath('jobs')).toBe('/delivery')
+    expect(automationsViewPath('engines')).toBe('/delivery?view=engines')
+    expect(automationsView('/delivery', '')).toBe('jobs')
+    expect(automationsView('/delivery', '?view=engines')).toBe('engines')
+    expect(automationsView('/delivery', '?view=bogus')).toBe('jobs')
+    // An engine's own page belongs to the full list, where its row is highlighted.
+    expect(automationsView('/delivery/automations/pr-doctor', '')).toBe('engines')
+    expect(automationsView('/delivery/automations/pr-doctor', '?view=jobs')).toBe('jobs')
+  })
+  it('a job opens from ?job= on the automations scope only', () => {
+    expect(jobPath('prs')).toBe('/delivery?job=prs')
+    expect(deliveryOpenItem({}, new URLSearchParams('job=prs'))).toEqual({ kind: 'job', jobId: 'prs' })
+    expect(deliveryOpenItem({}, new URLSearchParams('scope=ci&job=prs'))).toBeNull()
+    // A route param still wins over the search.
+    expect(deliveryOpenItem({ automationId: 'pr-doctor' }, new URLSearchParams('job=prs')))
+      .toEqual({ kind: 'automation', automationId: 'pr-doctor' })
+    expect(keyForDeliveryItem({ kind: 'job', jobId: 'prs' })).toBe(jobKey('prs'))
   })
 })

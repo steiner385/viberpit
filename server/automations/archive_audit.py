@@ -45,7 +45,7 @@ class ArchiveAudit:
     # reviewable one-line change gated on its acceptance suite passing.
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY
     config_schema = [
-        ConfigField(key="window_days", label="Recency window (days)", type="int", default=7,
+        ConfigField(key="window_days", essential=True, label="Recency window (days)", type="int", default=7,
                     help="Re-audit sessions archived within this many days."),
     ]
 

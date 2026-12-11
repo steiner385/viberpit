@@ -48,7 +48,7 @@ class PmOnboardConstitution:
                     choices=list(AUTOMATION_MODEL_CHOICES),
                     help="Model for the spawned constitution-proposal session. "
                          "'default' uses the account's default model; 'auto' "
-                         "assesses the job's complexity and picks a tier."),
+                         "assesses the job's complexity and picks a tier.", essential=True),
     ]
 
     def status(self, ctx: Any) -> AutomationStatus:

@@ -15,12 +15,14 @@ import type { CapacityProduct } from '@/api/capacity'
 import type { Project, ProductImplementationDecision } from '@/api/pm'
 import type { ProductNode } from '@/api/roadmap'
 import type { GateSpec } from '@/api/sdlc'
-import { usePolicySchema, useUpdateProductPolicy, useProductPolicyCoverage, useProductImplementationPolicy, useSdlcGates, useCapacity } from '@/api/hooks'
+import { usePolicySchema, useUpdateProductPolicy, useProductPolicyCoverage, useProductImplementationPolicy, useSdlcGates, useCapacity, useJobs } from '@/api/hooks'
 import { extractMutationErrorMessage } from '@/api/queryClient'
 import { ConfigInput } from '@/features/delivery/automation/ConfigInput'
-import { deliveryPath } from '@/features/delivery/deliveryNavState'
+import { deliveryPath, jobPath } from '@/features/delivery/deliveryNavState'
+import { capOptions, consequenceFor, FLEET_ONLY_JOBS, JOB_CAPS, RISK_TOLERANCE_LABEL, wordForValue } from './productJobCaps'
 import { Banner } from '@/ui/Banner'
 import { Field } from '@/ui/Field'
+import { Select } from '@/ui/Select'
 import { SectionHeading } from '@/ui/SectionHeading'
 import { Skeleton } from '@/ui/Skeleton'
 
@@ -32,8 +34,11 @@ function orderedFields(schema: ConfigField[]): ConfigField[] {
   return [...dispatch, ...rest]
 }
 
-// Findability (spec 2026-09-12 D9, reshaped by 2026-09-20 D5): the dials group
-// under five legends. *Queue* holds what this card OWNS (dispatch, reach,
+// The card leads with four job caps (automation-jobs spec §7): the three stored
+// policy keys that have a ladder (`productJobCaps.ts` owns the words) plus risk
+// tolerance. A field renders ONCE: those keys leave the Advanced groups below.
+// Findability (spec 2026-09-12 D9, reshaped by 2026-09-20 D5): the remaining
+// dials group under four legends, all inside one collapsed Advanced. *Queue* holds what this card OWNS (dispatch, reach,
 // eligibility) — not "Dispatch", which read "Dispatch / Dispatch" above the
 // Dispatch field (#3449); rank, cap mode and pin are owned by Delivery → Capacity
 // (`surface: 'capacity'`) and appear here as one read-only line; a deprecated
@@ -49,16 +54,11 @@ const MODELS_FIELD_KEYS = new Set([
 // 0 = off, only meaningful while auto-accept is on), and the bot-artifact
 // dismissal with its regex list (on by default since #2908). Type, default and
 // help come from the server schema; this set only places them.
-// `needs_you_automation` sits beside the risk dial that decides whether its
-// hygiene actions are applied or left as recommendations (design 2026-10-14 §2).
 const GATES_FIELD_KEYS = new Set([
-  'risk_tolerance', 'needs_you_automation', 'triage_auto_accept', 'triage_auto_accept_dispatch_off',
+  'triage_auto_accept', 'triage_auto_accept_dispatch_off',
   'triage_auto_accept_repeat', 'triage_dismiss_bot_artifacts', 'triage_bot_artifact_patterns',
   'give_up_after_bounces', 'max_initiatives_in_flight',
 ])
-// What may act on this product's sessions once they run (#1611): Autopilot's
-// answering, approving and nudging, restrictable per product.
-const ASSISTANCE_FIELD_KEYS = new Set(['session_assistance'])
 const TRUST_FIELD_KEYS = new Set(['trusted_authors'])
 
 interface FieldGroups {
@@ -66,17 +66,18 @@ interface FieldGroups {
   dispatch: ConfigField[]
   models: ConfigField[]
   gates: ConfigField[]
-  assistance: ConfigField[]
 }
 
+/** Rendered in the Jobs section, so never again in Advanced. */
+const JOB_FIELD_KEYS = new Set<string>([...JOB_CAPS.map((c) => c.key), 'risk_tolerance'])
+
 function groupFields(fields: ConfigField[]): FieldGroups {
-  const groups: FieldGroups = { trust: [], dispatch: [], models: [], gates: [], assistance: [] }
+  const groups: FieldGroups = { trust: [], dispatch: [], models: [], gates: [] }
   for (const field of fields) {
-    if (field.deprecated || field.surface === 'capacity') continue
+    if (field.deprecated || field.surface === 'capacity' || JOB_FIELD_KEYS.has(field.key)) continue
     if (TRUST_FIELD_KEYS.has(field.key)) groups.trust.push(field)
     else if (MODELS_FIELD_KEYS.has(field.key)) groups.models.push(field)
     else if (GATES_FIELD_KEYS.has(field.key)) groups.gates.push(field)
-    else if (ASSISTANCE_FIELD_KEYS.has(field.key)) groups.assistance.push(field)
     else groups.dispatch.push(field)
   }
   return groups
@@ -124,6 +125,7 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
   // Unpolled: the roadmap card is not a live surface; `QK.capacity` is
   // invalidated by every dial mutation (spec D10), which is what keeps it honest.
   const capacity = useCapacity()
+  const jobs = useJobs()
   const capacityRow = capacity.data?.products.find((p) => p.slug === product.slug)
 
   // A failed schema fetch is a real failure, not a slow one: without the banner
@@ -182,6 +184,39 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
   }
 
   const groups = groupFields(fields)
+  const fieldByKey = new Map(fields.map((f) => [f.key, f]))
+  const riskField = fieldByKey.get('risk_tolerance')
+
+  function renderCap(cap: (typeof JOB_CAPS)[number]) {
+    if (!fieldByKey.has(cap.key)) return null
+    const current = String(effective[cap.key])
+    let options = capOptions(cap.key, jobs.data)
+    // The served ladder failed to load: keep the stored value editable over the
+    // schema's own choices rather than leaving the cap dead.
+    const ladderFailed = options.length === 0 && jobs.isError
+    if (ladderFailed) options = (fieldByKey.get(cap.key)?.choices ?? []).map((c) => ({ value: c, word: c }))
+    // A stored value the ladder does not know still shows, as itself.
+    if (options.length > 0 && !options.some((o) => o.value === current)) options.unshift({ value: current, word: current })
+    const promise = jobs.data?.find((j) => j.id === cap.jobId)?.promise
+    const consequence = consequenceFor(cap.key, wordForValue(cap.key, current, jobs.data))
+      ?? (promise ? `Fleet job: ${promise}` : undefined)
+    return (
+      <Field
+        key={cap.key} label={cap.label} htmlFor={cap.key}
+        help={ladderFailed
+          ? 'Could not load the job levels, so the stored values show. They refresh on their own.'
+          : consequence && <span className="text-ink">{consequence}</span>}
+      >
+        {options.length === 0
+          ? <Select id={cap.key} disabled><option>Loading…</option></Select>
+          : (
+            <Select id={cap.key} value={current} onChange={(e) => handleChange(cap.key, e.target.value)}>
+              {options.map((o) => <option key={o.value} value={o.value}>{o.word}</option>)}
+            </Select>
+          )}
+      </Field>
+    )
+  }
 
   return (
     <section aria-labelledby="automation-heading" className="flex flex-col gap-2">
@@ -211,38 +246,139 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
           the fleet's trusted authors (#3449) and still has dispatch unset. */}
       {live && project.automationPolicy?.dispatch === undefined && (
         <p className="text-sm text-ink-muted">
-          Issue dispatch is off until you explicitly change Dispatch from off.
+          Keep work moving is Off until you choose a level for it.
         </p>
       )}
       {/* A native fieldset disables every descendant control at once — ConfigInput
           itself carries no `disabled` prop (it is shared verbatim with the
           automations Config tab, which never disables a field). */}
-      {groups.trust.length > 0 && (
-        <fieldset disabled={update.isPending} className="flex flex-col gap-3 disabled:opacity-60">
-          <legend className="text-sm font-medium">Trust</legend>
-          {groups.trust.map(renderField)}
-        </fieldset>
-      )}
-      <fieldset disabled={!live || update.isPending} className="flex flex-col gap-4 disabled:opacity-60">
-        <fieldset className="flex flex-col gap-3">
-          <legend className="text-sm font-medium">Queue</legend>
-          {groups.dispatch.map(renderField)}
-        </fieldset>
-        <fieldset className="flex flex-col gap-3">
-          <legend className="text-sm font-medium">Models</legend>
-          {groups.models.map(renderField)}
-        </fieldset>
-        <fieldset className="flex flex-col gap-3">
-          <legend className="text-sm font-medium">Gates</legend>
-          {groups.gates.map(renderField)}
-        </fieldset>
-        {groups.assistance.length > 0 && (
-          <fieldset className="flex flex-col gap-3">
-            <legend className="text-sm font-medium">Assistance</legend>
-            {groups.assistance.map(renderField)}
-          </fieldset>
-        )}
+      <fieldset disabled={!live || update.isPending} className="flex flex-col gap-3 disabled:opacity-60">
+        <legend className="text-sm font-medium">Jobs</legend>
+        {JOB_CAPS.map(renderCap)}
+        {riskField && renderField({ ...riskField, label: RISK_TOLERANCE_LABEL })}
       </fieldset>
+      {/* The fleet-only jobs: a product cannot narrow them, so they are read here
+          and moved on Delivery. */}
+      <ul aria-label="Fleet jobs" className="flex flex-col gap-1 text-sm">
+        {FLEET_ONLY_JOBS.map(({ id, label }) => {
+          const rung = jobs.data?.find((j) => j.id === id)?.rung
+          return (
+            <li key={id} className="flex flex-wrap items-baseline gap-x-2">
+              <span className="font-medium">{label}</span>
+              <span className="text-ink-muted">{rung ? `${rung}, set for the whole fleet` : 'Set for the whole fleet'}</span>
+              <Link to={jobPath(id)} className="text-accent hover:underline">See on Delivery</Link>
+            </li>
+          )
+        })}
+      </ul>
+      <details open={!live} className="rounded border border-edge px-3 py-2">
+        <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
+        <div className="mt-2 flex flex-col gap-4">
+          {groups.trust.length > 0 && (
+            <fieldset disabled={update.isPending} className="flex flex-col gap-3 disabled:opacity-60">
+              <legend className="text-sm font-medium">Trust</legend>
+              {groups.trust.map(renderField)}
+            </fieldset>
+          )}
+          <fieldset disabled={!live || update.isPending} className="flex flex-col gap-4 disabled:opacity-60">
+            <fieldset className="flex flex-col gap-3">
+              <legend className="text-sm font-medium">Queue</legend>
+              {groups.dispatch.map(renderField)}
+            </fieldset>
+            {groups.models.length > 0 && (
+              <fieldset className="flex flex-col gap-3">
+                <legend className="text-sm font-medium">Models</legend>
+                {groups.models.map(renderField)}
+              </fieldset>
+            )}
+            {groups.gates.length > 0 && (
+              <fieldset className="flex flex-col gap-3">
+                <legend className="text-sm font-medium">Gates</legend>
+                {groups.gates.map(renderField)}
+              </fieldset>
+            )}
+          </fieldset>
+        <section aria-labelledby="implementation-policy-heading" className="flex flex-col gap-2 border-t border-edge pt-3">
+          <h4 id="implementation-policy-heading" className="text-sm font-medium">Issue implementation eligibility</h4>
+          {implementation.isPending ? (
+            <p className="text-sm text-ink-muted" role="status">Checking implementation policy…</p>
+          ) : implementation.isError || !implementation.data ? (
+            <p className="text-sm text-ink-muted" role="status">Implementation policy is unavailable.</p>
+          ) : (
+            <>
+              <p className="text-sm text-ink-muted">{implementation.data.explanation}</p>
+              <p className="text-xs text-ink-muted">
+                Observed <time dateTime={implementation.data.observedAt}>{implementation.data.observedAt}</time>
+              </p>
+              <p className="text-sm text-ink-muted">
+                Manual implementation is a one-time request. It does not turn on automatic dispatch or bypass required checks.
+              </p>
+              {implementation.data.repositories.length === 0 ? (
+                <p className="text-sm text-ink-muted">No repository implementation decisions are available.</p>
+              ) : (
+                <ul className="flex flex-col gap-3 text-sm">
+                  {implementation.data.repositories.map((repo) => (
+                    <li key={repo.requestedRepo} className="min-w-0 break-words flex flex-col gap-2">
+                      <p className="font-medium">{repo.requestedRepo}</p>
+                      <ImplementationEligibility label="Automatic implementation" decision={repo.decisions.automaticImplementation} />
+                      <ImplementationEligibility label="Automatic proposals" decision={repo.decisions.automaticProposal} />
+                      <ImplementationEligibility label="Manual implementation" decision={repo.decisions.manualImplementation} />
+                      {[...new Set(Object.values(repo.decisions)
+                        .filter((decision) => decision.remainingChecks.length > 0)
+                        .map((decision) => decision.note))].map((note) => (
+                        <p key={note} className="text-xs text-ink-muted">{note}</p>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </section>
+        <section aria-labelledby="repository-coverage-heading" className="flex flex-col gap-2 border-t border-edge pt-3">
+          <h4 id="repository-coverage-heading" className="text-sm font-medium">Repository coverage</h4>
+          {coverage.isPending ? (
+            <p className="text-sm text-ink-muted" role="status">Checking repository coverage…</p>
+          ) : coverage.isError || !coverage.data ? (
+            <p className="text-sm text-ink-muted" role="status">Repository coverage is unavailable.</p>
+          ) : (
+            <>
+              <p className="text-sm text-ink-muted">{coverage.data.explanation}</p>
+              <p className="text-xs text-ink-muted">
+                Observed <time dateTime={coverage.data.observedAt}>{coverage.data.observedAt}</time>
+              </p>
+              {coverage.data.repositories.length === 0 ? (
+                <p className="text-sm text-ink-muted">No repositories are registered for this product.</p>
+              ) : (
+                <ul className="flex flex-col gap-3 text-sm">
+                  {coverage.data.repositories.map((repo) => (
+                    <li key={repo.requestedRepo} className="min-w-0 break-words">
+                      <p className="font-medium">{repo.requestedRepo} · {repo.state}</p>
+                      {repo.canonicalRepo && repo.canonicalRepo !== repo.requestedRepo && (
+                        <p className="text-ink-muted">Canonical repository: {repo.canonicalRepo}</p>
+                      )}
+                      <p>{repo.reason}</p>
+                      {repo.candidates.length > 0 && (
+                        <ul aria-label={`Registered products for ${repo.requestedRepo}`} className="flex flex-wrap gap-x-3 gap-y-1">
+                          {repo.candidates.map((candidate) => (
+                            <li key={candidate.id}>
+                              <Link to={productPath(candidate.slug)} className="underline">{candidate.slug}</Link>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {repo.unresolvedRepos.length > 0 && (
+                        <p className="text-ink-muted">Unverified registrations: {repo.unresolvedRepos.join(', ')}</p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </section>
+        </div>
+      </details>
       {/* Informational, not a control: it stays enabled and visible even while
           the fieldset above it is disabled (spec 2026-09-20 D5). */}
       <p className="text-xs text-ink-muted">
@@ -286,85 +422,6 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
               ))}
             </tbody>
           </table>
-        )}
-      </section>
-      <section aria-labelledby="implementation-policy-heading" className="mt-2 flex flex-col gap-2 border-t border-edge pt-3">
-        <h4 id="implementation-policy-heading" className="text-sm font-medium">Issue implementation eligibility</h4>
-        {implementation.isPending ? (
-          <p className="text-sm text-ink-muted" role="status">Checking implementation policy…</p>
-        ) : implementation.isError || !implementation.data ? (
-          <p className="text-sm text-ink-muted" role="status">Implementation policy is unavailable.</p>
-        ) : (
-          <>
-            <p className="text-sm text-ink-muted">{implementation.data.explanation}</p>
-            <p className="text-xs text-ink-muted">
-              Observed <time dateTime={implementation.data.observedAt}>{implementation.data.observedAt}</time>
-            </p>
-            <p className="text-sm text-ink-muted">
-              Manual implementation is a one-time request. It does not turn on automatic dispatch or bypass required checks.
-            </p>
-            {implementation.data.repositories.length === 0 ? (
-              <p className="text-sm text-ink-muted">No repository implementation decisions are available.</p>
-            ) : (
-              <ul className="flex flex-col gap-3 text-sm">
-                {implementation.data.repositories.map((repo) => (
-                  <li key={repo.requestedRepo} className="min-w-0 break-words flex flex-col gap-2">
-                    <p className="font-medium">{repo.requestedRepo}</p>
-                    <ImplementationEligibility label="Automatic implementation" decision={repo.decisions.automaticImplementation} />
-                    <ImplementationEligibility label="Automatic proposals" decision={repo.decisions.automaticProposal} />
-                    <ImplementationEligibility label="Manual implementation" decision={repo.decisions.manualImplementation} />
-                    {[...new Set(Object.values(repo.decisions)
-                      .filter((decision) => decision.remainingChecks.length > 0)
-                      .map((decision) => decision.note))].map((note) => (
-                      <p key={note} className="text-xs text-ink-muted">{note}</p>
-                    ))}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        )}
-      </section>
-      <section aria-labelledby="repository-coverage-heading" className="mt-2 flex flex-col gap-2 border-t border-edge pt-3">
-        <h4 id="repository-coverage-heading" className="text-sm font-medium">Repository coverage</h4>
-        {coverage.isPending ? (
-          <p className="text-sm text-ink-muted" role="status">Checking repository coverage…</p>
-        ) : coverage.isError || !coverage.data ? (
-          <p className="text-sm text-ink-muted" role="status">Repository coverage is unavailable.</p>
-        ) : (
-          <>
-            <p className="text-sm text-ink-muted">{coverage.data.explanation}</p>
-            <p className="text-xs text-ink-muted">
-              Observed <time dateTime={coverage.data.observedAt}>{coverage.data.observedAt}</time>
-            </p>
-            {coverage.data.repositories.length === 0 ? (
-              <p className="text-sm text-ink-muted">No repositories are registered for this product.</p>
-            ) : (
-              <ul className="flex flex-col gap-3 text-sm">
-                {coverage.data.repositories.map((repo) => (
-                  <li key={repo.requestedRepo} className="min-w-0 break-words">
-                    <p className="font-medium">{repo.requestedRepo} · {repo.state}</p>
-                    {repo.canonicalRepo && repo.canonicalRepo !== repo.requestedRepo && (
-                      <p className="text-ink-muted">Canonical repository: {repo.canonicalRepo}</p>
-                    )}
-                    <p>{repo.reason}</p>
-                    {repo.candidates.length > 0 && (
-                      <ul aria-label={`Registered products for ${repo.requestedRepo}`} className="flex flex-wrap gap-x-3 gap-y-1">
-                        {repo.candidates.map((candidate) => (
-                          <li key={candidate.id}>
-                            <Link to={productPath(candidate.slug)} className="underline">{candidate.slug}</Link>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {repo.unresolvedRepos.length > 0 && (
-                      <p className="text-ink-muted">Unverified registrations: {repo.unresolvedRepos.join(', ')}</p>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
         )}
       </section>
     </section>

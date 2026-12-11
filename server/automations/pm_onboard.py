@@ -54,7 +54,7 @@ class PmOnboard:
                     choices=list(AUTOMATION_MODEL_CHOICES),
                     help="Model for spawned feature-map synthesis and critic "
                          "sessions. 'default' uses the account's default model; "
-                         "'auto' assesses each job's complexity and picks a tier."),
+                         "'auto' assesses each job's complexity and picks a tier.", essential=True),
     ]
 
     def status(self, ctx: Any) -> AutomationStatus:

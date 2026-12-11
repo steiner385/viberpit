@@ -83,14 +83,14 @@ class SdlcIntake:
     engine_policy: EnginePolicy = EnginePolicy.CODEX_ALLOWED
     config_schema = [
         ConfigField("enabled_repos", "Repositories", "repo-multiselect", [],
-                    help="Repositories this intake automation may open intent PRs in."),
+                    help="Repositories this intake automation may open intent PRs in.", essential=True),
         ConfigField("max_spawns_per_day", "Max intent sessions / day", "int", 10,
-                    help="Safety cap on intent-generation sessions spawned per rolling 24h."),
+                    help="Safety cap on intent-generation sessions spawned per rolling 24h.", essential=True),
         ConfigField("default_model", "Session model", "enum", "default",
                     choices=list(AUTOMATION_MODEL_CHOICES),
                     help="Model for spawned intent sessions. 'default' uses the "
                          "account's default model; 'auto' assesses each trigger's "
-                         "complexity and picks a tier."),
+                         "complexity and picks a tier.", essential=True),
     ]
 
     def status(self, ctx: Any) -> AutomationStatus:

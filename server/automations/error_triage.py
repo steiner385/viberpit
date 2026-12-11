@@ -48,7 +48,7 @@ class ErrorTriage:
     modes: tuple[str, ...] = ("off", "file")
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY  # never spawns a session
     config_schema = [
-        ConfigField(key="target_repo", label="Target repository", type="string",
+        ConfigField(key="target_repo", essential=True, label="Target repository", type="string",
                     default="steiner385/viberpit", help="Where issues are filed."),
         ConfigField(key="min_count_error", label="ERROR occurrences before filing",
                     type="int", default=1),
@@ -58,7 +58,7 @@ class ErrorTriage:
         ConfigField(key="warning_window_h", label="Warning burst window (hours)",
                     type="int", default=24,
                     help="A WARNING quiet this long without filing starts counting from zero."),
-        ConfigField(key="daily_cap", label="New issues per day", type="int", default=10),
+        ConfigField(key="daily_cap", essential=True, label="New issues per day", type="int", default=10),
         ConfigField(key="comment_every_h", label="Recurrence comment gap (hours)",
                     type="int", default=24),
         # Operator additions only — ALWAYS_IGNORED_LOGGERS is applied on top.

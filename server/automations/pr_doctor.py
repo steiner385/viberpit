@@ -41,10 +41,10 @@ class PrDoctor:
     # automation's own `engine` config opt-in (default "claude").
     engine_policy: EnginePolicy = EnginePolicy.CODEX_ALLOWED
     config_schema = [
-        ConfigField(key="enabled_repos", label="Repositories",
+        ConfigField(key="enabled_repos", essential=True, label="Repositories",
                     type="repo-multiselect", default=[],
                     help="Limit to these repos (empty = all managed repos)."),
-        ConfigField(key="max_attempts", label="Max fix attempts", type="int", default=3,
+        ConfigField(key="max_attempts", essential=True, label="Max fix attempts", type="int", default=3,
                     help="Session-fix attempts per PR before giving up (0 = notify only)."),
         ConfigField(key="mechanical_attempts", label="Max branch-update attempts",
                     type="int", default=2, help="Mechanical (update-branch) attempts per PR."),
@@ -54,7 +54,7 @@ class PrDoctor:
                     type="bool", default=True,
                     help="Mechanical, safe — update-branch triggers fresh CI so GitHub "
                          "re-enqueues an armed PR that was silently dropped from the queue."),
-        ConfigField(key="auto_fix_failing_ci", label="Auto-fix failing CI",
+        ConfigField(key="auto_fix_failing_ci", essential=True, label="Auto-fix failing CI",
                     type="bool", default=True, help="Spawns a session to fix failing CI jobs."),
         ConfigField(key="auto_rerun_stuck_checks", label="Auto-re-run stuck checks",
                     type="bool", default=True,

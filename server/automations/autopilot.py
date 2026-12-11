@@ -39,12 +39,12 @@ class Autopilot:
     # Anthropic (`SessionOrchestrator._autopilot_helper_config_dir`, #1262).
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY
     config_schema = [
-        ConfigField(key="allow_tool_approvals", label="Approve tool permissions", type="bool",
+        ConfigField(key="allow_tool_approvals", essential=True, label="Approve tool permissions", type="bool",
                     default=True, help="If off, autopilot never approves permissions (only "
                                        "denies / answers / nudges)."),
         ConfigField(key="max_actions_per_session_per_hour", label="Max actions/session/hour",
                     type="int", default=12, help="Per-session circuit-breaker."),
-        ConfigField(key="max_actions_per_day", label="Max actions/day (global)", type="int",
+        ConfigField(key="max_actions_per_day", essential=True, label="Max actions/day (global)", type="int",
                     default=300, help="Global rolling-24h circuit-breaker."),
         ConfigField(key="recovery_max_attempts", label="Max recovery attempts", type="int",
                     default=2, help="Recovery nudges before handing a failed session to a human."),
@@ -55,7 +55,7 @@ class Autopilot:
         ConfigField(key="extra_deny_patterns", label="Extra deny patterns", type="string",
                     default="", help="Comma-separated patterns that EXTEND (never shrink) the "
                                      "built-in destructive-command deny-list."),
-        ConfigField(key="enabled_repos", label="Repositories", type="repo-multiselect",
+        ConfigField(key="enabled_repos", essential=True, label="Repositories", type="repo-multiselect",
                     default=[], help="Limit governance to these repos (empty = all)."),
         ConfigField(key="auto_archive_completed", label="Auto-archive completed sessions",
                     type="bool", default=True,

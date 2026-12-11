@@ -2,12 +2,16 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { AUTOMATIONS } from './__fixtures__/automations'
+import { JOBS } from './__fixtures__/jobs'
 import { CAPACITY } from './capacity/__fixtures__/capacity'
 import { DeliveryListColumn } from './DeliveryListColumn'
-import { AUTOMATIONS_ID_SCOPE, CI_ID_SCOPE, automationKey, ciRepoKey } from './deliveryNavState'
+import { AUTOMATIONS_ID_SCOPE, CI_ID_SCOPE, automationKey, ciRepoKey, jobKey } from './deliveryNavState'
 import { ViewportProvider } from '@/shell/useViewport'
 
 vi.mock('@/api/hooks', () => ({
+  useJobs: () => ({ data: JOBS, isLoading: false, isError: false, refetch: vi.fn() }),
+  useSetJobLevel: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useApplyRecommended: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useCheckInsights: (repo: string) => ({
     data: repo === 'o/r'
       ? { repo, window: '7d', slowest: [{ check_name: 'e2e', event: 'pull_request', p50: 100, p90: 400, ratio: 4, n: 9 }],
@@ -19,19 +23,19 @@ vi.mock('@/api/hooks', () => ({
 }))
 
 function mount(over: Partial<React.ComponentProps<typeof DeliveryListColumn>> = {}) {
-  const onOpenAutomation = vi.fn(); const onOpenRepo = vi.fn()
+  const onOpenAutomation = vi.fn(); const onOpenRepo = vi.fn(); const onOpenJob = vi.fn()
   const { unmount } = render(
     <ViewportProvider kiosk={null}>
       <MemoryRouter>
-        <DeliveryListColumn scope="automations" automations={AUTOMATIONS} automationsLoading={false} automationsError={false}
+        <DeliveryListColumn scope="automations" view="engines" automations={AUTOMATIONS} automationsLoading={false} automationsError={false}
           repos={['o/r', 'a/b']} reposLoading={false} reposError={false}
           capacity={undefined} capacityLoading={false} capacityError={false}
           selectedKey={null}
-          onOpenAutomation={onOpenAutomation} onOpenRepo={onOpenRepo} {...over} />
+          onOpenAutomation={onOpenAutomation} onOpenRepo={onOpenRepo} onOpenJob={onOpenJob} {...over} />
       </MemoryRouter>
     </ViewportProvider>,
   )
-  return { onOpenAutomation, onOpenRepo, unmount }
+  return { onOpenAutomation, onOpenRepo, onOpenJob, unmount }
 }
 
 describe('DeliveryListColumn', () => {
@@ -185,6 +189,39 @@ describe('DeliveryListColumn', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Products' }))
     expect(scrollIntoView).toHaveBeenCalledTimes(1)
     document.body.removeChild(products)
+  })
+})
+
+describe('DeliveryListColumn — Jobs | All engines', () => {
+  it('the segment is visible, Jobs is the default and lists one row per job', async () => {
+    const { onOpenJob } = mount({ view: 'jobs', selectedKey: jobKey('prs') })
+    const seg = screen.getByRole('navigation', { name: 'Automations view' })
+    expect(within(seg).getByRole('link', { name: 'Jobs' })).toHaveAttribute('aria-current', 'page')
+    expect(within(seg).getByRole('link', { name: 'All engines' })).toHaveAttribute('href', '/delivery?view=engines')
+    // Lazy chunk (bundle budget): the list arrives after the segment.
+    const list = await screen.findByRole('list', { name: 'Jobs' })
+    expect(within(list).getAllByRole('button', { name: /^Open job/ }).map((b) => b.getAttribute('aria-label')))
+      .toEqual(['Open job Land PRs', 'Open job Report problems'])
+    expect(screen.getByTestId(`row-${jobKey('prs')}`)).toHaveAttribute('aria-current', 'true')
+    expect(screen.queryByRole('list', { name: 'Automations' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Open job Report problems' }))
+    expect(onOpenJob).toHaveBeenCalledWith('problems')
+  })
+  it('the row status reads its engines\' own status text', async () => {
+    mount({ view: 'jobs' })
+    expect(within(await screen.findByTestId(`row-${jobKey('prs')}`)).getByText('3 needs you · 2 PRs failing')).toBeInTheDocument()
+  })
+  it('All engines shows today\'s automation list, untouched', () => {
+    mount({ view: 'engines' })
+    const seg = screen.getByRole('navigation', { name: 'Automations view' })
+    expect(within(seg).getByRole('link', { name: 'All engines' })).toHaveAttribute('aria-current', 'page')
+    expect(within(seg).getByRole('link', { name: 'Jobs' })).toHaveAttribute('href', '/delivery')
+    expect(screen.getByRole('list', { name: 'Automations' })).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Jobs' })).not.toBeInTheDocument()
+  })
+  it('the segment belongs to the Automations scope only', () => {
+    mount({ scope: 'ci' })
+    expect(screen.queryByRole('navigation', { name: 'Automations view' })).not.toBeInTheDocument()
   })
 })
 

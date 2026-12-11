@@ -8,7 +8,7 @@
  */
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import type { Automation } from '@/api/automations'
+import type { Automation, ConfigField } from '@/api/automations'
 import { usePatchAutomation } from '@/api/hooks'
 import { Field } from '@/ui/Field'
 import { ConfigInput } from './ConfigInput'
@@ -36,42 +36,57 @@ export function ConfigPanel({ automation: a }: { automation: Automation }) {
     ? (localConfig['enabled_repos'] as string[])
     : []
 
+  // A deprecated dial is hidden, not read-only (spec 2026-09-20 D6): there is nothing to set anywhere.
+  const visible = a.configSchema.filter((field) => !field.deprecated)
+  // Essentials first; the rest fold under "Advanced (N)". A schema that flags
+  // none renders flat, exactly as before.
+  const essentials = visible.filter((field) => field.essential)
+  const advanced = essentials.length > 0 ? visible.filter((field) => !field.essential) : []
+  const primary = essentials.length > 0 ? essentials : visible
+
+  function renderField(field: ConfigField) {
+    if (field.surface === 'capacity') {
+      // Owned by Delivery → Capacity (spec 2026-09-20 D7): shown, never
+      // edited here. Reads the live `a.config` prop, not `localConfig`
+      // (the mount-time edit buffer) — this value is owned by another
+      // page, so it can change under this card without a re-mount.
+      return (
+        <div key={field.key} className="flex flex-col gap-0.5">
+          <p className="text-sm font-medium text-ink">{field.label}</p>
+          <p className="text-sm text-ink">{String(a.config[field.key] ?? field.default ?? '—')}</p>
+          <p className="text-xs text-ink-muted">
+            {field.help}{field.help ? ' ' : ''}
+            <Link to={deliveryPath('capacity')} className="text-accent hover:underline">Set on Delivery → Capacity</Link>
+          </p>
+        </div>
+      )
+    }
+    if (field.type === 'bool') {
+      return (
+        <div key={field.key}>
+          <ConfigInput field={field} value={localConfig[field.key]} onChange={handleChange} enabledRepos={enabledRepos} />
+          {field.help && <p className="text-xs text-ink-muted mt-0.5">{field.help}</p>}
+        </div>
+      )
+    }
+    return (
+      <Field key={field.key} label={field.label} htmlFor={field.key} help={field.help || undefined}>
+        <ConfigInput field={field} value={localConfig[field.key]} onChange={handleChange} enabledRepos={enabledRepos} />
+      </Field>
+    )
+  }
+
   // The tab is the heading (docs/PAGE-TABS.md §7): no "Configuration" label
   // restating it above the fields.
   return (
     <section aria-label="Configuration">
-      <div className="space-y-3">
-        {/* A deprecated dial is hidden, not read-only (spec 2026-09-20 D6): there is nothing to set anywhere. */}
-        {a.configSchema.filter((field) => !field.deprecated).map((field) => (
-          field.surface === 'capacity'
-            ? (
-              // Owned by Delivery → Capacity (spec 2026-09-20 D7): shown, never
-              // edited here. Reads the live `a.config` prop, not `localConfig`
-              // (the mount-time edit buffer) — this value is owned by another
-              // page, so it can change under this card without a re-mount.
-              <div key={field.key} className="flex flex-col gap-0.5">
-                <p className="text-sm font-medium text-ink">{field.label}</p>
-                <p className="text-sm text-ink">{String(a.config[field.key] ?? field.default ?? '—')}</p>
-                <p className="text-xs text-ink-muted">
-                  {field.help}{field.help ? ' ' : ''}
-                  <Link to={deliveryPath('capacity')} className="text-accent hover:underline">Set on Delivery → Capacity</Link>
-                </p>
-              </div>
-            )
-            : field.type === 'bool'
-            ? (
-              <div key={field.key}>
-                <ConfigInput field={field} value={localConfig[field.key]} onChange={handleChange} enabledRepos={enabledRepos} />
-                {field.help && <p className="text-xs text-ink-muted mt-0.5">{field.help}</p>}
-              </div>
-            )
-            : (
-              <Field key={field.key} label={field.label} htmlFor={field.key} help={field.help || undefined}>
-                <ConfigInput field={field} value={localConfig[field.key]} onChange={handleChange} enabledRepos={enabledRepos} />
-              </Field>
-            )
-        ))}
-      </div>
+      <div className="space-y-3">{primary.map(renderField)}</div>
+      {advanced.length > 0 && (
+        <details className="mt-4">
+          <summary className="cursor-pointer text-sm font-medium">Advanced ({advanced.length})</summary>
+          <div className="space-y-3 mt-3">{advanced.map(renderField)}</div>
+        </details>
+      )}
     </section>
   )
 }

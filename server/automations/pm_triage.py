@@ -147,7 +147,7 @@ class PmTriage:
                     help="Open items classified in one session (design §6.1)."),
         ConfigField("max_spawns_per_day", "Max classify sessions / day", "int",
                     _DEFAULT_MAX_SPAWNS_PER_DAY,
-                    help="Safety cap on classify sessions spawned per rolling 24h."),
+                    help="Safety cap on classify sessions spawned per rolling 24h.", essential=True),
         ConfigField("drift_threshold", "Drift cluster threshold", "int", 5,
                     help="Accepted no_fit items sharing a name before a feature-"
                          "map diff is proposed (design §6.3)."),

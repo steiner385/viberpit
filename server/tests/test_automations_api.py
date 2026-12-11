@@ -683,6 +683,32 @@ def test_jobs_endpoint_shape():
         assert list(pd["rungs"].items()) == [("off", "Off"), ("auto", "Act"), ("propose", "Suggest")]
 
 
+def test_jobs_needs_you_sums_actionable_counts_and_parks_paused_engines():
+    from unittest.mock import AsyncMock
+    with _client() as c:
+        async def _seed():
+            from server.db import db_session
+            from server.db.models import Automation
+            async with db_session() as db:
+                for i, mode in (("pr-doctor", "auto"), ("cicd-doctor", "propose")):
+                    row = await db.get(Automation, i)
+                    if row is None:
+                        db.add(Automation(id=i, enabled=True, mode=mode))
+                    else:
+                        row.enabled, row.mode = True, mode
+        c.portal.call(_seed)
+        overview = AsyncMock(return_value={"statuses": {}, "actionableCounts": {
+            "pr-doctor": 2, "cicd-doctor": 1, "deploy-monitor": 5}})
+        with patch.object(c.app.state.sessions, "automation_overview", new=overview):
+            jobs = {j["id"]: j for j in c.get("/api/automations/jobs", headers=H).json()}
+        # deploy-monitor is switched off: its 5 are parked, not counted.
+        assert jobs["prs"]["needsYou"] == 3
+        with patch.object(c.app.state.sessions, "automation_overview",
+                          new=AsyncMock(side_effect=ConnectionError("down"))):
+            jobs = {j["id"]: j for j in c.get("/api/automations/jobs", headers=H).json()}
+        assert jobs["prs"]["needsYou"] is None
+
+
 def test_jobs_last_action_is_the_newest_info_or_warn_event():
     with _client() as c:
         async def _seed():

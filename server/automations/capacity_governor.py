@@ -29,11 +29,11 @@ class CapacityGovernor:
     config_schema = [
         ConfigField("push_level", "Push level", "enum", "steady", choices=list(PUSH_LEVELS),
                     help="How much weekly quota to keep in reserve: conserve 40%, steady 20%, max 5%.",
-                    surface="capacity"),
+                    surface="capacity", essential=True),
         ConfigField("sessions_per_account", "Sessions per account", "int", 2, min=1,
                     help="Concurrent runner sessions one account can carry before its quota "
                          "burns faster than it resets.",
-                    surface="capacity"),
+                    surface="capacity", essential=True),
         ConfigField("hysteresis_ticks", "Confirmation ticks", "int", DEFAULT_HYSTERESIS_TICKS, min=1,
                     help="How many consecutive ticks must propose the same new in-flight cap "
                          "before it is applied; 1 applies changes immediately.",

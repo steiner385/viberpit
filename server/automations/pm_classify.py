@@ -44,7 +44,7 @@ class PmClassify:
                     choices=list(AUTOMATION_MODEL_CHOICES),
                     help="Model for spawned classification sessions. 'default' "
                          "uses the account's default model; 'auto' assesses each "
-                         "chunk's complexity and picks a tier."),
+                         "chunk's complexity and picks a tier.", essential=True),
     ]
 
     def status(self, ctx: Any) -> AutomationStatus:

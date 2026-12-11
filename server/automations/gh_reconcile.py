@@ -127,7 +127,7 @@ class GhReconcile:
                     "loudly; nothing is applied for it, and the other products still run. Board "
                     "field bootstrap runs first and is not capped, but only while migrate is on: "
                     "up to three bounded mutations per product (create Score, create Stage, "
-                    "extend Status options) may apply before this cap is evaluated."),
+                    "extend Status options) may apply before this cap is evaluated.", essential=True),
         ConfigField("migrate_cap", "Blast cap while migrate is on", "int", 500,
                     "Used instead of the normal cap (and likewise per product) for the one-time "
                     "migration run."),

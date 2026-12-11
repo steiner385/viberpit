@@ -55,19 +55,39 @@ export const ciRepoPath = (repo: string) => {
 export const capacityPath = (hash?: string) =>
   `${DELIVERY_PATH}/capacity/${CAPACITY_PANE}${hash ? `#${hash}` : ''}`
 
+/**
+ * The Automations scope's two views (automation-jobs spec §10): the six job
+ * dials, or every engine as today's list. A visible segment, so the full list
+ * stays one click away; `?view=` so a link carries it.
+ */
+export type AutomationsView = 'jobs' | 'engines'
+const AUTOMATIONS_VIEWS: readonly AutomationsView[] = ['jobs', 'engines']
+
+/** Jobs by default; an engine's own page belongs to the full list, where its
+ *  row is the highlighted one, unless the address names a view. */
+export function automationsView(pathname: string, search: string): AutomationsView {
+  const v = new URLSearchParams(search).get('view')
+  if ((AUTOMATIONS_VIEWS as readonly string[]).includes(v ?? '')) return v as AutomationsView
+  return pathname.startsWith(`${DELIVERY_PATH}/automations/`) ? 'engines' : 'jobs'
+}
+export const automationsViewPath = (view: AutomationsView) =>
+  view === 'jobs' ? DELIVERY_PATH : `${DELIVERY_PATH}?view=engines`
+/** A job opens from the search (`?job=`), the way Roadmap's inbox proposal
+ *  does: a job is not an engine, so it takes no `automationId`-shaped route. */
+export const jobPath = (id: string) => `${DELIVERY_PATH}?job=${encodeURIComponent(id)}`
+
 export type DeliveryOpenItem =
   | { kind: 'automation'; automationId: string }
   | { kind: 'ciRepo'; repo: string }
   | { kind: 'capacity' }
+  | { kind: 'job'; jobId: string }
 
-// Takes only `params`, unlike `roadmapOpenItem`: Delivery has no search-only
-// open item today (unlike Roadmap's inbox scope), so there is nothing for a
-// second `search` parameter to read. A one-arg function still satisfies the
-// two-arg `OpenItemResolver` type it is assigned to in `shell/openItems.ts` —
-// JS ignores a caller's extra argument, and TS's function-type compatibility
-// allows fewer parameters than the target type declares.
+/** Route params decide first, by PARAM NAME; only the bare section path reads
+ *  `?job=`, and only on the Automations scope. `search` is optional so a
+ *  params-only caller still compiles. */
 export function deliveryOpenItem(
   params: Readonly<Record<string, string | undefined>>,
+  search?: URLSearchParams,
 ): DeliveryOpenItem | null {
   const { automationId, owner, repo, capacityPane } = params
   if (automationId) return { kind: 'automation', automationId }
@@ -75,26 +95,31 @@ export function deliveryOpenItem(
   // An unknown pane name is not an item (the same rule `DrawerHost` applies to
   // `?drawer=`): the page falls back to the scope, never to an empty pane.
   if (capacityPane === CAPACITY_PANE) return { kind: 'capacity' }
+  const job = search?.get('job')
+  if (job && (search?.get('scope') ?? 'automations') === 'automations') return { kind: 'job', jobId: job }
   return null
 }
 
 export const automationKey = (id: string) => `automation:${id}`
 export const ciRepoKey = (repo: string) => `ci:${repo}`
+export const jobKey = (id: string) => `job:${id}`
 /** The Capacity scope has no rows to highlight; the key exists so the open
  *  item is still keyed like the others. */
 export const CAPACITY_KEY = 'capacity'
 
-/** `CardFrame` id namespaces for the list column's two row lists, the ones
+/** `CardFrame` id namespaces for the list column's row lists, the ones
  *  `ui/list/useRovingRows` looks rows up under. Named here, beside the keys,
  *  because two parties must agree on each: the scope body that owns the list
  *  and the row that mints the id (the roadmap's `TREE_ID_SCOPE` precedent). */
 export const AUTOMATIONS_ID_SCOPE = 'delivery-automations'
 export const CI_ID_SCOPE = 'delivery-ci'
+export const JOBS_ID_SCOPE = 'delivery-jobs'
 
 /** The list-row key an open item highlights. */
 export function keyForDeliveryItem(item: DeliveryOpenItem | null): string | null {
   if (!item) return null
   if (item.kind === 'automation') return automationKey(item.automationId)
   if (item.kind === 'ciRepo') return ciRepoKey(item.repo)
+  if (item.kind === 'job') return jobKey(item.jobId)
   return CAPACITY_KEY
 }

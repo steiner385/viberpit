@@ -99,6 +99,34 @@ def _automation_or_404(automation_id: str):
         raise HTTPException(status_code=404, detail="unknown automation")
 
 
+async def _overview(request: Request) -> dict:
+    """The orchestrator's live overview; empty (counts unknown) when it is unreachable."""
+    orch = getattr(request.app.state, "sessions", None)
+    if orch is None:
+        return {}
+    try:
+        return await orch.automation_overview() or {}
+    except Exception:
+        return {}
+
+
+def _park_rule(a, row, actionable_count):
+    """``(switched_off, paused, actionable, parked)`` for one engine.
+
+    A paused automation's decisions are PARKED, not waiting on the operator: they
+    stay listed and actionable on its own page, but do not badge Delivery
+    (#2936 — a disabled Session Feedback was 50 of 52). The one place this rule
+    lives: the automations list and the jobs list both read it.
+    """
+    switched_off = not row.enabled or row.mode == "off"
+    # An origin with no control loop has nothing to pause.
+    paused = switched_off and not operator_triggered(a)
+    parked_count = None if actionable_count is None else 0
+    if paused and actionable_count is not None:
+        actionable_count, parked_count = 0, actionable_count
+    return switched_off, paused, actionable_count, parked_count
+
+
 @router.get("")
 async def list_automations(request: Request, _identity: str = Depends(current_identity),
                            db=Depends(get_db)) -> list[dict]:
@@ -112,18 +140,10 @@ async def list_automations(request: Request, _identity: str = Depends(current_id
     # Live badge status is rendered by the orchestrator (only it can reach the
     # in-process ctx where each loop stashes its counts). Best-effort: if the
     # orchestrator is unreachable, retain unknown rather than inventing idle.
-    statuses: dict = {}
-    actionable_counts: dict = {}
-    maintenance_counts: dict = {}
-    orch = getattr(request.app.state, "sessions", None)
-    if orch is not None:
-        try:
-            overview = await orch.automation_overview()
-            statuses = overview.get("statuses") or {}
-            actionable_counts = overview.get("actionableCounts") or {}
-            maintenance_counts = overview.get("maintenanceCounts") or {}
-        except Exception:
-            statuses = {}
+    overview = await _overview(request)
+    statuses = overview.get("statuses") or {}
+    actionable_counts = overview.get("actionableCounts") or {}
+    maintenance_counts = overview.get("maintenanceCounts") or {}
     out = []
     for a in registry.all():
         row = await _row(db, a.id)
@@ -131,15 +151,8 @@ async def list_automations(request: Request, _identity: str = Depends(current_id
             "Runtime telemetry unavailable", level="unknown").to_dict())
         active_sessions = int(active_counts.get(a.id, 0))
         actionable_count = actionable_counts.get(a.id)
-        switched_off = not row.enabled or row.mode == "off"
-        # An origin with no control loop has nothing to pause.
-        paused = switched_off and not operator_triggered(a)
-        # A paused automation's decisions are PARKED, not waiting on the
-        # operator: they stay listed and actionable on its own page, but do not
-        # badge Delivery (#2936 — a disabled Session Feedback was 50 of 52).
-        parked_count = None if actionable_count is None else 0
-        if paused and actionable_count is not None:
-            actionable_count, parked_count = 0, actionable_count
+        switched_off, paused, actionable_count, parked_count = _park_rule(
+            a, row, actionable_count)
         # A previous scheduling/capacity wait no longer constrains a disabled
         # loop. Disabling never resolves an observed human decision, even when
         # its producer has no action provider or live session (e.g. a proposal).
@@ -238,8 +251,19 @@ async def _last_action(db, engine_ids: list[str]) -> dict | None:
             "automationId": event.automation_id}
 
 
+async def _needs_you(db, engine_ids: list[str], counts: dict) -> int | None:
+    """Sum of the engines' actionable counts (paused engines park theirs); ``None``
+    when no engine's count is known."""
+    known = [_park_rule(registry.get(i), await _row(db, i), counts.get(i))[2]
+             for i in engine_ids]
+    known = [n for n in known if n is not None]
+    return sum(known) if known else None
+
+
 @router.get("/jobs")
-async def list_jobs(_identity: str = Depends(current_identity), db=Depends(get_db)) -> list[dict]:
+async def list_jobs(request: Request, _identity: str = Depends(current_identity),
+                    db=Depends(get_db)) -> list[dict]:
+    counts = (await _overview(request)).get("actionableCounts") or {}
     out = []
     for state in job_states(await _engine_rows(db)):
         out.append({
@@ -257,6 +281,7 @@ async def list_jobs(_identity: str = Depends(current_identity), db=Depends(get_d
                 "rungs": {m: r.label for m, r in LADDERS[e.id].rungs.items()},
             } for e in state.engines],
             "lastAction": await _last_action(db, [e.id for e in state.engines]),
+            "needsYou": await _needs_you(db, [e.id for e in state.engines], counts),
         })
     return out
 
