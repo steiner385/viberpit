@@ -28,7 +28,9 @@ from server.automations.jobs import (
     job_states,
     plan_job,
     plan_recommended,
+    policy_caveats,
 )
+from server.automations.product_policy import load_policies
 from server.automations.registry import registry
 from server.automations.schedule import PRESETS, ScheduleError, next_runs, parse_schedule
 from server.db import get_db
@@ -36,6 +38,7 @@ from server.db.models import (
     INACTIVE_SESSION_STATUSES,
     Automation as AutomationRow,
     AutomationEvent,
+    Project,
     Session as DbSession,
     WorkItem,
 )
@@ -50,6 +53,8 @@ from server.pm.dispatch_trust import (
     bundled_gated_refs, gated_platforms, ignored_refs, untrusted_refs)
 from server.pm.refs import split_ref
 from server.sessions.global_cap import read_global_cap
+from server.config import get_settings
+from server.time_iso import iso_utc
 
 log = logging.getLogger(__name__)
 
@@ -247,31 +252,48 @@ async def _last_action(db, engine_ids: list[str]) -> dict | None:
         .order_by(AutomationEvent.ts.desc()).limit(1))).scalar_one_or_none()
     if event is None:
         return None
-    return {"text": event.summary, "at": event.ts.isoformat(),
+    return {"text": event.summary, "at": iso_utc(event.ts),
             "automationId": event.automation_id}
 
 
-async def _needs_you(db, engine_ids: list[str], counts: dict) -> int | None:
+def _needs_you(rows: dict[str, EngineRow], engine_ids: list[str], counts: dict) -> int | None:
     """Sum of the engines' actionable counts (paused engines park theirs); ``None``
-    when no engine's count is known."""
-    known = [_park_rule(registry.get(i), await _row(db, i), counts.get(i))[2]
+    when no engine's count is known. A missing row is what ``ensure_rows`` creates:
+    disabled."""
+    known = [_park_rule(registry.get(i), rows.get(i) or EngineRow(i, False, None),
+                        counts.get(i))[2]
              for i in engine_ids]
     known = [n for n in known if n is not None]
     return sum(known) if known else None
+
+
+async def _product_policies(db) -> tuple[list[dict], int]:
+    """``(live products' effective policies, products dispatching automatically)`` —
+    the two product facts the jobs list states, read once per request."""
+    policies = await load_policies(db)
+    live = set((await db.execute(
+        select(Project.slug).where(Project.onboarding_state == "live"))).scalars().all())
+    auto = sum(1 for p in policies.values() if p.get("dispatch") == "auto")
+    return [p for slug, p in policies.items() if slug in live], auto
 
 
 @router.get("/jobs")
 async def list_jobs(request: Request, _identity: str = Depends(current_identity),
                     db=Depends(get_db)) -> list[dict]:
     counts = (await _overview(request)).get("actionableCounts") or {}
+    rows = await _engine_rows(db)
+    live_policies, auto_dispatch = await _product_policies(db)
+    # The same kill switch the synthesizer acts under (``effective_tolerance``).
+    caveats = policy_caveats(rows, live_policies,
+                             autoresolve_enabled=bool(get_settings().gate_autoresolve_enabled))
     out = []
-    for state in job_states(await _engine_rows(db)):
+    for state in job_states(rows):
         out.append({
             "id": state.job.id, "label": state.job.label, "promise": state.job.promise,
             "rung": state.rung.label,
             "available": [r.label for r in state.available],
             "custom": state.custom,
-            "heldBack": state.held_back,
+            "heldBack": state.held_back + caveats.get(state.job, []),
             "engines": [{
                 "id": e.id, "name": e.name, "mode": e.mode, "rung": e.rung.label,
                 "recommendedMode": e.recommended_mode,
@@ -281,7 +303,12 @@ async def list_jobs(request: Request, _identity: str = Depends(current_identity)
                 "rungs": {m: r.label for m, r in LADDERS[e.id].rungs.items()},
             } for e in state.engines],
             "lastAction": await _last_action(db, [e.id for e in state.engines]),
-            "needsYou": await _needs_you(db, [e.id for e in state.engines], counts),
+            "needsYou": _needs_you(rows, [e.id for e in state.engines], counts),
+            # Keep work moving only (``None`` elsewhere): how many products the
+            # runner dispatches for without asking, so "issues get picked up" is
+            # said only when some product would be picked up.
+            "autoDispatchProducts":
+                auto_dispatch if state.job is Job.KEEP_WORK_MOVING else None,
         })
     return out
 

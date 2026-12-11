@@ -46,6 +46,8 @@ class ErrorTriage:
     description = ("Turns ViberPit's own warnings and errors — edge, daemon and "
                    "browser — into deduplicated backlog issues.")
     modes: tuple[str, ...] = ("off", "file")
+    #: An enabled row with no (or an unknown) mode runs this (``default_mode_of``).
+    default_mode = "file"
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY  # never spawns a session
     config_schema = [
         ConfigField(key="target_repo", essential=True, label="Target repository", type="string",

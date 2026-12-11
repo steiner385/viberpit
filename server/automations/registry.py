@@ -7,7 +7,8 @@ from viberpit import brand
 from server.db import db_session, is_in_memory_db
 from server.db.models import Automation as AutomationRow
 
-from .base import DEFAULT_WORK_CLASS, Automation, ConfigSchema, operator_triggered, work_class_of
+from .base import (
+    DEFAULT_WORK_CLASS, Automation, ConfigSchema, default_mode_of, operator_triggered, work_class_of)
 from .context import AutomationContext
 from .jobs import LADDERS, Job, Rung
 from .oversight import AutomationOversight, Relationship
@@ -52,15 +53,18 @@ class AutomationRegistry:
                 continue
             if set(metadata.mode_descriptions) != set(automation.modes):
                 raise ValueError(f"{automation.id!r}: oversight mode descriptions have drifted")
+            default = default_mode_of(automation)
+            if default is not None and (default == "off" or default not in automation.modes):
+                raise ValueError(f"{automation.id!r}: default mode {default!r} is not an active mode")
             if automation.modes:
-                self._validate_ladder(automation, metadata)
+                self._validate_ladder(automation)
             for relationship in metadata.relationships:
                 if relationship.target_id not in self._by_id:
                     raise ValueError(
                         f"{automation.id!r}: unknown relationship target {relationship.target_id!r}")
 
     @staticmethod
-    def _validate_ladder(automation: Automation, metadata: AutomationOversight) -> None:
+    def _validate_ladder(automation: Automation) -> None:
         """Every moded engine declares a rung for each mode, in mode order, with a recommended mode."""
         ladder = LADDERS.get(automation.id)
         if ladder is None:
@@ -71,8 +75,6 @@ class AutomationRegistry:
             raise ValueError(f"{automation.id!r}: ladder must map 'off' to Off")
         if ladder.recommended not in ladder.rungs:
             raise ValueError(f"{automation.id!r}: recommended mode is not a known mode")
-        if ladder.job is not metadata.job:
-            raise ValueError(f"{automation.id!r}: ladder job disagrees with oversight job")
 
     def all(self) -> list[Automation]:
         return list(self._by_id.values())

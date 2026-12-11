@@ -456,6 +456,8 @@ class NeedsYouHygiene:
                    "digest push per product, and samples each product's needs-you count "
                    "hourly.")
     modes: tuple[str, ...] = NEEDS_YOU_AUTOMATION_MODES
+    #: An enabled row with no (or an unknown) mode runs this (``default_mode_of``).
+    default_mode = "on"
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY
     config_schema: list = []
 
@@ -662,15 +664,12 @@ class NeedsYouHygieneLoop:
             return
         on = {p.slug for p in products if h.effective_mode(
             mode, str(p.policy.get("needs_you_automation", "off"))) != "off"}
-        sent = await dg.send_due_owner_digests(
+        await dg.send_due_owner_digests(
             now=now, products_on=on, escalations=self._digest.escalation_lines,
             view_loader=self._digest.load,
             notify=self._digest.notify, last_sent=self._digest.last_sent,
             record_sent=self._digest.record_sent, in_quiet_hours=self._digest.in_quiet_hours,
-            lock=self._digest.lock)
-        for slug in sent:
-            await self._ctx.emit("info", f"{slug}: sent the owner digest",
-                                 kind="hygiene_digest_sent", target=slug)
+            ctx=self._ctx, lock=self._digest.lock)
 
     async def _remind_evidence(self, products: list[h.ProductInputs], mode: str,
                                now: datetime) -> None:
@@ -696,7 +695,8 @@ class NeedsYouHygieneLoop:
                     continue
                 try:
                     await self._digest.notify(f"{p.slug}: evidence needed on {row.ref}",
-                                              why, slug=p.slug, url=row.url or dg.digest_path(p.slug))
+                                              why, slug=p.slug, url=row.url or dg.digest_path(p.slug),
+                                              automation=AUTOMATION_ID)
                 except Exception:
                     log.warning("needs_you_hygiene.evidence_remind_failed ref=%s", row.ref,
                                 exc_info=True)
@@ -742,7 +742,8 @@ class NeedsYouHygieneLoop:
                                      kind="hygiene_dry_run", target=row.ref)
                 continue
             try:
-                await self._digest.notify(title, body, slug=slug, url=row.url or "")
+                await self._digest.notify(title, body, slug=slug, url=row.url or "",
+                                          automation=AUTOMATION_ID)
                 await self._regressed_alerts.record_alerted(
                     row.ref, {"ref": row.ref, "slug": slug, "hours": hours})
             except Exception:

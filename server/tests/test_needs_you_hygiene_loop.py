@@ -387,6 +387,7 @@ class _Digest:
         self.last = dict(last or {})
         self.lines = dict(lines or {})
         self.sent: list[tuple[str, str, str, str]] = []
+        self.senders: list[str] = []
         self.recorded: list[tuple[str, dict]] = []
         self.lock = asyncio.Lock()
 
@@ -402,8 +403,9 @@ class _Digest:
     async def last_sent(self):
         return self.last
 
-    async def notify(self, title, body, *, slug, url):
+    async def notify(self, title, body, *, slug, url, automation):
         self.sent.append((title, body, slug, url))
+        self.senders.append(automation)
 
     async def record_sent(self, slug, detail):
         self.recorded.append((slug, detail))
@@ -428,7 +430,10 @@ async def test_the_digest_push_sends_one_summary_per_product_once_a_day():
     assert digest.sent == [("p: today's digest", "2 items need you — 1 has a recommendation",
                             "p", "/roadmap/p?tab=needs-you")]
     assert digest.recorded[0][1]["total"] == 2
-    assert "hygiene_digest_sent" in _kinds(t.ctx)
+    assert digest.senders == ["needs-you-hygiene"]
+    (sent,) = [kw for _, _, kw in t.ctx.events if kw.get("kind") == "owner_digest_sent"]
+    assert sent["detail"] == {"total": 2, "withRecommendation": 1}
+    assert "hygiene_digest_sent" not in _kinds(t.ctx)
     t.now = NOW + timedelta(hours=24)
     await t.loop.tick()
     assert len(digest.sent) == 2

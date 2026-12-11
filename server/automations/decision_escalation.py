@@ -168,6 +168,8 @@ class DecisionEscalation:
                    "through the notification rules — never a ping per item, never in quiet "
                    "hours. Never resolves a decision itself.")
     modes: tuple[str, ...] = ("off", "notify")
+    #: An enabled row with no (or an unknown) mode runs this (``default_mode_of``).
+    default_mode = "notify"
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY
     config_schema = [
         ConfigField(key="tick_min", label="Check every (minutes)", type="int", default=30, min=5),
@@ -315,17 +317,13 @@ class DecisionEscalationLoop:
         if d is None:
             return
         try:
-            sent = await dg.send_due_owner_digests(
+            await dg.send_due_owner_digests(
                 now=now, products_on=slugs, escalations=lambda: _ready(lines),
                 view_loader=d.load,
                 notify=d.notify, last_sent=d.last_sent, record_sent=d.record_sent,
-                in_quiet_hours=d.in_quiet_hours, lock=d.lock)
+                in_quiet_hours=d.in_quiet_hours, ctx=self._ctx, lock=d.lock)
         except Exception:
             log.warning("decision_escalation.owner_digest_failed", exc_info=True)
-            return
-        for slug in sent:
-            await self._ctx.emit("info", f"{slug}: sent the owner digest",
-                                 kind="owner_digest_sent", target=slug)
 
     async def actionable_items(self, limit: int = 50) -> list[ActionableItem]:
         return actionable_from(self._held, limit=limit)

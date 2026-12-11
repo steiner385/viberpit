@@ -26,7 +26,7 @@ from server.sdlc.gates import FRAMEWORK_EVIDENCE_UNREADABLE, auto_gate_record, e
 from server.sdlc.prompts import artifact_path
 from server.pm.materialize import MaterializedDirectly
 
-from .base import AutomationStatus, ConfigField
+from .base import AutomationStatus, ConfigField, default_mode_of
 from .context import observation_failed, publish_observation
 from .model_pick import AUTOMATION_MODEL_CHOICES
 from .engine_policy import EnginePolicy
@@ -101,15 +101,11 @@ class MaterializeAttempts:
         return self.budget >= MATERIALIZE_MAX_ATTEMPTS
 
 
-#: Modes the row could carry before spec 2026-09-14 D8 folded them into ``on``.
+#: Modes the row could carry before spec 2026-09-14 D8 folded them into ``on``. Read as
+#: ``on`` through ``SdlcSynthesizer.retired_modes`` (the loop and the job dial alike) and
+#: rewritten to ``on`` on the first tick (``_sdlc_synth_fold_stored_mode``). A stored
+#: ``off`` survives verbatim: it is a human's explicit park.
 LEGACY_SYNTH_MODES: tuple[str, ...] = ("propose", "auto")
-
-
-def fold_synth_mode(mode: str) -> str:
-    """ONE fold, shared by the read path (``_sdlc_synth_read_config``) and the
-    first-tick row rewrite (``_sdlc_synth_fold_stored_mode``). A stored ``off``
-    survives verbatim: it is a human's explicit park."""
-    return "on" if mode in LEGACY_SYNTH_MODES else mode
 
 
 #: The loop's tick interval; the orchestrator schedules with it and the API
@@ -123,9 +119,9 @@ async def read_synth_mode() -> tuple[str, dict]:
     defaults on any absent or invalid row so a bad config never spawns. THE reader:
     the orchestrator's loop seam and the SDLC API both call this."""
     from server.automations.config_store import read_automation_config
-    mode, config = await read_automation_config(
-        SdlcSynthesizer, modes=("on", "propose", "auto"), log_key="sdlc_synthesizer")
-    return fold_synth_mode(mode), config
+    return await read_automation_config(
+        SdlcSynthesizer, modes=("on",), default_mode=default_mode_of(SdlcSynthesizer),
+        log_key="sdlc_synthesizer")
 
 
 ListInitiatives = Callable[[], Awaitable[list[dict]]]
@@ -233,6 +229,7 @@ class SdlcSynthesizer:
     description = ("Carries initiatives intent→spec→plan as artifact PRs; resolves stage "
                    "gates under each product's risk tolerance.")
     modes: tuple[str, ...] = ("off", "on")
+    retired_modes: dict[str, str] = {m: "on" for m in LEGACY_SYNTH_MODES}
     # Audited engine ceiling (Phase 7, Task 7.3; widened by #1266). Same gate and
     # same evidence as sdlc-intake — the offline suite in
     # `server/tests/test_sdlc_codex_acceptance.py` plus the live intent → spec →

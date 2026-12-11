@@ -489,13 +489,14 @@ def test_automation_contract():
     assert a.modes == ("off", "on")
 
 
-def test_fold_synth_mode_maps_legacy_modes_to_on():
-    from server.automations.sdlc_synthesizer import LEGACY_SYNTH_MODES, fold_synth_mode
+def test_legacy_modes_are_retired_to_on():
+    from server.automations.base import retired_modes_of
+    from server.automations.sdlc_synthesizer import LEGACY_SYNTH_MODES, SdlcSynthesizer
     assert LEGACY_SYNTH_MODES == ("propose", "auto")
-    assert fold_synth_mode("propose") == "on"
-    assert fold_synth_mode("auto") == "on"
-    assert fold_synth_mode("on") == "on"
-    assert fold_synth_mode("off") == "off"      # a human's explicit park survives
+    retired = retired_modes_of(SdlcSynthesizer)
+    assert retired == {"propose": "on", "auto": "on"}
+    assert "off" not in retired                 # a human's explicit park survives
+
 
 @pytest.mark.asyncio
 async def test_observation_reports_gate_then_real_zero_and_failure():

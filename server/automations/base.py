@@ -263,6 +263,19 @@ def retired_modes_of(automation: Any) -> dict[str, str]:
     return dict(getattr(automation, "retired_modes", None) or {})
 
 
+def default_mode_of(automation: Any) -> str | None:
+    """The mode an ENABLED row with no stored mode (or an unknown one) runs in, or
+    ``None`` when such a row runs ``off``.
+
+    Declared once per engine as an optional ``default_mode`` class attribute (two-mode
+    engines whose toggle enables the row with ``mode`` left NULL, and the few loops
+    that fall back to their least invasive mode). Every reader goes through here: each
+    loop passes it to ``read_automation_config`` and the job dial's ``stored_mode``
+    reads it, so a dial can never show a NULL row at a mode its loop does not run.
+    """
+    return getattr(automation, "default_mode", None)
+
+
 def operator_triggered(automation: Any) -> bool:
     """Whether *automation* has no control loop — see ``Automation.modes``.
 

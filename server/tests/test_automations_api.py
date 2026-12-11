@@ -729,7 +729,8 @@ def test_jobs_last_action_is_the_newest_info_or_warn_event():
                    if j["id"] == "prs")
         assert prs["lastAction"]["text"] == "newest"
         assert prs["lastAction"]["automationId"] == "cicd-doctor"
-        assert prs["lastAction"]["at"]
+        # An explicit UTC offset (``iso_utc``): a bare naive isoformat reads as local time.
+        assert prs["lastAction"]["at"].endswith("+00:00")
 
 
 def test_set_job_dry_run_writes_nothing():
@@ -826,3 +827,46 @@ def test_patch_mode_change_is_audited_with_its_before_value():
         audits = [a for a in _audit_rows(c, "automation.config") if a["id"] == "pr-doctor"]
         assert len(audits) == 1
         assert audits[0]["mode"] == {"before": None, "after": "propose"}
+
+
+def _seed_products(c, products: list[tuple[str, str, dict]]) -> None:
+    async def _seed():
+        from server.db import db_session
+        from server.db.models import Project
+        async with db_session() as db:
+            for slug, state, policy in products:
+                db.add(Project(slug=slug, name=slug, onboarding_state=state,
+                               automation_policy=policy))
+    c.portal.call(_seed)
+
+
+def test_jobs_held_back_carries_the_cautious_caveats_for_live_products():
+    with _client() as c:
+        c.post("/api/automations/jobs/board", json={"level": "Act"}, headers=H)
+        c.post("/api/automations/jobs/plan", json={"level": "Act"}, headers=H)
+        _seed_products(c, [("bold-one", "live", {"risk_tolerance": "bold"}),
+                           # Not live yet: its cautious default says nothing.
+                           ("new-one", "registered", None)])
+        jobs = {j["id"]: j for j in c.get("/api/automations/jobs", headers=H).json()}
+        assert "cautious products: board tidying is recommended, not applied" \
+            not in jobs["board"]["heldBack"]
+        assert "cautious products: every spec and plan gate waits for you" \
+            not in jobs["plan"]["heldBack"]
+        _seed_products(c, [("careful", "live", {"risk_tolerance": "cautious"})])
+        jobs = {j["id"]: j for j in c.get("/api/automations/jobs", headers=H).json()}
+        assert jobs["board"]["heldBack"][-1] == \
+            "cautious products: board tidying is recommended, not applied"
+        assert jobs["plan"]["heldBack"][-1] == \
+            "cautious products: every spec and plan gate waits for you"
+
+
+def test_jobs_report_how_many_products_dispatch_automatically():
+    with _client() as c:
+        jobs = {j["id"]: j for j in c.get("/api/automations/jobs", headers=H).json()}
+        assert jobs["work"]["autoDispatchProducts"] == 0
+        assert jobs["prs"]["autoDispatchProducts"] is None
+        _seed_products(c, [("a", "live", {"dispatch": "auto"}),
+                           ("b", "live", {"dispatch": "propose"}),
+                           ("c", "live", None)])
+        jobs = {j["id"]: j for j in c.get("/api/automations/jobs", headers=H).json()}
+        assert jobs["work"]["autoDispatchProducts"] == 1

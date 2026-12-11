@@ -272,7 +272,8 @@ async def test_the_daily_owner_digest_never_replaces_the_urgent_alert(db, sink, 
     q = orch.subscribe_events()
     await orch._decision_escalation_notify("kd: 2 held", "b", slug="kd", url="/roadmap")
     await orch._owner_digest_notify("kd: today's digest", "b", slug="kd",
-                                    url="/roadmap/kd?tab=needs-you")
+                                    url="/roadmap/kd?tab=needs-you",
+                                    automation="decision-escalation")
     alert, digest = _of_kind(_frames(q), "decision_needed")
     assert alert["tag"] == "decision:product:kd"
     assert digest["tag"] == "decision:product:kd:digest"

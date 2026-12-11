@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .base import default_mode_of
 from .capacity_apply import apply_fleet_plan
 from .capacity_store import live_plan
 from .config_store import read_automation_config
@@ -32,7 +33,8 @@ async def read_runner_config(*, plan: dict | None | Any = UNSET,
     from .backlog_runner import BacklogRunner
 
     mode, config = await read_automation_config(
-        BacklogRunner, modes=RUNNER_MODES, default_mode="on", log_key="backlog_runner")
+        BacklogRunner, modes=RUNNER_MODES, default_mode=default_mode_of(BacklogRunner),
+        log_key="backlog_runner")
     if apply_plan:
         config = apply_fleet_plan(config, await live_plan() if plan is UNSET else plan)
     return mode, config

@@ -89,8 +89,11 @@ def test_enabled_null_mode_two_mode_engine_reads_active():
     assert stored_mode('backlog-runner', EngineRow('backlog-runner', True, None)) == 'on'
 
 
-def test_null_mode_on_a_multi_mode_engine_and_disabled_rows_read_off():
-    assert stored_mode('pr-doctor', EngineRow('pr-doctor', True, None)) == 'off'
+def test_null_mode_reads_the_declared_default_else_off_and_disabled_rows_read_off():
+    # PR Doctor's loop runs a NULL row as ``propose``; gh-reconcile declares no
+    # default, so its NULL row never reaches ``apply``.
+    assert stored_mode('pr-doctor', EngineRow('pr-doctor', True, None)) == 'propose'
+    assert stored_mode('gh-reconcile', EngineRow('gh-reconcile', True, None)) == 'off'
     assert stored_mode('pr-doctor', EngineRow('pr-doctor', False, 'auto')) == 'off'
 
 
@@ -190,3 +193,186 @@ def test_no_essential_field_is_deprecated():
         for f in a.config_schema:
             if f.essential:
                 assert not f.deprecated, f"{a.id}.{f.key}"
+
+
+# --- NULL-mode resolution: one declaration, read by the loops and the dial ---------
+
+def _bare_orch():
+    import server.sessions.orchestrator as orch_mod
+    orch = orch_mod.SessionOrchestrator.__new__(orch_mod.SessionOrchestrator)
+    orch._draining = False
+    return orch
+
+
+async def _pr_doctor_mode(orch) -> str:
+    # PR Doctor's loop gates on ``enabled`` and reads its mode through this seam.
+    return await orch._pr_autofix_mode()
+
+
+async def _runner_mode(_orch) -> str:
+    from server.automations.runner_config import read_runner_config
+    return (await read_runner_config(apply_plan=False))[0]
+
+
+async def _milestones_mode(_orch) -> str:
+    from server.automations.milestones_refresh import read_config
+    return (await read_config())[0]
+
+
+async def _synth_mode(_orch) -> str:
+    from server.automations.sdlc_synthesizer import read_synth_mode
+    return (await read_synth_mode())[0]
+
+
+def _seam(name: str):
+    async def read(orch) -> str:
+        return (await getattr(orch, name)())[0]
+    return read
+
+
+#: Each engine's loop-side mode reader — what the loop itself would run in.
+LOOP_MODE_READERS = {
+    'backlog-runner': _runner_mode,
+    'capacity-governor': _seam('_capacity_governor_read_config'),
+    'decision-escalation': _seam('_decision_escalation_read_config'),
+    'pr-doctor': _pr_doctor_mode,
+    'cicd-doctor': _seam('_cicd_read_config'),
+    'deploy-monitor': _seam('_deploy_monitor_read_config'),
+    'autopilot': _seam('_autopilot_read_config'),
+    'archive-audit': _seam('_archaudit_read_config'),
+    'pm-sync': _seam('_pm_sync_read_config'),
+    'gh-reconcile': _seam('_gh_reconcile_read_config'),
+    'needs-you-hygiene': _seam('_needs_you_hygiene_read_config'),
+    'milestones-refresh': _milestones_mode,
+    'pm-triage': _seam('_pm_triage_read_config'),
+    'sdlc-intake': _seam('_sdlc_intake_read_config'),
+    'sdlc-synthesizer': _synth_mode,
+    'control-band-monitor': _seam('_control_band_read_config'),
+    'error-triage': _seam('_error_triage_read_config'),
+    'session-feedback': _seam('_session_feedback_read_config'),
+}
+
+
+def test_every_laddered_engine_has_a_loop_reader():
+    assert set(LOOP_MODE_READERS) == set(LADDERS)
+
+
+@pytest.mark.parametrize('automation_id', sorted(LADDERS))
+@pytest.mark.parametrize('mode', [None, 'nonsense'])
+def test_stored_mode_of_an_enabled_row_reads_what_its_loop_runs(
+        automation_id, mode, isolated_db):
+    """The dial and the loop resolve an enabled row with no (or an unknown) mode
+    the same way, because both read the engine's one ``default_mode``."""
+    import asyncio
+
+    from sqlalchemy import update
+
+    from server.db import db_session
+    from server.db.models import Automation
+
+    async def run() -> str:
+        await registry.ensure_rows()
+        async with db_session() as db:
+            await db.execute(update(Automation).where(Automation.id == automation_id)
+                             .values(enabled=True, mode=mode))
+        return await LOOP_MODE_READERS[automation_id](_bare_orch())
+
+    loop_mode = asyncio.run(run())
+    assert stored_mode(automation_id, EngineRow(automation_id, True, mode)) == loop_mode
+
+
+def test_default_mode_must_be_an_active_mode():
+    class Fake:
+        id = 'fake-default'
+        modes = ('off', 'on')
+        default_mode = 'off'
+
+    local = AutomationRegistry()
+    local.register(Fake(),  # type: ignore[arg-type]
+                   oversight=AutomationOversight(
+                       Job.PLAN_AHEAD, 'Nothing.', {'off': 'Off.', 'on': 'On.'}))
+    with pytest.raises(ValueError, match="fake-default.*default mode"):
+        local.validate_oversight()
+
+
+def test_synthesizer_legacy_modes_read_as_on():
+    from server.automations.base import retired_modes_of
+    assert retired_modes_of(registry.get('sdlc-synthesizer')) == {'propose': 'on', 'auto': 'on'}
+    for legacy in ('propose', 'auto'):
+        assert stored_mode('sdlc-synthesizer',
+                           EngineRow('sdlc-synthesizer', True, legacy)) == 'on'
+
+
+# --- Every rung a dial offers reads back after the dial writes it (T3 guard) -------
+
+def _apply(rows: dict[str, EngineRow], changes) -> dict[str, EngineRow]:
+    out = dict(rows)
+    for c in changes:
+        out[c.id] = EngineRow(c.id, c.after_enabled, c.after_mode)
+    return out
+
+
+def _all_recommended() -> dict[str, EngineRow]:
+    return {i: EngineRow(i, True, ladder.recommended) for i, ladder in LADDERS.items()}
+
+
+@pytest.mark.parametrize('start', ['all_off', 'all_recommended'])
+@pytest.mark.parametrize('job', list(Job), ids=lambda j: j.id)
+def test_every_available_rung_reads_back_after_plan_job(job, start):
+    base = _rows() if start == 'all_off' else _all_recommended()
+    for rung in _state(job, base).available:
+        after = _apply(base, plan_job(job, rung, base))
+        assert _state(job, after).rung is rung, (job.id, rung.label)
+
+
+def test_job_membership_is_declared_once_on_the_oversight():
+    from dataclasses import fields
+
+    from server.automations.jobs import Ladder
+    assert 'job' not in {f.name for f in fields(Ladder)}
+
+
+# --- Risk-tolerance caveats on the held-back line (final review item 2) ------------
+
+from server.automations.jobs import (  # noqa: E402
+    CAUTIOUS_BOARD, CAUTIOUS_PLAN, policy_caveats)
+
+
+def _policy(**over) -> dict:
+    from server.automations.product_policy import effective_policy
+    return effective_policy(over)
+
+
+def test_hygiene_on_and_a_cautious_product_adds_the_board_caveat():
+    rows = _rows(needs_you_hygiene='on')
+    assert policy_caveats(rows, [_policy(risk_tolerance='cautious')],
+                          autoresolve_enabled=True) == {Job.BOARD_IN_SYNC: [CAUTIOUS_BOARD]}
+    assert CAUTIOUS_BOARD == 'cautious products: board tidying is recommended, not applied'
+
+
+def test_no_board_caveat_when_hygiene_is_not_on_for_the_cautious_product():
+    cautious = _policy(risk_tolerance='cautious')
+    assert policy_caveats(_rows(needs_you_hygiene='dry_run'), [cautious],
+                          autoresolve_enabled=True) == {}
+    # The product's own needs_you_automation lowers hygiene's effective mode.
+    assert policy_caveats(_rows(needs_you_hygiene='on'),
+                          [_policy(risk_tolerance='cautious', needs_you_automation='dry_run')],
+                          autoresolve_enabled=True) == {}
+    assert policy_caveats(_rows(needs_you_hygiene='on'), [_policy(risk_tolerance='bold')],
+                          autoresolve_enabled=True) == {}
+    assert policy_caveats(_rows(needs_you_hygiene='on'), [], autoresolve_enabled=True) == {}
+
+
+def test_synthesizer_on_and_a_cautious_product_adds_the_plan_caveat():
+    rows = _rows(sdlc_synthesizer='on')
+    assert policy_caveats(rows, [_policy(risk_tolerance='balanced'),
+                                 _policy(risk_tolerance='cautious')],
+                          autoresolve_enabled=True) == {Job.PLAN_AHEAD: [CAUTIOUS_PLAN]}
+    assert CAUTIOUS_PLAN == 'cautious products: every spec and plan gate waits for you'
+    assert policy_caveats(rows, [_policy(risk_tolerance='balanced')],
+                          autoresolve_enabled=True) == {}
+    # With the gate kill switch off every product acts as cautious.
+    assert policy_caveats(rows, [_policy(risk_tolerance='bold')],
+                          autoresolve_enabled=False) == {Job.PLAN_AHEAD: [CAUTIOUS_PLAN]}
+    assert policy_caveats(_rows(), [_policy(risk_tolerance='cautious')],
+                          autoresolve_enabled=True) == {}

@@ -86,6 +86,8 @@ class CicdDoctor:
                    "stability and graduation, workflow waste, systemic merge-queue reds "
                    "and a red default branch.")
     modes: tuple[str, ...] = ("off", "propose", "correct")
+    #: An enabled row with no (or an unknown) mode runs this (``default_mode_of``).
+    default_mode = "propose"
     # Audited engine ceiling (Phase 7, Task 7.1). This origin has no Codex
     # acceptance evidence, so it launches Claude only. Widening it is a
     # reviewable one-line change gated on its acceptance suite passing.

@@ -420,6 +420,16 @@ def digest_path(slug: str) -> str:
     return f"/roadmap/{slug}?tab=needs-you"
 
 
+class DigestSender(Protocol):
+    """The loop sending the digest: its id attributes the push (so muting one engine
+    never drops a digest the other sent) and its activity log records the send."""
+    automation_id: str
+
+    async def emit(self, level: str, summary: str, *, kind: str | None = None,
+                   target: str | None = None, session_id: str | None = None,
+                   detail: dict | None = None) -> None: ...
+
+
 class OwnerDigestSeams(Protocol):
     """What the daily owner digest push needs from the orchestrator — ONE instance,
     shared by Needs-you Hygiene and Decision Escalation, so both send through one
@@ -431,7 +441,8 @@ class OwnerDigestSeams(Protocol):
     async def in_quiet_hours(self, now: datetime) -> bool: ...
     async def load(self) -> dict: ...
     async def last_sent(self) -> dict[str, datetime]: ...
-    async def notify(self, title: str, body: str, *, slug: str, url: str) -> None: ...
+    async def notify(self, title: str, body: str, *, slug: str, url: str,
+                     automation: str) -> None: ...
     async def record_sent(self, slug: str, detail: dict) -> None: ...
     async def escalation_lines(self) -> dict[str, str]: ...
 
@@ -452,6 +463,7 @@ async def send_due_owner_digests(*, now: datetime, products_on: Iterable[str],
                                  last_sent: Callable[[], Awaitable[Mapping[str, datetime]]],
                                  record_sent: Callable[[str, dict], Awaitable[None]],
                                  in_quiet_hours: Callable[[datetime], Awaitable[bool]],
+                                 ctx: DigestSender,
                                  lock: asyncio.Lock | None = None) -> list[str]:
     """Send the one daily owner digest (automation-jobs spec §9.1) for every product
     in *products_on* — hygiene's ``needs_you_automation`` not off, or Decision
@@ -461,8 +473,11 @@ async def send_due_owner_digests(*, now: datetime, products_on: Iterable[str],
     sends it). *escalations* is called only once a send is due — Decision
     Escalation's lines are a read-model load, computed live so a restart never
     drops them; if it fails, the digest still goes out without them (one WARNING),
-    so one engine's fault never silences the other's content. A failed push
-    records nothing and is retried next tick.
+    so one engine's fault never silences the other's content. A failed composition
+    (*view_loader*) sends nothing this tick and is this function's one WARNING — the
+    calling loop does not log it again. A failed push records nothing and is
+    retried next tick. Each push is attributed to *ctx* (the sending loop) and
+    recorded as its ``owner_digest_sent`` event.
     Answers the slugs sent."""
     on = set(products_on)
     if not on:
@@ -481,7 +496,11 @@ async def send_due_owner_digests(*, now: datetime, products_on: Iterable[str],
             # other engine's digest. Sent without the lines; the next day's has them.
             log.warning("owner_digest.escalation_lines_failed", exc_info=True)
             lines = {}
-        view = await view_loader()
+        try:
+            view = await view_loader()
+        except Exception:
+            log.warning("owner_digest.view_load_failed", exc_info=True)
+            return []
         items_by_slug = {p.get("slug"): list(p.get("items") or ())
                          for p in view.get("products") or ()}
         sent: list[str] = []
@@ -493,12 +512,15 @@ async def send_due_owner_digests(*, now: datetime, products_on: Iterable[str],
             with_rec = sum(1 for i in items if i.get("recommendation"))
             title, body = owner_digest_text(slug, len(items), with_rec, line)
             try:
-                await notify(title, body, slug=slug, url=digest_path(slug))
+                await notify(title, body, slug=slug, url=digest_path(slug),
+                             automation=ctx.automation_id)
                 await record_sent(slug, {"slug": slug, "total": len(items),
                                          "withRecommendation": with_rec, "escalation": line,
                                          "ids": [i.get("id") for i in items][:50]})
             except Exception:
                 log.warning("owner_digest.digest_send_failed slug=%s", slug, exc_info=True)
                 continue
+            await ctx.emit("info", f"{slug}: sent the owner digest", kind="owner_digest_sent",
+                           target=slug, detail={"total": len(items), "withRecommendation": with_rec})
             sent.append(slug)
         return sent

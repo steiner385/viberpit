@@ -173,6 +173,7 @@ class _OwnerDigest:
         self.view, self.quiet, self.now = view, quiet, now
         self.last: dict = {}
         self.sent: list[tuple[str, str, str]] = []
+        self.senders: list[str] = []
         self.lock = asyncio.Lock()
 
     async def in_quiet_hours(self, now):
@@ -184,8 +185,9 @@ class _OwnerDigest:
     async def last_sent(self):
         return dict(self.last)
 
-    async def notify(self, title, body, *, slug, url):
+    async def notify(self, title, body, *, slug, url, automation):
         self.sent.append((title, body, slug))
+        self.senders.append(automation)
 
     async def record_sent(self, slug, detail):
         self.last[slug] = self.now
@@ -215,6 +217,7 @@ def test_escalation_on_sends_the_daily_owner_digest_with_its_line():
     asyncio.run(loop.tick())
     ((title, body, slug),) = d.sent
     assert (title, slug) == ("kindash: today's digest", "kindash")
+    assert d.senders == ["decision-escalation"], "attributed to the loop that sent it"
     assert body == ("1 item needs you — 0 have a recommendation\n"
                     "1 held (1 decision), 0 dispatchable — why: starving")
 
@@ -280,3 +283,19 @@ def test_both_loops_on_one_day_send_one_digest_per_product():
     assert sorted(slug for _t, _b, slug in d.sent) == ["kindash", "other"]
     kindash = next(b for _t, b, s in d.sent if s == "kindash")
     assert kindash.endswith("why: starving")
+
+
+def test_a_failed_digest_view_is_warned_once_not_again_by_the_loop(caplog):
+    """The shared sender owns the WARNING for a failed composition; the loop around it
+    does not file the same cause a second time."""
+    import logging
+    f = Fakes([_esc("kindash", held=[_item("o/k#1")])])
+    d = _OwnerDigest(_VIEW)
+
+    async def boom():
+        raise RuntimeError("map read failed")
+    d.load = boom  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(_with_digest(f, d).tick())
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings == ["owner_digest.view_load_failed"]
