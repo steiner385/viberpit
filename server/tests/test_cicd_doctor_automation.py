@@ -107,3 +107,13 @@ def test_status_reports_a_red_default_branch():
     st = d.status(ctx)
     assert "1 red default branch(es)" in st.text and st.level == "active"
     assert st.counts["main_red"] == 1
+
+
+def test_status_reports_red_scheduled_workflows():
+    d = CicdDoctor()
+    ctx = SimpleNamespace(cicd_systemic_counts={"incidents": 0, "braked": 0, "thrash": False,
+                                                "alarms": 0, "main_red": 0,
+                                                "scheduled_red": 2})
+    st = d.status(ctx)
+    assert "2 red scheduled workflow(s)" in st.text and st.level == "active"
+    assert st.counts["scheduled_red"] == 2

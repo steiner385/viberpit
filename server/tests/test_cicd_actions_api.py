@@ -383,6 +383,18 @@ def test_list_recent_runs_carries_the_run_attempt():
     actions_api._JOB_CACHE.clear()
 
 
+def test_list_recent_runs_carries_the_workflow_name():
+    """#3745: the scheduled-red finding names the workflow; a run without one is ""."""
+    from server.github import actions_api
+    actions_api._JOB_CACHE.clear()
+    named = {**_wf_run(1, "completed"), "name": "Nightly build"}
+    run = _recent_runner([], [named, _wf_run(2, "completed")], {1: [_JOB], 2: [_JOB]})
+    out = actions_api.list_recent_runs("o/r", event="schedule", since_ts=1_790_000_000.0,
+                                       run=run)
+    assert [r.workflow_name for r in out] == ["Nightly build", ""]
+    actions_api._JOB_CACHE.clear()
+
+
 def test_repo_ci_meta_strict_raises_instead_of_guessing_master():
     import pytest
     from server.github.actions_api import repo_ci_meta
