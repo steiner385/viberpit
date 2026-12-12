@@ -60,3 +60,25 @@ def test_false_when_the_branch_exists_nowhere(tmp_path):
     assert worktrees.ensure_local_branch(str(clone), "nope") is False
     assert worktrees.ensure_local_branch(str(clone), "-flag") is False
     assert worktrees.ensure_local_branch(str(tmp_path / "not-a-repo"), "feat") is False
+
+
+# ── branch_on_remote: the adoption pass's "can another host rebuild this tree?" ──────
+
+def test_branch_on_remote_answers_from_the_remote_without_a_clone(tmp_path):
+    _clone_with_remote_only_branch(tmp_path)
+    origin = str(tmp_path / "origin.git")
+    assert worktrees.branch_on_remote(origin, "feat") is True
+    assert worktrees.branch_on_remote(origin, "main") is True
+    # A branch only ever committed locally (never pushed) is not there.
+    assert worktrees.branch_on_remote(origin, "never-pushed") is False
+
+
+def test_branch_on_remote_raises_when_the_remote_cannot_answer(tmp_path):
+    import pytest
+    with pytest.raises(worktrees.RemoteUnreadable):
+        worktrees.branch_on_remote(str(tmp_path / "no-such-remote.git"), "feat")
+
+
+def test_branch_on_remote_refuses_an_option_shaped_branch(tmp_path):
+    _clone_with_remote_only_branch(tmp_path)
+    assert worktrees.branch_on_remote(str(tmp_path / "origin.git"), "--upload-pack=x") is False

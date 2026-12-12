@@ -59,7 +59,8 @@ function describeEvent(e: SessionTimelineEvent): string {
   }
   if (e.kind === 'moved_host') {
     // FR-204: how the new host took it — resumed from its transcript, started over
-    // with a continuity prompt, queued for a slot, left for its next prompt, or failed.
+    // with a continuity prompt, queued for a slot, left for its next prompt, failed,
+    // or handed back to the host whose disk has its worktree.
     const from = str(d.from)
     const to = str(d.to)
     const where = from && to ? ` from ${from} to ${to}` : to ? ` to ${to}` : ''
@@ -69,6 +70,7 @@ function describeEvent(e: SessionTimelineEvent): string {
       queued: 'waiting for a slot there',
       deferred: 'resumes on its next prompt',
       failed: 'could not be resumed there',
+      handed_back: 'its worktree is only there — handed back',
     }
     const resume = str(d.resume)
     const outcome = resume ? how[resume] ?? resume : null

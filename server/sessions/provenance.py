@@ -57,11 +57,14 @@ AUTO_RESUMED = "auto_resumed"
 INTERRUPTED = "interrupted"
 INTERRUPTED_HOST_LOST = "host_lost"
 #: The session now runs on a different fleet host (FR-204). detail: ``{from, to,
-#: reason, resume}`` — ``reason`` is ``host_lost`` for an adoption; ``resume`` says how
-#: the new host took it: ``transcript`` (the conversation resumed from its transcript),
-#: ``fresh`` (no transcript was reachable; a new conversation with a continuity
-#: prompt), ``queued`` (the host was at capacity; it starts when a slot frees),
-#: ``deferred`` (a resting session; it resumes on its next prompt) or ``failed``.
+#: reason, resume}`` — ``reason`` is ``host_lost`` for an adoption, or
+#: ``worktree_unavailable`` for a hand-back (the adopting host could not open the
+#: session's worktree and returned it, and the source's pickup of that return);
+#: ``resume`` says how the new host took it: ``transcript`` (the conversation resumed
+#: from its transcript), ``fresh`` (no transcript was reachable; a new conversation
+#: with a continuity prompt), ``queued`` (the host was at capacity; it starts when a
+#: slot frees), ``deferred`` (a resting session; it resumes on its next prompt),
+#: ``failed``, or ``handed_back`` (the return itself).
 MOVED_HOST = "moved_host"
 
 KINDS = frozenset({SPAWN_FAILED, AUTO_ARCHIVED, ROTATED_ACCOUNT, HOLD_LOST, DELETE_RETRY,

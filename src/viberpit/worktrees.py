@@ -1552,6 +1552,28 @@ def recreate_worktree(repo_path: str, path: str, branch: str, *,
     return True
 
 
+class RemoteUnreadable(RuntimeError):
+    """``git ls-remote`` could not answer (network, auth): neither present nor absent."""
+
+
+def branch_on_remote(url: str, branch: str) -> bool:
+    """Does ``refs/heads/<branch>`` exist on the remote at *url*? Asks the remote
+    directly (``ls-remote``), so no local clone is needed — the dead-host adoption pass
+    asks it on the primary about a branch only the dead host ever checked out.
+
+    Raises :class:`RemoteUnreadable` when the remote did not answer; the caller decides
+    which way an unknown answer falls."""
+    if not branch or branch.startswith("-"):
+        return False
+    r = _run(["git", "ls-remote", "--exit-code", "--heads", url, f"refs/heads/{branch}"],
+             env=git_env_for_remote(url))
+    if r.returncode == 0:
+        return True
+    if r.returncode == 2:      # --exit-code: the remote answered, no matching ref
+        return False
+    raise RemoteUnreadable(f"ls-remote {url} failed ({r.returncode}): {r.stderr.strip()}")
+
+
 def ensure_local_branch(repo_path: str, branch: str) -> bool:
     """Make ``refs/heads/<branch>`` exist in the clone at *repo_path*, for a worktree
     recreation on a host that never checked the branch out (``recreate_worktree``
