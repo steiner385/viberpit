@@ -89,3 +89,36 @@ No double-up: when a live merge-queue systemic incident (or one cleared within
 | `main_red_detect` | `true` | Watch the default-branch tip. Off: no new episodes; an open finding still resolves when the tip goes green. |
 | `main_red_dispatch_fix` | `true` | `correct` mode: dispatch one fix-forward session per red episode. |
 | `main_red_grace_min` | `15` | Minimum minutes the tip must stay red (and past its re-run) before it becomes a finding. |
+
+## Red scheduled and other non-PR workflows
+
+Nightly builds (`schedule`), manual runs (`workflow_dispatch`) and other non-PR runs are
+seen by neither PR Doctor nor the checks above. Each tick the Doctor reads the last 8 days
+of runs for the watched events in every managed repo (#3745,
+`server/automations/cicd/scheduled_red.py`) and judges each workflow, per branch, by its
+latest conclusive run. Cancelled and skipped runs are ignored.
+
+1. **Suspect.** The workflow's latest conclusive run failed. In `correct` mode the
+   Doctor re-runs that run's failed jobs once.
+2. **Confirm.** The episode is confirmed once the workflow is still red after the re-run
+   and `scheduled_red_grace_min` has passed. It is keyed by the first red run, so later
+   red runs of the same workflow join it and raise its consecutive-red count. The Doctor
+   records one `scheduled_red` finding (workflow, latest and first red run, failing jobs,
+   consecutive-red count, commit) and files one issue labeled `ci-doctor` +
+   `ci-scheduled-red` (when `file_issues` is on).
+3. **Fix (`correct` only).** With `scheduled_red_dispatch_fix` on, the Doctor dispatches
+   one investigate-and-fix session per episode. It counts toward
+   `systemic_max_fix_sessions_per_day`, the same per-repo daily cap that systemic and
+   main-red use.
+4. **Resolve.** The next green run of the workflow resolves the finding and closes the
+   issue. If the workflow goes green before the episode is confirmed (a flake, or a
+   quick fix), the episode is dropped and leaves nothing behind. A later red starts a
+   new episode with a new issue.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `scheduled_red_detect` | `true` | Watch non-PR runs. When off, no new episodes open, but an open finding still resolves on a green run. |
+| `scheduled_red_dispatch_fix` | `true` | `correct` mode: dispatch one fix session per red workflow episode. |
+| `scheduled_red_events` | `schedule,workflow_dispatch` | Comma-separated events to watch, e.g. add `repository_dispatch` or `push`. `push` counts only on non-default branches, because the default branch belongs to the main-red check. |
+| `scheduled_red_workflows` | *(empty = all)* | Regex on the workflow name. Only matching workflows open episodes. An invalid regex matches none. |
+| `scheduled_red_grace_min` | `15` | Minimum minutes a workflow must stay red (and past its re-run) before it becomes a finding. |

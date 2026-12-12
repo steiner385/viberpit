@@ -2250,6 +2250,7 @@ class SessionOrchestrator:
             clock=time.time,
             # Red default branch (#3667): the tip's branch + required checks, the
             # one-shot flake re-run, and the main_red rows in the doctor's CiFinding store.
+            # The same re-run and finding seams serve scheduled_red (#3745).
             fetch_repo_meta=lambda repo: asyncio.to_thread(
                 actions_api.repo_ci_meta, repo, strict=True),
             rerun_failed=lambda repo, run_id: asyncio.to_thread(
@@ -18514,18 +18515,23 @@ class SessionOrchestrator:
             gitrepos.ensure_clone, await self._effective_repo_root(), repo,
             f"https://github.com/{repo}.git")
         main_red = "#main-red:" in origin_ref
-        choice = await self._resolve_spawn_model(
-            engine, account, config,
-            f"fix forward a red default branch in {repo}" if main_red
-            else f"fix a systemic CI red blocking the {repo} merge queue")
+        scheduled_red = "#scheduled-red:" in origin_ref
+        task, name = (
+            (f"fix forward a red default branch in {repo}", f"fix red default branch {repo}")
+            if main_red else
+            (f"fix a failing scheduled workflow in {repo}", f"fix red workflow {repo}")
+            if scheduled_red else
+            (f"fix a systemic CI red blocking the {repo} merge queue",
+             f"fix systemic red {repo}"))
+        choice = await self._resolve_spawn_model(engine, account, config, task)
         rec, created = await ctx.spawn_or_join_session(
             origin_ref=origin_ref, dedupe_key=origin_ref, repo=repo, cwd=cwd,
-            account=account, engine=engine,
-            name=f"fix red default branch {repo}" if main_red else f"fix systemic red {repo}",
+            account=account, engine=engine, name=name,
             initial_prompt=prompt, model=choice.model,
             reasoning_effort=choice.reasoning_effort,
-            detail={"automation": "cicd-doctor", "systemic": not main_red,
-                    "main_red": main_red, "engine": engine.value,
+            detail={"automation": "cicd-doctor",
+                    "systemic": not (main_red or scheduled_red), "main_red": main_red,
+                    "scheduled_red": scheduled_red, "engine": engine.value,
                     **choice.detail})
         return (str(rec.id), bool(created)) if rec is not None else None
 

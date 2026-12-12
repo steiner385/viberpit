@@ -6,6 +6,7 @@ import json as _json
 from viberpit import brand
 
 from .main_red import KIND as MAIN_RED_KIND
+from .scheduled_red import KIND as SCHEDULED_RED_KIND
 from .types import Finding, GateThresholds
 
 
@@ -69,10 +70,11 @@ _NON_ACTIONABLE_VERDICTS = frozenset({"graduate"})
 NON_ACTIONABLE_KINDS: frozenset[str] = frozenset(
     f"{v}_check" for v in _NON_ACTIONABLE_VERDICTS)
 # Kinds whose rows a loop other than the 900 s analyzer pass opens, files and
-# resolves (the red-default-branch episode, ``cicd.main_red``). The doctor's
+# resolves (the red-default-branch episode, ``cicd.main_red``, and the red
+# scheduled-workflow episode, ``cicd.scheduled_red``). The doctor's
 # reconcile must not resolve them as "absent from fresh", and the card's manual
 # "File issue" must not race the loop's own filing.
-LOOP_OWNED_KINDS: frozenset[str] = frozenset({MAIN_RED_KIND})
+LOOP_OWNED_KINDS: frozenset[str] = frozenset({MAIN_RED_KIND, SCHEDULED_RED_KIND})
 
 
 def check_transition_findings(repo: str, verdicts: dict[str, str]) -> list[Finding]:

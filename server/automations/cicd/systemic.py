@@ -90,6 +90,7 @@ class RunObs:
     conclusion: str
     jobs: tuple[JobObs, ...]
     attempt: int = 1  # run_attempt: a re-run keeps the run id and bumps this
+    workflow_name: str = ""  # the run's workflow ``name`` (scheduled_red's filter + text)
 
 
 @dataclass(frozen=True)

@@ -218,6 +218,8 @@ def fix_prompt(state: dict, *, repo: str, branch: str) -> str:
 
 async def upsert_finding(repo: str, fp: str, title_: str, detail: dict[str, Any],
                          issue_number: int | None) -> None:
+    """Open or refresh the row for ``fp``. Shared by every loop-owned kind (main_red,
+    scheduled_red): the kind is the fingerprint's first segment (``kind:repo:...``)."""
     from sqlalchemy import select
 
     from server.db import db_session
@@ -228,7 +230,8 @@ async def upsert_finding(repo: str, fp: str, title_: str, detail: dict[str, Any]
             CiFinding.repo == repo, CiFinding.fingerprint == fp,
             CiFinding.status == "open"))).scalars().first()
         if row is None:
-            db.add(CiFinding(repo=repo, kind=KIND, fingerprint=fp, status="open",
+            db.add(CiFinding(repo=repo, kind=fp.split(":", 1)[0] or KIND, fingerprint=fp,
+                             status="open",
                              title=title_, detail=detail, issue_number=issue_number))
             return
         row.title, row.detail, row.last_seen_at = title_, detail, _utcnow()

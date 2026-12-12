@@ -10,7 +10,7 @@ from collections.abc import Sequence
 
 from sqlalchemy import select
 
-from server.automations.cicd import main_red
+from server.automations.cicd import main_red, scheduled_red
 from server.automations.backlog_runner import is_in_flight
 from server.automations.consolidation_engine import parse_consolidation_target
 from server.automations.ownership import CanonicalTarget, OwnershipConflict
@@ -32,9 +32,10 @@ log = logging.getLogger(__name__)
 
 # CI/CD Doctor repo-wide episodes: a systemic-red incident
 # (``systemic:<owner>/<repo>:<fp>``, #3601) and a red default branch
-# (``main-red:<owner>/<repo>``, #3667). Their fix sessions carry
-# ``<owner>/<repo>#systemic:<fp>`` / ``<owner>/<repo>#main-red:<fp>``.
-_REPO_EPISODE_PREFIXES = ("systemic:", main_red.STATE_PREFIX)
+# (``main-red:<owner>/<repo>``, #3667) and a red scheduled workflow
+# (``scheduled-red:<owner>/<repo>:<wf>:<branch>``, #3745). Their fix sessions carry
+# ``<owner>/<repo>#systemic:<fp>`` / ``#main-red:<fp>`` / ``#scheduled-red:<wf>:<run>``.
+_REPO_EPISODE_PREFIXES = ("systemic:", main_red.STATE_PREFIX, scheduled_red.STATE_PREFIX)
 _REPO_EPISODE_SESSION_MARKERS = tuple(f"#{prefix}" for prefix in _REPO_EPISODE_PREFIXES)
 
 # (source, ref) pairs already warned about, so a stale row logs once per process

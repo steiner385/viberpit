@@ -421,7 +421,8 @@ def list_recent_runs(repo: str, *, event: str, since_ts: float, branch: str | No
                 event=r.get("event") or "", head_branch=r.get("head_branch") or "",
                 head_sha=r.get("head_sha") or "",
                 created_ts=_iso_ts(r.get("created_at")) or 0.0, status=status,
-                conclusion=r.get("conclusion") or "", jobs=jobs, attempt=key[2]))
+                conclusion=r.get("conclusion") or "", jobs=jobs, attempt=key[2],
+                workflow_name=str(r.get("name") or "")))
         if len(runs) < 100:
             break
     return out
