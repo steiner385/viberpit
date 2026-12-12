@@ -90,6 +90,19 @@ describe('SessionTimeline', () => {
     ])
   })
 
+  it('words a hand-back to the host that has the worktree', () => {
+    respond(queryResult({
+      events: [
+        { id: 'e1', kind: 'moved_host', ts: null, detail: { from: 'thready', to: 'rocky', reason: 'worktree_unavailable', resume: 'handed_back' } },
+      ],
+    }))
+    render(<SessionTimeline sessionId="s-1" />)
+    const items = screen.getAllByRole('listitem', { hidden: true })
+    expect(items.map((li) => li.textContent)).toEqual([
+      'Moved from thready to rocky: its worktree is only there — handed back',
+    ])
+  })
+
   it('words a lost hold, an account rotation and a delete retry (#947 phase 2)', () => {
     respond(queryResult({
       events: [

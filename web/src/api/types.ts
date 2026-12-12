@@ -1574,7 +1574,7 @@ export interface SessionRecoveryRefs {
  *  `{by, reason}`; `hold_lost` → `LostHold`; `rotated_account` → `{from, reason, attempt}`;
  *  `delete_retry` → `{strike, error, stuck}`; `interrupted` → `{kind: 'host_lost', fromStatus,
  *  host}`; `moved_host` → `{from, to, reason, resume: 'transcript' | 'fresh' | 'queued' |
- *  'deferred' | 'failed'}` (spec 002 FR-203/204, #949). Unknown kinds are rendered by name,
+ *  'deferred' | 'failed' | 'handed_back'}` (spec 002 FR-203/204, #949). Unknown kinds are rendered by name,
  *  never dropped. */
 export interface SessionTimelineEvent {
   id: string

@@ -103,6 +103,15 @@ MOVED_NOTICE_NO_TRANSCRIPT = (
 #: context, it is the whole previous turn again.
 LAST_PROMPT_MAX_CHARS = 2000
 
+#: ``moved_host.reason`` / ``.resume`` of a hand-back: the host a session was adopted to
+#: cannot rebuild its worktree (its branch never reached origin), so it returned the
+#: session to the host whose disk has the tree.
+HANDED_BACK_REASON = "worktree_unavailable"
+RESUME_HANDED_BACK = "handed_back"
+#: Prepended to the next prompt on the host that took a handed-back session.
+HANDED_BACK_NOTICE = ("This session was briefly reassigned to {from_host}, which could "
+                      "not open its worktree, so it is back on {to_host}.")
+
 
 # ── the adoption pass (primary) ───────────────────────────────────────────────────────
 
@@ -210,10 +219,40 @@ async def _restamp_adopted(row, *, target: str, from_host: str, status: str) -> 
     return (res.rowcount or 0) == 1  # type: ignore[attr-defined]  # CursorResult at runtime
 
 
+async def worktree_pinned(orch, row) -> bool:
+    """Can ONLY the host that ran *row* run it? True when its cwd is a managed worktree
+    whose branch is not on origin: another host rebuilds a missing tree from the branch
+    (``_ensure_session_cwd``), so with no branch to fetch the session would land there
+    with no worktree and no way to start a driver — detached for good, while the tree
+    sits intact on the host it was taken from (session d6b6e821, 2026-12-11).
+
+    A session with no repo/branch, or outside the managed worktrees (a scratch dir), can
+    run anywhere. A remote that cannot answer counts as pinned: adopting a session that
+    may never start is the failure this guards against; leaving it in place reads
+    "Unreachable", truthfully, and the next pass asks again."""
+    from viberpit import worktrees
+    if row.status == "queued" or not row.repo or not row.branch or not row.cwd:
+        return False   # nothing of a queued session ran (or was checked out) there
+    roots = await orch._managed_roots()
+    if not any(worktrees.is_managed_path(row.cwd, r) for r in roots):
+        return False
+    try:
+        return not await asyncio.to_thread(
+            worktrees.branch_on_remote, f"https://github.com/{row.repo}.git", row.branch)
+    except Exception:
+        log.info("adoption: could not ask origin for branch %r of %s — leaving it on its "
+                 "host", row.branch, row.id, exc_info=True)
+        return True
+
+
 async def adopt_host(orch, hb: HeartbeatState, *, dead_after_s: float) -> int:
     """Fence *hb*'s host and hand its orphaned sessions to healthy hosts (FR-201/203/205).
     Returns how many sessions were restamped; 0 when the fence CAS lost (the beat
-    turned out fresh, or another pass got there first) — the one-winner rule."""
+    turned out fresh, or another pass got there first) — the one-winner rule.
+
+    A session whose worktree exists only on the dead host (:func:`worktree_pinned`) is
+    left there: it resumes when its host comes back, which a host that merely stalled
+    (the usual "dead") does within minutes. A host owning nothing else is not fenced."""
     from server.sessions.orchestrator import restart_normalized_status, self_host_name
     # Targets BEFORE the fence: with nowhere to put the sessions, fencing the host only
     # churns its fence (and an auto-filed WARNING) every pass while changing nothing —
@@ -223,6 +262,16 @@ async def adopt_host(orch, hb: HeartbeatState, *, dead_after_s: float) -> int:
     if not any(c.enabled and c.healthy for c in targets.candidates):
         log.info("adoption: %r is past the dead threshold (%.0fs) but no healthy host can "
                  "take its sessions — not fencing it this pass", hb.host, hb.age_s)
+        return 0
+    # The same rule for sessions no other host could run: fencing for them alone would
+    # only stand the host down (closing their drivers) for nothing to adopt.
+    pinned: dict[str, bool] = {}
+    for row in await orphaned_rows(hb.host):
+        pinned[row.id] = await worktree_pinned(orch, row)
+    if pinned and all(pinned.values()):
+        log.info("adoption: %r is past the dead threshold (%.0fs) but every session it "
+                 "owns has a worktree only it holds — not fencing it this pass",
+                 hb.host, hb.age_s)
         return 0
     new_fence = await host_heartbeat.declare_dead(
         hb.host, dead_after_s=dead_after_s, observed_fence=hb.fence)
@@ -237,6 +286,10 @@ async def adopt_host(orch, hb: HeartbeatState, *, dead_after_s: float) -> int:
               beat_age_s=round(hb.age_s), fence=new_fence, sessions=len(rows))
     adopted = 0
     for row in rows:
+        if pinned[row.id] if row.id in pinned else await worktree_pinned(orch, row):
+            log.info("adoption: session %s left on %r — its worktree's branch %r is not "
+                     "on origin, so no other host can open it", row.id, hb.host, row.branch)
+            continue
         engine = parse_agent_engine(getattr(row, "engine", None), legacy_default=True)
         target = targets.pick(engine=engine, platform=getattr(row, "platform", None))
         if target is None:
@@ -358,28 +411,129 @@ async def _transcript_present(orch, rec) -> bool:
         return True
 
 
-async def _ensure_branch_here(orch, rec) -> None:
+async def _ensure_branch_here(orch, rec) -> bool:
     """The dead host's worktree is on the dead host's disk; ``ensure_driver`` recreates
     it here from the session's branch (``_ensure_session_cwd``) — which needs that
     branch in THIS host's clone. A host that never ran the session has only origin's
     copy, so fetch it first (``worktrees.ensure_local_branch``; the clone itself is
     created on demand like every cold-host dispatch). Best-effort: a refusal here
-    leaves the build to say ``worktree.missing`` with its branch named."""
-    import os
+    leaves the build to say ``worktree.missing`` with its branch named.
+
+    Returns False only when the tree is not here and its branch could not be made
+    local (absent from origin, or the fetch failed)."""
     from viberpit import gitrepos, worktrees
-    # A worktree's `.git` is a FILE (its gitdir pointer): exists(), not isdir().
-    if not rec.repo or not rec.branch or (rec.cwd and os.path.exists(os.path.join(rec.cwd, ".git"))):
-        return
+    if not rec.repo or not rec.branch or _tree_here(rec):
+        return True
     try:
         root = await orch._effective_repo_root()
         clone = await asyncio.to_thread(
             gitrepos.ensure_clone, root, rec.repo, f"https://github.com/{rec.repo}.git")
-        if not await asyncio.to_thread(worktrees.ensure_local_branch, str(clone), rec.branch):
-            log.info("adoption: branch %r of %s is not on origin either — the build will "
-                     "refuse with worktree.missing", rec.branch, rec.id)
+        if await asyncio.to_thread(worktrees.ensure_local_branch, str(clone), rec.branch):
+            return True
+        log.info("adoption: branch %r of %s is not on origin either — the build will "
+                 "refuse with worktree.missing", rec.branch, rec.id)
     except Exception:
         log.info("adoption: could not prepare branch %r for %s here", rec.branch, rec.id,
                  exc_info=True)
+    return False
+
+
+def _tree_here(rec) -> bool:
+    """Is the session's worktree on this host's disk? (A worktree's ``.git`` is a FILE.)"""
+    import os
+    return bool(rec.cwd) and os.path.exists(os.path.join(rec.cwd, ".git"))
+
+
+async def stranded_here(orch, rec) -> bool:
+    """Can THIS host never open *rec*'s worktree? Its managed tree is not here, and its
+    branch is in neither this host's clone nor on origin (after trying to fetch it,
+    :func:`_ensure_branch_here`) — so every driver build refuses ``worktree.missing``."""
+    from viberpit import worktrees
+    if not rec.cwd or _tree_here(rec) or not rec.repo or not rec.branch:
+        return False
+    roots = await orch._managed_roots()
+    if not any(worktrees.is_managed_path(rec.cwd, r) for r in roots):
+        return False
+    return not await _ensure_branch_here(orch, rec)
+
+
+async def _handed_back_to(session_id: str) -> str | None:
+    """The host this session was handed back to in its CURRENT episode, else None: the
+    newest ``moved_host`` event, when it is a hand-back (the return itself or the
+    receiving host's pickup of it, both ``to`` that host) and no ``interrupted`` event
+    is newer (a later host loss starts a new episode)."""
+    try:
+        events = await _provenance.list_events(session_id, limit=20)
+    except Exception:
+        log.debug("adoption: event read failed for %s", session_id, exc_info=True)
+        return None
+    for ev in events:
+        if ev.get("kind") == _provenance.INTERRUPTED:
+            return None
+        if ev.get("kind") == _provenance.MOVED_HOST:
+            d = ev.get("detail") or {}
+            return d.get("to") if d.get("reason") == HANDED_BACK_REASON else None
+    return None
+
+
+async def hand_back(orch, rec, *, trigger: str) -> str | None:
+    """Return a session THIS host cannot open (:func:`stranded_here`) to the host it came
+    from (``moved_from``), whose disk has the worktree. Returns that host, or None when
+    the session stays here: no source, the source is not heartbeating (it cannot take
+    it — the row keeps reading as it does, and a later attempt asks again), the session
+    was itself just handed back to this host (one hop only: two hosts that both lack the
+    tree must not bounce it), or the row changed under the check.
+
+    The row is restamped with ``adopted_from`` = this host, so the source's pickup tick
+    (:func:`take_adopted`) installs it there — visible and resumable without waiting for
+    a person to open it. The caller checks :func:`stranded_here` first."""
+    from server.sessions.liveness import host_dead_after_s
+    from server.sessions.orchestrator import (
+        _WORKTREE_MISSING_PAUSE_REASON, row_stamped_here, self_host_name)
+    me = self_host_name()
+    async with db_session() as db:
+        row = (await db.execute(sa_select(DbSession).where(
+            DbSession.id == rec.id))).scalar_one_or_none()
+    if (row is None or row.moving_to or row.status in INACTIVE_SESSION_STATUSES
+            or not row_stamped_here(row.host)):
+        return None
+    source = row.moved_from
+    if not source or source == me:
+        return None
+    if await _handed_back_to(rec.id) == me:
+        log.info("adoption: session %s was handed back to %s already — not returning it "
+                 "to %r again", rec.id, me, source)
+        return None
+    beat = (await host_heartbeat.snapshot()).hosts.get(source)
+    if beat is None or beat.age_s > host_dead_after_s():
+        log.info("adoption: session %s cannot open here and %r is not heartbeating — "
+                 "keeping it until %r is back", rec.id, source, source)
+        return None
+    values: dict[str, Any] = dict(host=source, moved_from=me, moved_at=db_utc_now(),
+                                  adopted_from=me, pid=None)
+    if row.paused_reason == _WORKTREE_MISSING_PAUSE_REASON:
+        # Parked by THIS host's refusals; the source has the tree.
+        values.update(status="idle", paused_reason=None)
+    async with db_session() as db:
+        res = await db.execute(sa_update(DbSession).where(
+            DbSession.id == rec.id, DbSession.host == row.host,
+            DbSession.moving_to.is_(None)).values(**values))
+    if (res.rowcount or 0) != 1:  # type: ignore[attr-defined]  # CursorResult at runtime
+        return None
+    await _provenance.record(rec.id, _provenance.MOVED_HOST, {
+        "from": me, "to": source, "reason": HANDED_BACK_REASON,
+        "resume": RESUME_HANDED_BACK, "trigger": trigger})
+    orch._retarget_record(rec.id, source)
+    release = getattr(orch, "_release_session_lease", None)
+    if release is not None:
+        try:
+            await release(rec.id)
+        except Exception:
+            log.info("adoption: lease release after hand-back failed for %s", rec.id,
+                     exc_info=True)
+    log_event(log, logging.INFO, "session.handed_back", session_id=rec.id,
+              **{"from": me, "to": source, "branch": rec.branch, "trigger": trigger})
+    return source
 
 
 async def _over_capacity(orch) -> bool:
@@ -410,14 +564,19 @@ async def take_adopted(orch, row, *, from_queue: bool = False) -> str:
     me = self_host_name()
     sid = row.id
     from_host = row.adopted_from or row.moved_from or "an unreachable host"
-    from_status = await _from_status(sid, from_host)
+    # The receiving end of a hand-back: the session was adopted off THIS host, its
+    # adopter could not open the worktree, and returned it. Its interruption is the
+    # one recorded when this host was declared dead.
+    returned = await _handed_back_to(sid) == me
+    reason = HANDED_BACK_REASON if returned else _provenance.INTERRUPTED_HOST_LOST
+    from_status = await _from_status(sid, me if returned else from_host)
     if sid in getattr(orch, "_drivers", {}):
         # Already live HERE — a person opened it (ensure_driver loads a row stamped here
         # on attach) before this tick. Its in-memory record and any open ask are the
         # truth now; replacing the record from the row or reconciling its holds would
         # close a live card. Settle only the hand-over bookkeeping.
         await _provenance.record(sid, _provenance.MOVED_HOST, {
-            "from": from_host, "to": me, "reason": _provenance.INTERRUPTED_HOST_LOST,
+            "from": from_host, "to": me, "reason": reason,
             "resume": RESUME_DEFERRED, "fromStatus": from_status})
         if row.adopted_from:
             await _clear_marker(sid, row.adopted_from)
@@ -429,6 +588,17 @@ async def take_adopted(orch, row, *, from_queue: bool = False) -> str:
         row.status = "idle"
     rec = orch._install_row(row)
     rec.host = me
+    if not returned and await stranded_here(orch, rec):
+        # Its worktree is only on the host it was taken from and the branch is not on
+        # origin: nothing here can ever open it. Back to that host if it is up again
+        # (a stalled host usually is within minutes); else it stays, and the next
+        # attach / reload / rotate here asks again (``_hand_back_if_stranded``).
+        to = await hand_back(orch, rec, trigger="adoption_pickup")
+        if to is not None:
+            log_event(log, logging.INFO, "session.adoption_taken", session_id=sid,
+                      **{"from": from_host, "to": me, "resume": RESUME_HANDED_BACK,
+                         "returnedTo": to})
+            return RESUME_HANDED_BACK
     was_interrupted = from_status in _RESTART_TRANSIENT_STATUSES
     rec.interrupted_by_restart = was_interrupted
     rec.interrupted_from_status = from_status if was_interrupted else None
@@ -437,7 +607,9 @@ async def take_adopted(orch, row, *, from_queue: bool = False) -> str:
     await orch._reconcile_holds({sid: (was_interrupted, me)})
 
     present = await _transcript_present(orch, rec)
-    eager = (was_interrupted and not is_assistant(rec)
+    # A returned session waits for its next prompt: the resume nudge would tell it it
+    # moved hosts, and it is back on the host it never really left.
+    eager = (was_interrupted and not returned and not is_assistant(rec)
              and not rec.auto_resume_opt_out and orch._resume_eligible(rec) is None)
     outcome: str
     if not eager:
@@ -446,7 +618,8 @@ async def take_adopted(orch, row, *, from_queue: bool = False) -> str:
             # Nothing to resume from: the next prompt starts a new conversation,
             # told what it lost (a Codex thread stayed in the dead host's CODEX_HOME).
             rec.engine_session_id = ""
-        orch._queue_prompt_preamble(sid, MOVED_NOTICE.format(
+        orch._queue_prompt_preamble(sid, (
+            HANDED_BACK_NOTICE if returned else MOVED_NOTICE).format(
             from_host=from_host, to_host=me) + (
             "" if present else MOVED_NOTICE_NO_TRANSCRIPT.format(
                 from_host=from_host, branch=rec.branch or "(unknown)")))
@@ -493,7 +666,7 @@ async def take_adopted(orch, row, *, from_queue: bool = False) -> str:
             if sent != "sent":
                 log.warning("adoption: continuity prompt for %s not delivered: %s", sid, sent)
     await _provenance.record(sid, _provenance.MOVED_HOST, {
-        "from": from_host, "to": me, "reason": _provenance.INTERRUPTED_HOST_LOST,
+        "from": from_host, "to": me, "reason": reason,
         "resume": outcome, "fromStatus": from_status})
     if outcome != RESUME_QUEUED and row.adopted_from:
         await _clear_marker(sid, row.adopted_from)

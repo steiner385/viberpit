@@ -26875,13 +26875,18 @@ class SessionOrchestrator:
         finishes in the background (prompts sent meanwhile wait for the new driver —
         see send_prompt), rather than a ReadTimeout for a reload that succeeds.
 
+        A driverless session this host can never open (its worktree is only on the
+        host it came from) is handed back there instead, and the call raises the
+        unknown-session ``KeyError`` the edge reroutes on (``_hand_back_if_stranded``).
+
         Returns "reloaded" | "reloading" | "skipped:<reason>" | "no_driver".
         """
-        record = self._records.get(session_id)
+        record = await self._record_or_row(session_id)
         if record is None:
             return "skipped:not-found"
         if record.status in _NOT_RELOADABLE_STATUSES:
             return f"skipped:{record.status}"
+        await self._raise_if_handed_back(record, trigger="reload")
         replayed = record.status in _REPLAY_STATUSES
         swap = self._spawn(self._reload_swap(record, identity, replayed=replayed),
                            name=f"reload-{session_id}")
@@ -27616,6 +27621,38 @@ class SessionOrchestrator:
                  "rehydrated here)", session_id, row.host)
         return self._install_row(row)
 
+    async def _hand_back_if_stranded(self, rec: SessionRecord, *, trigger: str) -> str | None:
+        """THE recovery for a session restamped here that this host can never open: its
+        managed worktree is on the host it came from and its branch is not on origin
+        (``adoption.stranded_here``). Every build here would refuse ``worktree.missing``
+        — no reload, rotation or prompt could ever start a driver (session d6b6e821,
+        2026-12-11). Hand it back to that host when it is heartbeating
+        (``adoption.hand_back``) and return its name; the record is dropped here, so the
+        edge's stale-route heal (``FleetOrchestrator._reroute``) sends the caller's
+        retry there. None: it stays (not stranded, or the source cannot take it)."""
+        if not await _adoption.stranded_here(self, rec):
+            return None
+        return await _adoption.hand_back(self, rec, trigger=trigger)
+
+    async def _raise_if_handed_back(self, rec: SessionRecord, *, trigger: str) -> None:
+        """reload / rotate on a DRIVERLESS session: hand it back if this host can never
+        open it, then raise the unknown-session ``KeyError`` — the edge drops its route,
+        re-reads the stamp and retries the same call on the host that now owns it."""
+        if rec.id in self._drivers:
+            return
+        to = await self._hand_back_if_stranded(rec, trigger=trigger)
+        if to is not None:
+            raise KeyError(f"No session with id {rec.id!r} here — handed back to {to}, "
+                           "which has its worktree")
+
+    async def _record_or_row(self, session_id: str) -> SessionRecord | None:
+        """The in-memory record, else the row's when it is this host's (a session handed
+        or moved here since boot that the pickup tick has not installed yet)."""
+        rec = self._records.get(session_id)
+        if rec is None:
+            rec = await self._load_unrehydrated_row(session_id)
+        return rec
+
     async def _healed_stamp(self, session_id: str, rec: SessionRecord,
                             enabled: frozenset[str] | None) -> bool:
         """Layer 1 is about to refuse on the IN-MEMORY stamp. The row is the authority
@@ -27651,13 +27688,18 @@ class SessionOrchestrator:
           failed. A session parked on a question / permission / review resumes
           and waits, the reload rule.
 
+        A driverless session this host can never open is handed back to the host its
+        worktree is on, as reload does (``_raise_if_handed_back``): a rotation here
+        would only fail ``reassign_failed`` on the missing tree.
+
         Returns "rotated" | "rotated_new_thread" | "skipped:<reason>" | "no_driver".
         """
-        record = self._records.get(session_id)
+        record = await self._record_or_row(session_id)
         if record is None:
             return "skipped:not-found"
         if record.status in _NOT_RELOADABLE_STATUSES:
             return f"skipped:{record.status}"
+        await self._raise_if_handed_back(record, trigger="manual_rotate")
         now = self._clock()
         # The current account is a HARD exclusion, quarantine a relaxable one: a
         # "move me off this account" that returns the same account is not a move.
@@ -28064,6 +28106,9 @@ class SessionOrchestrator:
                 branch=getattr(rec, "branch", None), host=getattr(rec, "host", None)):
             self._resume_recovery.setdefault(session_id, 0)
             await self._release_session_lease(session_id)
+            # The tree may be intact on the host this session came from: send it back
+            # there (None either way — the edge reroutes to the new stamp).
+            await self._hand_back_if_stranded(rec, trigger="attach")
             return None
         await self._unpack_stray_wip(session_id, rec.cwd)
         disabled_mcp = (None if resume_engine is AgentEngine.CODEX else
