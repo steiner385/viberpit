@@ -221,7 +221,8 @@ def test_propose_mode_alerts_and_files_once_but_never_brakes_or_dispatches():
     st = _only_incident(ctx)
     assert st["class"] == "external_feed" and st["brake_state"] == "none"
     assert st["alerted_open"] is True and st["prs"] == [20234, 20304, 20305]
-    assert ctx.cicd_systemic_counts == {"incidents": 1, "braked": 0, "thrash": False, "alarms": 0, "main_red": 0}
+    assert ctx.cicd_systemic_counts == {"incidents": 1, "braked": 0, "thrash": False, "alarms": 0, "main_red": 0,
+                                         "scheduled_red": 0}
 
 
 def test_correct_mode_external_feed_sets_verified_brake_and_dispatches_once():
@@ -506,7 +507,8 @@ def test_off_mode_lifts_live_brake():
     assert _only_incident(ctx)["brake_state"] == "lifted"
     assert LABEL not in s.issues[n]["labels"] and s.marker(n) is None
     assert s.issues[n]["state"] == "open" and len(s.notes) == notes
-    assert ctx.cicd_systemic_counts == {"incidents": 0, "braked": 0, "thrash": False, "alarms": 0, "main_red": 0}
+    assert ctx.cicd_systemic_counts == {"incidents": 0, "braked": 0, "thrash": False, "alarms": 0, "main_red": 0,
+                                         "scheduled_red": 0}
 
 
 def test_daily_dispatch_cap():

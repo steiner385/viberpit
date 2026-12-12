@@ -10,7 +10,9 @@ adds systemic-red incidents: ``propose`` alerts and files one incident issue;
 its own bool. Neither mode ever touches the merge queue itself. The same loop also
 watches each default-branch tip (#3667, ``cicd/main_red.py``): ``correct`` re-runs a
 red tip's failed jobs once and dispatches one fix-forward session per red episode;
-``propose`` only records the ``main_red`` finding and alerts."""
+``propose`` only records the ``main_red`` finding and alerts. Failing non-PR workflow
+runs (nightly ``schedule``, ``workflow_dispatch``; #3745, ``cicd/scheduled_red.py``) get
+the same treatment per workflow as ``scheduled_red`` findings."""
 from __future__ import annotations
 
 from .context import observation_failed, publish_observation
@@ -166,6 +168,31 @@ class CicdDoctor:
                     type="int", default=15, min=0,
                     help="Minimum time the tip must stay red (and past its re-run) before "
                          "it is a finding."),
+        # Red scheduled / non-PR workflow runs (#3745). Defaults mirror
+        # cicd.systemic_loop.DEFAULTS.
+        ConfigField(key="scheduled_red_detect", label="Detect red scheduled workflows",
+                    type="bool", default=True,
+                    help="Watch non-PR workflow runs (nightly, manual dispatch); a workflow "
+                         "whose latest run stays red after one re-run becomes a "
+                         "scheduled_red finding."),
+        ConfigField(key="scheduled_red_dispatch_fix", label="Fix red scheduled workflows",
+                    type="bool", default=True,
+                    help="Correct mode: dispatch one fix session per red workflow episode "
+                         "(counts toward the daily fix-session cap)."),
+        ConfigField(key="scheduled_red_events", label="Scheduled-red events", type="string",
+                    default="schedule,workflow_dispatch",
+                    help="Comma-separated workflow-run events to watch (e.g. schedule, "
+                         "workflow_dispatch, repository_dispatch, push). push only counts "
+                         "on non-default branches; the default branch is the red-default-"
+                         "branch check's."),
+        ConfigField(key="scheduled_red_workflows", label="Scheduled-red workflows (regex)",
+                    type="string", default="",
+                    help="Only workflows whose name matches this regex open a finding "
+                         "(empty = all; an invalid regex matches none)."),
+        ConfigField(key="scheduled_red_grace_min", label="Scheduled-red grace (min)",
+                    type="int", default=15, min=0,
+                    help="Minimum time a workflow must stay red (and past its re-run) "
+                         "before it is a finding."),
         ConfigField(key="thrash_min_failed_per_hour", label="Thrash min failed/hour",
                     type="int", default=6, min=1,
                     help="Failed merge-queue runs per hour before queue thrash is reported."),
@@ -183,7 +210,8 @@ class CicdDoctor:
         incidents = int((systemic or {}).get("incidents", 0))
         braked = int((systemic or {}).get("braked", 0))
         main_red = int((systemic or {}).get("main_red", 0))
-        if not counts and not incidents and not main_red:
+        scheduled_red = int((systemic or {}).get("scheduled_red", 0))
+        if not counts and not incidents and not main_red and not scheduled_red:
             return AutomationStatus(text="idle", level="idle")
         counts = dict(counts or {})
         open_n, cand = counts.get("open", 0), counts.get("candidates", 0)
@@ -201,7 +229,10 @@ class CicdDoctor:
         if main_red:
             counts.update(main_red=main_red)
             bits.append(f"{main_red} red default branch(es)")
-        if open_n or incidents or main_red:
+        if scheduled_red:
+            counts.update(scheduled_red=scheduled_red)
+            bits.append(f"{scheduled_red} red scheduled workflow(s)")
+        if open_n or incidents or main_red or scheduled_red:
             level = "active"
         elif errors:
             level = "warn"
@@ -789,7 +820,7 @@ class CicdDoctorLoop:
         open_n = candidates = 0
 
         async with db_session() as db:
-            # Loop-owned kinds (main_red) are opened and resolved by their own
+            # Loop-owned kinds (main_red, scheduled_red) are opened and resolved by their own
             # episode; absence from ``fresh`` says nothing about them.
             open_rows = (await db.execute(select(CiFinding).where(
                 CiFinding.repo == repo, CiFinding.status == "open",

@@ -6,7 +6,9 @@ mode sets the issue-borne brake and dispatches one fix session per incident. It 
 raises the queue-thrash finding and bridges AWS spend alarms. It also judges the
 default branch's tip directly (#3667, ``cicd.main_red``): a repo with no merge queue never
 trips the systemic rule, so a red tip that survives one re-run becomes one ``main_red``
-finding and, in ``correct`` mode, one fix-forward session per red episode. Every I/O seam is
+finding and, in ``correct`` mode, one fix-forward session per red episode. Failing
+non-PR workflow runs (nightly, dispatch; #3745, ``cicd.scheduled_red``) run the same
+episode machine per workflow. Every I/O seam is
 injected. State lives in the ctx's target-state rows and is written after each
 successful side effect, so a restart never replays one. Fail-open: an unreadable repo
 changes nothing, and a tick never raises.
@@ -15,7 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from viberpit import gitrepos
@@ -25,6 +29,7 @@ from server.github.host_failures import is_transient_github_edge_failure, log_gh
 from ..base import ActionableItem, ActionSpec
 from ..context import observation_failed
 from . import main_red as mr
+from . import scheduled_red as sr
 from . import systemic as sy
 from .systemic import RunObs
 
@@ -42,6 +47,9 @@ DEFAULTS: dict[str, Any] = {
     "systemic_dispatch_fix": True, "systemic_brake": True,
     "systemic_max_fix_sessions_per_day": 3, "thrash_min_failed_per_hour": 6,
     "main_red_detect": True, "main_red_dispatch_fix": True, "main_red_grace_min": 15,
+    "scheduled_red_detect": True, "scheduled_red_dispatch_fix": True,
+    "scheduled_red_events": sr.DEFAULT_EVENTS, "scheduled_red_workflows": "",
+    "scheduled_red_grace_min": 15,
     "file_issues": True,
 }
 _META_TTL_S = 1800.0  # default branch + required checks change rarely
@@ -54,6 +62,25 @@ def _cfg(config: dict, key: str) -> Any:
 
 def _short(repo: str) -> str:
     return repo.rsplit("/", 1)[-1]
+
+
+@dataclass(frozen=True)
+class _Episode:
+    """What differs between the loop-owned red episodes (``main_red``,
+    ``scheduled_red``) when ``_episode_act`` records, files, alerts and dispatches."""
+    kind: str  # event-kind prefix and the finding kind
+    what: str  # human label in event summaries
+    labels: tuple[str, ...]
+    dispatch_knob: str
+    fingerprint: str
+    origin_ref: str
+    title: Callable[[dict], str]
+    body: Callable[[dict], str]
+    detail: Callable[[dict], dict]
+    prompt: Callable[[dict], str]
+    alert_title: Callable[[dict], str]
+    alert_body: Callable[[dict], str]
+    flaky_xref: bool = False
 
 
 class SystemicRedLoop:
@@ -131,7 +158,8 @@ class SystemicRedLoop:
         if mode == "off":
             await self._lift_all()
             self._ctx.cicd_systemic_counts = {"incidents": 0, "braked": 0, "thrash": False,
-                                              "alarms": 0, "main_red": 0}
+                                              "alarms": 0, "main_red": 0,
+                                              "scheduled_red": 0}
             return
         now = self._clock()
         for repo in await self._list_repos(config):
@@ -151,6 +179,8 @@ class SystemicRedLoop:
             "alarms": sum(1 for k in states if k.startswith("systemic-alarm:")),
             "main_red": sum(1 for k, s in states.items()
                             if k.startswith(mr.STATE_PREFIX) and s.get("confirmed")),
+            "scheduled_red": sum(1 for k, s in states.items()
+                                 if k.startswith(sr.STATE_PREFIX) and s.get("confirmed")),
         }
 
     async def _lift_all(self) -> None:
@@ -251,6 +281,7 @@ class SystemicRedLoop:
         # when the main-red episode checks whether the queue path owns its jobs.
         await self._main_red(repo, pushes, mode, config, now, branch=branch,
                              required=set(required), rollups=rollups)
+        await self._scheduled_red(repo, mode, config, now, branch=branch)
 
     async def _reclassify(self, repo: str, key: str, state: dict, hit: sy.Hit,
                           cands: list[RunObs], mains: dict[int, RunObs], config: dict) -> None:
@@ -550,7 +581,7 @@ class SystemicRedLoop:
             if not state.get("rerun_requested"):
                 await self._main_red_rerun(repo, key, state, verdict)
                 return
-            if not self._rerun_settled(state, verdict):
+            if not self._rerun_settled(state, verdict.tip_runs):
                 await self._save(key, state)
                 return
         if now - float(state["first_red_ts"]) < float(_cfg(config, "main_red_grace_min")) * 60:
@@ -597,98 +628,255 @@ class SystemicRedLoop:
                              kind="main_red_rerun", target=key)
 
     @staticmethod
-    def _rerun_settled(state: dict, verdict: mr.TipVerdict) -> bool:
-        """Every re-run run has a newer, completed attempt (or left the tip)."""
-        by_id = {r.run_id: r for r in verdict.tip_runs}
+    def _rerun_settled(state: dict, runs: tuple[RunObs, ...]) -> bool:
+        """Every re-run run has a newer, completed attempt (or left ``runs``)."""
+        by_id = {r.run_id: r for r in runs}
         for rid, attempt in (state.get("rerun") or {}).items():
             run = by_id.get(int(rid))
             if run is not None and (run.attempt <= int(attempt) or run.status != "completed"):
                 return False
         return True
 
+    @staticmethod
+    def _main_red_episode(repo: str, state: dict, *, branch: str) -> _Episode:
+        return _Episode(
+            kind="main_red", what="main-red", labels=tuple(mr.ISSUE_LABELS),
+            dispatch_knob="main_red_dispatch_fix",
+            fingerprint=mr.finding_fingerprint(repo, state["first_red_sha"]),
+            origin_ref=mr.origin_ref(repo, state["first_red_sha"]),
+            title=lambda st: mr.title(st, branch=branch),
+            body=lambda st: mr.issue_body(st, repo=repo, branch=branch),
+            detail=lambda st: {"branch": branch, "first_red_sha": st["first_red_sha"],
+                               "tip_sha": st.get("tip_sha"), "jobs": st.get("jobs"),
+                               "runs": st.get("runs"), "rerun": st.get("rerun_outcome"),
+                               "flaky_tests": st.get("flaky_tests") or []},
+            prompt=lambda st: mr.fix_prompt(st, repo=repo, branch=branch),
+            alert_title=lambda st: f"{_short(repo)}: {branch} red ({', '.join(st['jobs'])})",
+            alert_body=lambda st: (f"Red since {st['first_red_sha'][:8]} "
+                                   f"({mr.RERUN_TEXT.get(str(st.get('rerun_outcome')), 'red')})"),
+            flaky_xref=True)
+
     async def _main_red_act(self, repo: str, key: str, state: dict, mode: str, config: dict,
                             now: float, *, branch: str) -> None:
+        await self._episode_act(repo, key, state, mode, config, now,
+                                self._main_red_episode(repo, state, branch=branch))
+
+    async def _episode_act(self, repo: str, key: str, state: dict, mode: str, config: dict,
+                           now: float, ep: _Episode) -> None:
         """Confirmed: record the finding, file the issue, alert once, and (correct mode)
-        dispatch the one fix session. Every step retries next tick until it lands."""
-        fp = mr.finding_fingerprint(repo, state["first_red_sha"])
+        dispatch the one fix session. Every step retries next tick until it lands.
+        Shared by the loop-owned red episodes (main_red, scheduled_red)."""
         if not state.get("finding_recorded"):
             if state.get("job_ids"):
                 log_text = await self._safe(self._fetch_log, repo, state["job_ids"][-1],
                                             default="") or ""
                 state["signature"], state["excerpt"] = sy.signature(log_text)
-            if self._open_flaky is not None:
+            if ep.flaky_xref and self._open_flaky is not None:
                 state["flaky_tests"] = list(await self._safe(self._open_flaky, repo,
                                                              default=[]) or [])
-        title = mr.title(state, branch=branch)
-        detail = {"branch": branch, "first_red_sha": state["first_red_sha"],
-                  "tip_sha": state.get("tip_sha"), "jobs": state.get("jobs"),
-                  "runs": state.get("runs"), "rerun": state.get("rerun_outcome"),
-                  "flaky_tests": state.get("flaky_tests") or []}
+        title = ep.title(state)
+        detail = ep.detail(state)
         if not state.get("finding_recorded") and self._upsert_finding is not None:
-            await self._safe(self._upsert_finding, repo, fp, title, detail, None)
+            await self._safe(self._upsert_finding, repo, ep.fingerprint, title, detail, None)
         state["finding_recorded"] = True
         await self._save(key, state)
         if state.get("issue_number") is None and bool(_cfg(config, "file_issues")):
-            number = await self._safe(self._file_issue, repo, title,
-                                      mr.issue_body(state, repo=repo, branch=branch),
-                                      list(mr.ISSUE_LABELS))
+            number = await self._safe(self._file_issue, repo, title, ep.body(state),
+                                      list(ep.labels))
             if number is not None:
                 state["issue_number"] = int(number)
                 await self._save(key, state)
                 if self._upsert_finding is not None:
-                    await self._safe(self._upsert_finding, repo, fp, title, detail,
+                    await self._safe(self._upsert_finding, repo, ep.fingerprint, title, detail,
                                      int(number))
             elif not state.get("file_failed_emitted"):
                 state["file_failed_emitted"] = True
                 await self._save(key, state)
-                await self._ctx.emit("warn", f"{repo}: main-red issue not filed; will retry",
-                                     kind="main_red_file_failed", target=key)
+                await self._ctx.emit("warn", f"{repo}: {ep.what} issue not filed; will retry",
+                                     kind=f"{ep.kind}_file_failed", target=key)
+        dispatch = mode == "correct" and bool(_cfg(config, ep.dispatch_knob))
         if not state.get("alerted_open"):
             state["alerted_open"] = True  # persisted first: a crash can't double-push
             await self._save(key, state)
-            act = ("a fix session is being dispatched"
-                   if mode == "correct" and bool(_cfg(config, "main_red_dispatch_fix"))
-                   else "no fix session (propose mode)")
-            await self._safe(self._notify, "ci_systemic_red",
-                             f"{_short(repo)}: {branch} red ({', '.join(state['jobs'])})",
-                             f"Red since {state['first_red_sha'][:8]} "
-                             f"({mr.RERUN_TEXT.get(str(state.get('rerun_outcome')), 'red')}); "
-                             f"{act}.", repo=repo, url=self._issue_url(repo, state))
-        if (mode == "correct" and bool(_cfg(config, "main_red_dispatch_fix"))
-                and not state.get("session_id")):
-            await self._dispatch(repo, key, state, config, now,
-                                 origin_ref=mr.origin_ref(repo, state["first_red_sha"]),
-                                 prompt=mr.fix_prompt(state, repo=repo, branch=branch),
-                                 kind="main_red_dispatch")
+            act = ("a fix session is being dispatched" if dispatch
+                   else "no fix session (propose mode)" if mode != "correct"
+                   else "no fix session (dispatch off)")
+            await self._safe(self._notify, "ci_systemic_red", ep.alert_title(state),
+                             f"{ep.alert_body(state)}; {act}.", repo=repo,
+                             url=self._issue_url(repo, state))
+        if dispatch and not state.get("session_id"):
+            await self._dispatch(repo, key, state, config, now, origin_ref=ep.origin_ref,
+                                 prompt=ep.prompt(state), kind=f"{ep.kind}_dispatch")
 
     async def _main_red_resolve(self, repo: str, key: str, state: dict,
                                 verdict: mr.TipVerdict, *, branch: str) -> None:
-        """The tip is green: close the episode. An unconfirmed one was a flake (or a
-        red fixed inside the grace period) and is dropped without a trace."""
+        """The tip is green: close the episode."""
+        sha = verdict.sha[:8]
+        await self._episode_resolve(
+            repo, key, state, kind="main_red",
+            fingerprint=mr.finding_fingerprint(repo, state.get("first_red_sha") or ""),
+            recovered=f"`{branch}` is green again at {sha}.",
+            flake=f"{repo}: {branch} green again at {sha} before the red was confirmed "
+                  "(flake or quick fix)",
+            green_title=f"{_short(repo)}: {branch} green",
+            green_body=f"{branch} is green again at {sha}; the main-red finding is resolved.",
+            cleared=f"{repo}: {branch} green again at {sha}")
+
+    async def _episode_resolve(self, repo: str, key: str, state: dict, *, kind: str,
+                               fingerprint: str, recovered: str, flake: str,
+                               green_title: str, green_body: str, cleared: str) -> None:
+        """Close a loop-owned red episode. An unconfirmed one was a flake (or a red
+        fixed inside the grace period) and is dropped without a trace."""
         if not state.get("confirmed"):
             await self._ctx.delete_target_state(key)
-            await self._ctx.emit("info", f"{repo}: {branch} green again at {verdict.sha[:8]} "
-                                 "before the red was confirmed (flake or quick fix)",
-                                 kind="main_red_flake", target=key)
+            await self._ctx.emit("info", flake, kind=f"{kind}_flake", target=key)
             return
         number = state.get("issue_number")
         closed = number is None
         if number is not None:
-            await self._safe(self._comment, repo, int(number),
-                             f"Recovered: `{branch}` is green again at {verdict.sha[:8]}. "
-                             "Closing.", default=False)
+            await self._safe(self._comment, repo, int(number), f"Recovered: {recovered} Closing.",
+                             default=False)
             closed = bool(await self._safe(self._close, repo, int(number), default=False))
         if self._resolve_finding is not None:
             # A failed close stays issue_closed NULL; the doctor's sweep retries it.
-            await self._safe(self._resolve_finding, repo,
-                             mr.finding_fingerprint(repo, state["first_red_sha"]), closed)
+            await self._safe(self._resolve_finding, repo, fingerprint, closed)
         if state.get("alerted_open"):
-            await self._safe(self._notify, "ci_systemic_red", f"{_short(repo)}: {branch} green",
-                             f"{branch} is green again at {verdict.sha[:8]}; the main-red "
-                             "finding is resolved.", repo=repo, url=self._issue_url(repo, state))
+            await self._safe(self._notify, "ci_systemic_red", green_title, green_body,
+                             repo=repo, url=self._issue_url(repo, state))
         await self._ctx.delete_target_state(key)
-        await self._ctx.emit("info", f"{repo}: {branch} green again at {verdict.sha[:8]}",
-                             kind="main_red_cleared", target=key)
+        await self._ctx.emit("info", cleared, kind=f"{kind}_cleared", target=key)
+
+    # --- red scheduled / non-PR workflow runs (#3745) -------------------------------
+
+    async def _scheduled_red(self, repo: str, mode: str, config: dict, now: float, *,
+                             branch: str) -> None:
+        """One red episode per (workflow, branch) of the watched non-PR events, keyed
+        ``scheduled-red:<repo>:<workflow_id>:<branch>`` and deduped by its first red
+        run: later red runs of the same workflow join it.
+
+        Same machine as ``_main_red``: suspect -> (correct mode) re-run the latest red
+        run's failed jobs once -> still red after it and ``scheduled_red_grace_min`` ->
+        confirmed: finding, issue, alert and (correct mode) one fix session. The next
+        green run of the workflow ends the episode at any stage."""
+        prefix = f"{sr.STATE_PREFIX}{repo}:"
+        live = {k: s for k, s in (await self._ctx.list_target_states()).items()
+                if k.startswith(prefix)}
+        detect = bool(_cfg(config, "scheduled_red_detect"))
+        if not detect and not live:
+            return  # nothing to open and nothing left to resolve: no reads
+        events = sr.parse_events(_cfg(config, "scheduled_red_events"))
+        runs: list[RunObs] = []
+        try:
+            for event in events:
+                runs += await self._fetch_runs(repo, event, now - sr.LOOKBACK_S, None)
+        except Exception:  # noqa: BLE001 — a failed read changes nothing this tick
+            log.info("cicd_scheduled_red.fetch_failed repo=%s", repo, exc_info=True)
+            return
+        pattern = sr.workflow_pattern(_cfg(config, "scheduled_red_workflows"))
+        verdicts = sr.verdicts(sr.eligible(runs, events=events, default_branch=branch))
+        for (wf, wf_branch), verdict in sorted(verdicts.items()):
+            key = sr.state_key(repo, wf, wf_branch)
+            state = live.get(key) or {}
+            try:
+                await self._scheduled_red_one(repo, key, state, verdict, mode, config, now,
+                                              detect=detect, pattern=pattern)
+            except Exception:  # noqa: BLE001 — one workflow must never stall the rest
+                log.warning("cicd_scheduled_red.workflow_failed key=%s", key, exc_info=True)
+
+    async def _scheduled_red_one(self, repo: str, key: str, state: dict,
+                                 verdict: sr.WorkflowVerdict, mode: str, config: dict,
+                                 now: float, *, detect: bool,
+                                 pattern: re.Pattern[str] | None) -> None:
+        if verdict.status == "green":
+            if state:
+                await self._scheduled_red_resolve(repo, key, state, verdict)
+            return
+        if not detect:
+            if state and not state.get("confirmed"):
+                await self._ctx.delete_target_state(key)  # stand down; a finding still clears
+            return
+        if verdict.status != "red" or verdict.run is None:
+            return  # its newest run (or its re-run) is still in flight
+        if not state:
+            if pattern is None or not pattern.search(verdict.name):
+                return  # filtered out: never opens (a live episode still resolves)
+            first = verdict.streak[-1]
+            state = {"workflow_id": verdict.workflow_id, "branch": verdict.branch,
+                     "first_red_run": first.run_id, "first_red_sha": first.head_sha,
+                     "first_red_ts": now, "confirmed": False, "rerun": {},
+                     "rerun_requested": False, "issue_number": None, "session_id": None,
+                     "alerted_open": False}
+            await self._ctx.emit("info", f"{repo}: workflow {verdict.name} red on "
+                                 f"{verdict.branch} (run {verdict.run.run_id}); checking "
+                                 "for a flake", kind="scheduled_red_suspect", target=key)
+        run = verdict.run
+        state.update(workflow=verdict.name, event=run.event, run_id=run.run_id,
+                     sha=run.head_sha, jobs=list(verdict.jobs), job_ids=list(verdict.job_ids),
+                     consecutive_red=len(verdict.streak))
+        if state.get("confirmed"):
+            await self._save(key, state)
+            await self._episode_act(repo, key, state, mode, config, now,
+                                    self._scheduled_red_episode(repo, state))
+            return
+        if mode == "correct" and self._rerun is not None:
+            if not state.get("rerun_requested"):
+                ok = await self._safe(self._rerun, repo, run.run_id, default=False)
+                state.update(rerun={str(run.run_id): run.attempt} if ok else {},
+                             rerun_requested=True)
+                await self._save(key, state)
+                await self._ctx.emit("info", f"{repo}: re-ran the failed jobs of "
+                                     f"{verdict.name} run {run.run_id} to rule out a flake"
+                                     if ok else f"{repo}: re-run of {verdict.name} run "
+                                     f"{run.run_id} refused", kind="scheduled_red_rerun",
+                                     target=key)
+                return
+            if not self._rerun_settled(state, verdict.runs):
+                await self._save(key, state)
+                return
+        grace_s = float(_cfg(config, "scheduled_red_grace_min")) * 60
+        if now - float(state["first_red_ts"]) < grace_s:
+            await self._save(key, state)
+            return
+        state["rerun_outcome"] = ("done" if state.get("rerun") else "unavailable") \
+            if mode == "correct" and self._rerun is not None else "skipped"
+        state.update(confirmed=True, confirmed_ts=now)
+        await self._save(key, state)
+        await self._ctx.emit("warn", f"{repo}: workflow {verdict.name} red on "
+                             f"{verdict.branch} ({state['consecutive_red']} consecutive run(s))",
+                             kind="scheduled_red_open", target=key)
+        await self._episode_act(repo, key, state, mode, config, now,
+                                self._scheduled_red_episode(repo, state))
+
+    @staticmethod
+    def _scheduled_red_episode(repo: str, state: dict) -> _Episode:
+        return _Episode(
+            kind="scheduled_red", what="scheduled-red", labels=tuple(sr.ISSUE_LABELS),
+            dispatch_knob="scheduled_red_dispatch_fix",
+            fingerprint=sr.finding_fingerprint(repo, state),
+            origin_ref=sr.origin_ref(repo, state),
+            title=sr.title, body=lambda st: sr.issue_body(st, repo=repo),
+            detail=lambda st: sr.finding_detail(repo, st),
+            prompt=lambda st: sr.fix_prompt(st, repo=repo),
+            alert_title=lambda st: f"{_short(repo)}: workflow {st.get('workflow')} red",
+            alert_body=lambda st: (
+                f"{st.get('consecutive_red', 1)} consecutive red run(s) on {st.get('branch')} "
+                f"({sr.RERUN_TEXT.get(str(st.get('rerun_outcome')), 'red')})"))
+
+    async def _scheduled_red_resolve(self, repo: str, key: str, state: dict,
+                                     verdict: sr.WorkflowVerdict) -> None:
+        run_id = verdict.run.run_id if verdict.run is not None else "?"
+        name = state.get("workflow") or verdict.name
+        await self._episode_resolve(
+            repo, key, state, kind="scheduled_red",
+            fingerprint=sr.finding_fingerprint(repo, state),
+            recovered=f"workflow `{sy.defang(str(name))}` ran green on "
+                      f"`{verdict.branch}` (run {run_id}).",
+            flake=f"{repo}: workflow {name} green again (run {run_id}) before the red "
+                  "was confirmed (flake or quick fix)",
+            green_title=f"{_short(repo)}: workflow {name} green",
+            green_body=f"{name} ran green on {verdict.branch} (run {run_id}); the "
+                       "scheduled-red finding is resolved.",
+            cleared=f"{repo}: workflow {name} green again (run {run_id})")
 
     # --- card actions (spec §5a) ---------------------------------------------------
 
