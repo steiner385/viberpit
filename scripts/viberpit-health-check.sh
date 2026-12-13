@@ -14,6 +14,10 @@
 #   2. EARLY WARNING: alert on low disk, account needs-reauth, or daemon memory near the
 #      MemoryMax ceiling — the three conditions that silently broke prior deploys.
 #
+#   7. KERNEL HEALTH (#3753): read THIS host's kernel, then SSH to each other enabled fleet
+#      host, and alert on a damaged kernel (D/M/L taint), an unclean previous boot, or new
+#      pstore crash records.
+#
 # Alerts always go to the journal; if VIBERPIT_ALERT_WEBHOOK is set (e.g. an ntfy topic
 # URL) they are also POSTed there, de-duplicated so a standing condition pings ~every 30m
 # rather than every 60s.
@@ -109,6 +113,8 @@ REMOTE_MOUNTS="${VIBERPIT_HEALTH_REMOTE_MOUNTS:-${CCSWITCH_HEALTH_REMOTE_MOUNTS:
 # same-host Postgres), which is meaningless from a remote daemon host.
 REMOTE_PG_HOST="${VIBERPIT_HEALTH_REMOTE_PG_HOST:-${CCSWITCH_HEALTH_REMOTE_PG_HOST:-100.102.11.121}}"
 REMOTE_PG_PORT="${VIBERPIT_HEALTH_REMOTE_PG_PORT:-${CCSWITCH_HEALTH_REMOTE_PG_PORT:-5432}}"
+# The shared DB (fleet hosts registry), resolved once; python helpers get it as VIBERPIT_DB_URL.
+HEALTH_DB_URL="${VIBERPIT_DB_URL:-${CCSWITCH_DB_URL:-}}"
 SSH_CONNECT_TIMEOUT="${VIBERPIT_SSH_CONNECT_TIMEOUT:-${CCSWITCH_SSH_CONNECT_TIMEOUT:-5}}"
 SSH_TIMEOUT="${VIBERPIT_SSH_TIMEOUT:-${CCSWITCH_SSH_TIMEOUT:-15}}"          # overall budget per ssh invocation
 # Local checkout used to read this build's PROTOCOL_VERSION (defaults to this script's repo).
@@ -225,15 +231,15 @@ fi
 # registry (no VIBERPIT_DB_URL, DB down, missing deps) returns non-zero so the
 # split-brain guard fails CLOSED — it keeps its teeth when we cannot tell.
 local_daemon_is_registered_fleet_host() {
-  [ -n "${VIBERPIT_DB_URL:-${CCSWITCH_DB_URL:-}}" ] || return 1
+  [ -n "$HEALTH_DB_URL" ] || return 1
   local eps ep
-  eps=$(cd "$HEALTH_REPO_ROOT" 2>/dev/null && timeout 15 "$HEALTH_PYTHON" - <<'PY' 2>/dev/null
+  eps=$(cd "$HEALTH_REPO_ROOT" 2>/dev/null && VIBERPIT_DB_URL="$HEALTH_DB_URL" timeout 15 "$HEALTH_PYTHON" - <<'PY' 2>/dev/null
 import asyncio, os
 
 async def main() -> None:
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine
-    engine = create_async_engine(os.environ.get("VIBERPIT_DB_URL") or os.environ["CCSWITCH_DB_URL"])
+    engine = create_async_engine(os.environ["VIBERPIT_DB_URL"])
     try:
         async with engine.connect() as conn:
             for (ep,) in await conn.execute(text("SELECT endpoint FROM hosts WHERE enabled")):
@@ -645,5 +651,112 @@ if [[ "$config_counts" =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
 else
   log "config coherence counters unavailable (repo import failed) — skipping"
 fi
+
+# --- 7. Kernel health: this host and every fleet host (#3753) ----------------------
+# rocky took a kernel Oops on 2026-12-09 (D-tainted) and ran damaged for three days with
+# no alert: this script only ever read THIS host's daemon state, never a kernel. It now
+# reads three cheap signals from THIS host directly, then from every other enabled fleet
+# host that has an ssh_host registered (the same field the in-app upgrade uses) over one
+# SSH round-trip each:
+#   TAINT   /proc/sys/kernel/tainted: D (128, oopsed), M (16, machine check) or L (16384,
+#           soft lockup) — none recovers without a reboot, so it is urgent and re-pings
+#           every 30m. Benign bits (U, O, P, ...) are ignored.
+#   UNCLEAN previous boot's journal tail lacks a shutdown/reboot/poweroff target and
+#           "Journal stopped" (power loss / panic / hard reset). Alerted once per boot.
+#           journald's "Journal stopped" closes every clean shutdown (validated on rocky,
+#           docs/runbooks/rocky-session-host.md §9.1).
+#   PSTORE  files under /var/lib/systemd/pstore beyond the last-seen count (needs
+#           passwordless sudo; silently skipped without it).
+# Unreachable hosts are section 5's business, not alerted here.
+KERNEL_TAINT_MASK="${VIBERPIT_KERNEL_TAINT_MASK:-16528}"   # D|M|L = 128|16|16384
+# THIS host's kernel and pstore paths — overridden only by tests, which must never read the
+# CI runner's own kernel. Fleet hosts are always probed at the real paths (the defaults).
+KERNEL_PROC_DIR="${VIBERPIT_KERNEL_PROC_DIR:-/proc/sys/kernel}"
+KERNEL_PSTORE_DIR="${VIBERPIT_KERNEL_PSTORE_DIR:-/var/lib/systemd/pstore}"
+# shellcheck disable=SC2016  # expanded by the bash that runs it, not here
+FLEET_KERNEL_PROBE='
+kdir="${1:-/proc/sys/kernel}"; pdir="${2:-/var/lib/systemd/pstore}"
+t=$(cat "$kdir/tainted" 2>/dev/null); echo "TAINT=${t:-}"
+echo "BOOT=$(cat "$kdir/random/boot_id" 2>/dev/null)"
+if prev=$(journalctl -b -1 -n 400 --no-pager 2>/dev/null) && [ -n "$prev" ]; then
+  if printf "%s" "$prev" | grep -Eq "Reached target (Shutdown|Reboot|Power-Off|System Reboot|System Power Off)|Journal stopped"; then
+    echo "UNCLEAN=0"
+  else
+    echo "UNCLEAN=1"
+  fi
+fi
+if [ -e "$pdir" ] && n=$(sudo -n sh -c "ls -A \"\$1\" 2>/dev/null | wc -l" _ "$pdir" 2>/dev/null); then echo "PSTORE=$n"; fi
+'
+
+# kernel_health_eval <key> <label> <probe output> — alert on one host's probe result.
+kernel_health_eval() {
+  local key="$1" label="$2" out="$3" taint boot unclean pstore bad flags last
+  taint=$(sed -n 's/^TAINT=//p' <<<"$out" | head -1)
+  boot=$(sed -n 's/^BOOT=//p' <<<"$out" | head -1)
+  unclean=$(sed -n 's/^UNCLEAN=//p' <<<"$out" | head -1)
+  pstore=$(sed -n 's/^PSTORE=//p' <<<"$out" | head -1)
+
+  bad=0
+  [[ "$taint" =~ ^[0-9]+$ ]] && bad=$(( taint & KERNEL_TAINT_MASK ))
+  if [ "$bad" -ne 0 ]; then
+    flags=""
+    (( bad & 128 )) && flags+=" D(oops)"
+    (( bad & 16 )) && flags+=" M(machine-check)"
+    (( bad & 16384 )) && flags+=" L(soft-lockup)"
+    (( bad & ~16528 )) && flags+=" other($(( bad & ~16528 )))"
+    alert_urgent "kernel-oops-$key" "${label} kernel is damaged (tainted=${taint}:${flags}): it stays unreliable until rebooted — drain its sessions and reboot; read /var/lib/systemd/pstore for the trace (#3753, runbook rocky-session-host.md §9.1)"
+  else
+    clear_alert "kernel-oops-$key"
+  fi
+
+  if [ "$unclean" = 1 ] && [ -n "$boot" ] && [ "$(cat "$STATE_DIR/unclean-seen-$key" 2>/dev/null)" != "$boot" ]; then
+    alert_urgent "unclean-boot-$key" "${label} booted after an UNCLEAN shutdown (previous boot's journal has no shutdown target — crash, power loss or hard reset); check pstore and sessions it owned (#3753)"
+    echo "$boot" > "$STATE_DIR/unclean-seen-$key" 2>/dev/null || true
+  fi
+
+  if [[ "$pstore" =~ ^[0-9]+$ ]]; then
+    last=$(cat "$STATE_DIR/pstore-count-$key" 2>/dev/null)
+    if [[ "$last" =~ ^[0-9]+$ ]] && [ "$pstore" -gt "$last" ]; then
+      alert_urgent "pstore-$key" "${label} has $(( pstore - last )) new crash record(s) in /var/lib/systemd/pstore (#3753)"
+    fi
+    echo "$pstore" > "$STATE_DIR/pstore-count-$key" 2>/dev/null || true
+  fi
+}
+
+# This host first — the primary runs sessions too, and has no ssh_host of its own.
+self_name="$(hostname 2>/dev/null)"; self_name="${self_name%%.*}"
+kernel_health_eval "$(printf '%s' "${self_name:-local}" | tr -c 'a-zA-Z0-9' '-')" "this host (${self_name:-local})" \
+  "$(bash -s -- "$KERNEL_PROC_DIR" "$KERNEL_PSTORE_DIR" <<<"$FLEET_KERNEL_PROBE" 2>/dev/null)"
+
+fleet_kernel_hosts=$(cd "$HEALTH_REPO_ROOT" 2>/dev/null && [ -n "$HEALTH_DB_URL" ] && VIBERPIT_DB_URL="$HEALTH_DB_URL" timeout 15 "$HEALTH_PYTHON" - <<'PY' 2>/dev/null
+import asyncio, os
+
+async def main() -> None:
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+    engine = create_async_engine(os.environ["VIBERPIT_DB_URL"])
+    try:
+        async with engine.connect() as conn:
+            for name, ep, ssh in await conn.execute(
+                text("SELECT name, endpoint, ssh_host FROM hosts WHERE enabled AND ssh_host IS NOT NULL")
+            ):
+                print(f"{name}\t{ep}\t{ssh}")
+    finally:
+        await engine.dispose()
+
+asyncio.run(main())
+PY
+)
+while IFS=$'\t' read -r fh_name fh_ep fh_ssh; do
+  [ -n "$fh_name" ] && [ -n "$fh_ssh" ] || continue
+  case "$fh_ep" in
+    unix://*|/*) continue ;;
+    https://*) host_is_local "$(endpoint_host "$fh_ep")" && continue ;;
+  esac
+  fh_out=$(timeout "$SSH_TIMEOUT" ssh -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" \
+    "$fh_ssh" bash -s <<<"$FLEET_KERNEL_PROBE" 2>/dev/null) || fh_out=""
+  [ -n "$fh_out" ] || continue
+  kernel_health_eval "$(printf '%s' "$fh_name" | tr -c 'a-zA-Z0-9' '-')" "fleet host ${fh_name} (${fh_ssh})" "$fh_out"
+done <<<"$fleet_kernel_hosts"
 
 exit 0

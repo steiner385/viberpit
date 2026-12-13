@@ -124,7 +124,7 @@ paths = [
   "server/tests/test_smoke_codex_safety.py",
 ]
 permanent = "Phase 0b env-prefix mirror must reference both spellings until Phase 7 retires it (design §3)."
-ceiling = 132
+ceiling = 130
 
 [[allow]]
 id = "host-legacy-aliases"
