@@ -142,6 +142,9 @@ PATH="{self.remote_bin}:/usr/bin:/bin" bash -s "$@"
             "VIBERPIT_RESTART_COOLDOWN": "1",
             "VIBERPIT_STARTUP_GRACE": "0",
             "VIBERPIT_DISK_WARN_PCT": "101",
+            # Keep section 7 off the runner's own kernel and pstore (#3753).
+            "VIBERPIT_KERNEL_PROC_DIR": str(self.tmp / "no-kernel"),
+            "VIBERPIT_KERNEL_PSTORE_DIR": str(self.tmp / "no-pstore"),
             "VIBERPIT_CRASHLOOP_RESTARTS": "5",
         }
         if remote:

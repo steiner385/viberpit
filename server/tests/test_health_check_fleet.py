@@ -161,6 +161,9 @@ def _run(
         "VIBERPIT_RESTART_COOLDOWN": "1",
         "VIBERPIT_STARTUP_GRACE": "0",
         "VIBERPIT_DISK_WARN_PCT": "101",
+        # Keep section 7 off the runner's own kernel and pstore (#3753).
+        "VIBERPIT_KERNEL_PROC_DIR": str(tmp_path / "no-kernel"),
+        "VIBERPIT_KERNEL_PSTORE_DIR": str(tmp_path / "no-pstore"),
         **script_env,
     }
     return subprocess.run(
@@ -599,3 +602,35 @@ def test_new_pstore_records_alert_after_baseline(tmp_path: Path) -> None:
 def test_unreachable_fleet_host_is_not_a_kernel_alert(tmp_path: Path) -> None:
     proc = _run_kernel(tmp_path, "")
     assert "ALERT[kernel-oops" not in proc.stdout
+
+
+def _local_kernel(tmp_path: Path, tainted: int) -> dict[str, str]:
+    """A fake /proc/sys/kernel for THIS host, as section 7's env overrides."""
+    kdir = tmp_path / "local-kernel"
+    (kdir / "random").mkdir(parents=True)
+    (kdir / "tainted").write_text(f"{tainted}\n")
+    (kdir / "random" / "boot_id").write_text("b-local\n")
+    return {"VIBERPIT_KERNEL_PROC_DIR": str(kdir)}
+
+
+def test_this_hosts_own_damaged_kernel_alerts_without_ssh(tmp_path: Path) -> None:
+    """The primary runs sessions too and has no ssh_host: its kernel is read directly."""
+    bindir, state = _make_shims(tmp_path, unit_active=False)
+    proc = _run(tmp_path, bindir, script_env=_local_kernel(tmp_path, 128 | 64))
+    assert "ALERT[kernel-oops-myhost]" in proc.stdout, proc.stdout
+    assert "this host (myhost)" in proc.stdout
+    assert _calls(state, "ssh-calls") == ""
+    assert _calls(state, "sudo-calls") == "", "no pstore dir here: sudo must not be tried"
+
+
+def test_this_hosts_benign_taint_is_quiet(tmp_path: Path) -> None:
+    """thready reads 4097 (P|O: proprietary/out-of-tree modules) — not damage."""
+    bindir, _ = _make_shims(tmp_path, unit_active=False)
+    proc = _run(tmp_path, bindir, script_env=_local_kernel(tmp_path, 4097))
+    assert "ALERT[kernel-oops" not in proc.stdout, proc.stdout
+
+
+def test_machine_check_and_soft_lockup_taints_alert(tmp_path: Path) -> None:
+    proc = _run_kernel(tmp_path, "TAINT=16400\nBOOT=b1\nUNCLEAN=0\n")
+    assert "ALERT[kernel-oops-rocky]" in proc.stdout, proc.stdout
+    assert "M(machine-check)" in proc.stdout and "L(soft-lockup)" in proc.stdout

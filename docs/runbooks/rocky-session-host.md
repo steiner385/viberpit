@@ -617,10 +617,12 @@ pstore backend. The kernel writes an oops or panic to EFI variables. At the next
 gets apport's user-space dumps. kdump is not installed (`/sys/kernel/kexec_crash_size` is `0`).
 
 ```bash
-# 1. Every boot, and whether it ended cleanly (a clean one logs a shutdown target near its end)
+# 1. Every boot, and whether it ended cleanly. journald logs "Journal stopped" as the last
+#    line of every clean shutdown. Don't match "Reached target shutdown.target": each user's
+#    systemd instance logs that whenever a login session ends, crash or not.
 ssh tony@rocky 'journalctl --list-boots --no-pager | tail'
 ssh tony@rocky 'for b in -1 -2 -3; do echo "boot $b: $(sudo journalctl -b $b -n 400 --no-pager |
-  grep -cE "Reached target (shutdown|reboot|poweroff)|Journal stopped") shutdown markers"; done'
+  grep -c "Journal stopped") shutdown markers"; done'
 
 # 2. The archived kernel records, newest last
 ssh tony@rocky 'sudo find /var/lib/systemd/pstore -name "dmesg*" -printf "%TY-%Tm-%Td %TH:%TM %p\n" | sort'
@@ -636,6 +638,17 @@ reset never enters the kernel's panic path, so nothing is written. A lockup pani
 leave a record. EFI variable space is small (tens of KB), and systemd only empties it at boot. If an
 earlier oops in the same boot already filled it, a later panic can also leave nothing.
 
+**The health check raises these alerts.** Section 7 of `scripts/viberpit-health-check.sh` (#3753)
+runs every minute. It reads the primary's own kernel directly. Then, over SSH, it reads every
+enabled fleet host that has an `ssh_host` in the hosts table. All three alerts are urgent:
+
+- `ALERT[kernel-oops-<host>]`: the kernel taint has D (oops), M (machine check) or L (soft
+  lockup) set. It repeats every 30 min until the host reboots, because the running kernel can't
+  be trusted. Drain the host, read the trace, then reboot it deliberately.
+- `ALERT[unclean-boot-<host>]`, sent once per boot: the previous boot has no `Journal stopped`.
+- `ALERT[pstore-<host>]`: new records appeared under `/var/lib/systemd/pstore`. This needs
+  passwordless sudo on the host. Without it the check is skipped.
+
 `session.memory_high` is not a useful signal here. Every boot since October logs tens to hundreds
 of them, including boots that lasted weeks. On 2026-12-12 the last one came about 10 h before the
 reset.
@@ -643,8 +656,8 @@ reset.
 #### 2026-12-12 incident (#3750)
 
 - **Last 6 boots all ended uncleanly.** Every boot from Oct 9 to Dec 12 ended without a shutdown
-  marker. This is a recurring fault, not a one-off. The deliberate reboots on Oct 7 do have
-  markers, which confirms the check in step 1 works.
+  marker. This is a recurring fault, not a one-off. The deliberate reboots on Oct 7 each end
+  in `Journal stopped`, which confirms the check in step 1 works.
 - **Oops on 2026-12-09 23:04, three days before the reboot.** Two `git` processes faulted in
   `generic_permission` → `inode_permission` while reading the same inode, at addresses
   `ffff96d6…3852` and the non-canonical `ffff14d6…3852`. Both died with IRQs disabled, which taints
