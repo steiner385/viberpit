@@ -382,3 +382,29 @@ def test_synthesizer_on_and_a_cautious_product_adds_the_plan_caveat():
                           autoresolve_enabled=False) == {Job.PLAN_AHEAD: [CAUTIOUS_PLAN]}
     assert policy_caveats(_rows(), [_policy(risk_tolerance='cautious')],
                           autoresolve_enabled=True) == {}
+
+
+def test_e2e_jobs_fixture_matches_server_output():
+    """``web/e2e/fixtures/jobs.ts`` is a pasted snapshot of ``GET /automations/jobs``
+    for a fresh install; it must not drift from the ladders (#3758)."""
+    import json
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[2] / "web/e2e/fixtures/jobs.ts").read_text()
+    fixture = json.loads(src[src.index("[\n"):src.rindex("]") + 1].replace(",\n]", "\n]")
+                         .replace(",\n  ]", "\n  ]").replace(",\n    ]", "\n    ]"))
+    rows = {i: EngineRow(i, True, lad.recommended) for i, lad in LADDERS.items()}
+    expected = [{
+        "id": s.job.id, "label": s.job.label, "promise": s.job.promise,
+        "rung": s.rung.label, "available": [r.label for r in s.available],
+        "custom": s.custom, "heldBack": s.held_back,
+        "engines": [{
+            "id": e.id, "name": e.name, "mode": e.mode, "rung": e.rung.label,
+            "recommendedMode": e.recommended_mode,
+            "recommendedRung": e.recommended_rung.label, "custom": e.custom,
+            "rungs": {m: r.label for m, r in LADDERS[e.id].rungs.items()},
+        } for e in s.engines],
+    } for s in job_states(rows)]
+    stripped = [{k: v for k, v in j.items() if k not in ("lastAction", "needsYou", "autoDispatchProducts")}
+                for j in fixture]
+    assert stripped == expected
