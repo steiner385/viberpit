@@ -173,8 +173,9 @@ def stored_mode(automation_id: str, row: EngineRow) -> str:
 
     Disabled reads as ``off``. A retired mode string reads as the mode it now means
     (before any rung lookup, so a stale ``act`` never claims its old authority). A
-    NULL or unknown mode reads as the engine's declared ``default_mode`` — the same
-    value its loop passes to ``read_automation_config`` — else ``off``.
+    NULL mode reads as the engine's declared ``default_mode`` — the same value its
+    loop passes to ``read_automation_config`` — else ``off``. Any other unknown mode
+    reads ``off``, exactly as ``read_automation_config`` resolves it.
     """
     if not row.enabled:
         return 'off'
@@ -186,7 +187,9 @@ def stored_mode(automation_id: str, row: EngineRow) -> str:
         mode = retired_modes_of(automation).get(mode, mode)
     if mode is not None and mode in LADDERS[automation_id].rungs:
         return mode
-    return default_mode_of(automation) or 'off'
+    if row.mode is None:
+        return default_mode_of(automation) or 'off'
+    return 'off'
 
 
 def target_mode(automation_id: str, target: Rung) -> str:
