@@ -9,7 +9,7 @@
  *
  * Run: npx playwright test e2e/d21-followups.spec.ts
  */
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type BrowserContext, type Page } from '@playwright/test'
 
 const ARCHIVED = {
   id: 'arc-21', name: 'Discarded experiment', account: 'alice', cwd: '/tmp/x', repo: 'acme/rocket',
@@ -92,10 +92,33 @@ async function openPalette(page: Page, width: number, branches: { status: number
   return { palette, requested }
 }
 
+/**
+ * A clipboard the test can read back. Only Chromium knows the `clipboard-read` /
+ * `clipboard-write` permissions; Firefox and WebKit reject them (#3754). There, an
+ * in-page stand-in records what the app writes, so the assertion is the same
+ * on every engine: the exact text handed to `navigator.clipboard.writeText`.
+ */
+async function useClipboard(page: Page, context: BrowserContext, browserName: string) {
+  if (browserName === 'chromium') {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    return
+  }
+  await page.addInitScript(() => {
+    let copied = ''
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => { copied = text },
+        readText: async () => copied,
+      },
+    })
+  })
+}
+
 for (const width of [1440, 390]) {
   test.describe(`D-21 at ${width}px`, () => {
-    test('an archived session lists its recovery snapshots; each one’s command copies exactly', async ({ page, context }) => {
-      await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    test('an archived session lists its recovery snapshots; each one’s command copies exactly', async ({ page, context, browserName }) => {
+      await useClipboard(page, context, browserName)
       await openArchived(page, width, { status: 200, json: REFS })
       const card = page.getByRole('region', { name: 'Recovery snapshots' })
       await expect(card).toBeVisible()

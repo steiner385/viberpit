@@ -11,6 +11,7 @@
  */
 import { test, expect, type Page, type Request } from '@playwright/test'
 import { replayFrame, userTurn, assistantTurn, wire } from './fixtures/wsFrames'
+import { phone } from './support/device'
 
 const sid = 'sandbox-session'
 const U1 = '22222222-2222-4222-8222-222222222222'
@@ -310,7 +311,7 @@ for (const width of [1440, 390]) {
 }
 
 test.describe('touch targets — phone, coarse pointer', () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  test.use(phone({ width: 390, height: 844 }))
 
   test('the hold actions are at least 44px tall', async ({ page }) => {
     await openSession(page, 390, { held: true, sandbox: { enabled: true, state: 'failed', reason: 'x' } })

@@ -23,6 +23,7 @@ import {
   markVisibleControls, NO_TRANSITIONS_CSS, onFocusChanges, pressTabWrapping, onInputChanges, positiveTabindex, SAFE_AREA_LANDSCAPE, SAFE_AREA_PORTRAIT,
   vanishedControls, walkFocus, walkTabOrder, type SafeAreaInsets,
 } from '../support/adaptations'
+import { phone as phoneDevice } from '../support/device'
 import { publishEvidence } from '../support/evidence'
 import { expectInViewport } from '../support/geometry'
 import { openSeededRoute, openSeededSession, ROUTES, SEEDED_SESSION, type Route } from '../support/routes'
@@ -33,17 +34,8 @@ const PHONE_LANDSCAPE = { width: 844, height: 390 }
 const PHONE_KEYBOARD_UP = { width: 390, height: 420 }
 const DESKTOP = { width: 1280, height: 800 }
 
-/**
- * A phone: touch, and the mobile viewport where the engine has one. Firefox
- * rejects `isMobile` outright, so it runs the same checks with touch only.
- */
-const phone = {
-  viewport: PHONE,
-  hasTouch: true,
-  isMobile: async ({ browserName }: { browserName: string }, provide: (v: boolean) => Promise<void>) => {
-    await provide(browserName !== 'firefox')
-  },
-}
+/** A phone: touch, and the mobile viewport where the engine has one (Firefox runs touch only). */
+const phone = phoneDevice(PHONE)
 
 const composer = (page: Page) => page.getByRole('textbox', { name: 'Message', exact: true })
 const newSessionPrompt = (page: Page) => page.getByRole('textbox', { name: 'New session prompt', exact: true })
