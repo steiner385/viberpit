@@ -79,12 +79,11 @@ const PRINTABLE = { width: 979, height: 739 }
 /** Room the content must leave at the foot of the page, so a fit is not a near miss. */
 const SPARE = 20
 
-/** Prints `ladder` at the stylesheet's own page size (the named `@page`), and
- *  returns the PDF's page count and each page's MediaBox. One page alone proves nothing
- *  if the app's inner scroll pane clipped the rest, so it first lays the page out
- *  at the printable size in print media and checks that the content — through the
- *  last panel — ends inside it. */
-async function printed(page: Page, ladder: unknown, save?: string): Promise<{ pages: number; boxes: string[] }> {
+/** Lays `ladder` out at the printable size in print media and checks that the
+ *  content — through the last panel — ends inside it. A one-page PDF alone proves
+ *  nothing if the app's inner scroll pane clipped the rest, so this runs first, and
+ *  on every engine: it is the part of the export that is the app's CSS. */
+async function laidOut(page: Page, ladder: unknown): Promise<void> {
   await interceptApi(page, ladder)
   await page.goto('/roadmap/kindash/milestones')
   await expect(page.getByRole('region', { name: 'Where we are' })).toContainText('You are here')
@@ -102,15 +101,18 @@ async function printed(page: Page, ladder: unknown, save?: string): Promise<{ pa
   })
   expect(fit.bottom).toBeLessThanOrEqual(PRINTABLE.height - SPARE)
   expect(fit.docHeight).toBeLessThanOrEqual(PRINTABLE.height)
+}
+
+/** Prints the laid-out page at the stylesheet's own page size (the named `@page`),
+ *  and returns the PDF's page count and each page's MediaBox. `page.pdf` exists only
+ *  in Chromium, so Firefox and WebKit (the nightly broad run) stop at `laidOut`. */
+async function printed(page: Page, save?: string): Promise<{ pages: number; boxes: string[] }> {
   const pdf = (await page.pdf({ preferCSSPageSize: true, printBackground: true, ...(save ? { path: save } : {}) })).toString('latin1')
   return {
     pages: (pdf.match(/\/Type\s*\/Page[^s]/g) ?? []).length,
     boxes: (pdf.match(/\/MediaBox\s*\[[^\]]*\]/g) ?? []).map((b) => b.replace(/\s+/g, ' ')),
   }
 }
-
-/** `page.pdf` exists only in headless Chromium; Firefox and WebKit throw (#3754). */
-const PDF_CHROMIUM_ONLY = 'page.pdf is Chromium-only'
 
 /** Letter landscape in PDF points. */
 const LETTER_LANDSCAPE = '/MediaBox [0 0 792 612]'
@@ -119,19 +121,21 @@ test.describe('Milestones — Export PDF', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
   test('the KinDash fixture prints on one landscape Letter page', async ({ page, browserName }) => {
-    test.skip(browserName !== 'chromium', PDF_CHROMIUM_ONLY)
-    const pdf = await printed(page, KINDASH, 'test-results/milestones-print.pdf')
+    await laidOut(page, KINDASH)
+    if (browserName !== 'chromium') return
+    const pdf = await printed(page, 'test-results/milestones-print.pdf')
     expect(pdf.pages).toBe(1)
     expect(pdf.boxes).toEqual([LETTER_LANDSCAPE])
   })
 
   test('a 6-milestone ladder prints on one page', async ({ page, browserName }) => {
-    test.skip(browserName !== 'chromium', PDF_CHROMIUM_ONLY)
-    const pdf = await printed(page, SIX)
-    expect(pdf.pages).toBe(1)
-    expect(pdf.boxes).toEqual([LETTER_LANDSCAPE])
+    await laidOut(page, SIX)
     // Phase 4's six conditions print as the four that matter most, then the rest.
     await expect(page.getByRole('listitem', { name: /Phase 4/ }).getByText('+2 more (2 met)')).toBeVisible()
+    if (browserName !== 'chromium') return
+    const pdf = await printed(page)
+    expect(pdf.pages).toBe(1)
+    expect(pdf.boxes).toEqual([LETTER_LANDSCAPE])
   })
 
   test('print hides the shell and every button, and shows the stamp and caps', async ({ page }) => {

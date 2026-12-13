@@ -14,8 +14,9 @@ name: E2E nightly (broad cross-browser)
 #   gh run download --name e2e-nightly-reports --dir /tmp/nightly   (per run)
 #   node web/scripts/check-e2e-flake.mjs --strict --only=cross-browser/ /tmp/nightly/**/e2e.json
 #
-# (`--only=cross-browser/` scores just the per-PR gate's specs; without it the
-# Chromium-only specs - page.pdf, clipboard permissions - read as engine failures.)
+# (`--only=cross-browser/` scores just the per-PR gate's specs. Reports from before
+# #3754 also count the specs' use of Chromium-only APIs - page.pdf, clipboard
+# permission names, a resize under isMobile - as Firefox/WebKit failures.)
 #
 # Schedule/dispatch only - no push or pull_request trigger - so it can never hold a
 # commit's required contexts. The concurrency group below only supersedes an older
