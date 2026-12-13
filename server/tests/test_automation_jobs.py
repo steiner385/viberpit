@@ -269,12 +269,6 @@ def test_every_laddered_engine_has_a_loop_reader():
 @pytest.mark.parametrize('mode', [None, 'nonsense'])
 def test_stored_mode_of_an_enabled_row_reads_what_its_loop_runs(
         automation_id, mode, isolated_db):
-    if automation_id == 'pr-doctor' and mode == 'nonsense':
-        # Known divergence: ``Orchestrator._pr_autofix_mode`` does not go through
-        # ``read_automation_config`` and still maps an unknown mode to the default.
-        pytest.skip('pr-doctor loop reader falls back to default on an unknown mode')
-    """The dial and the loop resolve an enabled row alike: NULL reads the engine's
-    one ``default_mode``; an unknown non-NULL mode reads off."""
     import asyncio
 
     from sqlalchemy import update

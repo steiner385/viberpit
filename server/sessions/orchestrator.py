@@ -25461,8 +25461,9 @@ class SessionOrchestrator:
         return out
 
     async def _pr_autofix_mode(self) -> str:
-        """Current pr-doctor mode from the automation registry row; NULL/unknown → its
-        declared default (``PrDoctor.default_mode``, ``propose``)."""
+        """Current pr-doctor mode from the automation registry row; NULL (or no row) → its
+        declared default (``PrDoctor.default_mode``, ``propose``); any other unknown mode
+        → ``off`` — an unknown mode never acts (same rule as ``read_automation_config``)."""
         from sqlalchemy import select
         from server.automations.pr_doctor import PrDoctor
         from server.db.models import Automation
@@ -25470,9 +25471,11 @@ class SessionOrchestrator:
         async with db_session() as db:
             row = (await db.execute(
                 select(Automation).where(Automation.id == "pr-doctor"))).scalar_one_or_none()
-            mode = (row.mode if row else None) or fallback
+            mode = row.mode if row else None
+        if mode is None:
+            return fallback
         from server.sessions.pr_fix import VALID_AUTOFIX_MODES
-        return mode if mode in VALID_AUTOFIX_MODES else fallback
+        return mode if mode in VALID_AUTOFIX_MODES else "off"
 
     async def request_pr_fix(self, session_id: str, pr_number: int) -> str:
         """Route a manual fix of an authored PR through the shared canonical ownership executor."""

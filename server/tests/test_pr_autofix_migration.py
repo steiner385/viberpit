@@ -147,9 +147,9 @@ def test_mode_read_from_registry_row(tmp_path):
         assert await orch._pr_autofix_mode() == "propose"
         await _set_mode("auto")
         assert await orch._pr_autofix_mode() == "auto"
-        # Unknown/garbage mode falls back to 'propose'.
+        # Unknown/garbage mode never acts: 'off', not the default.
         await _set_mode("bogus")
-        assert await orch._pr_autofix_mode() == "propose"
+        assert await orch._pr_autofix_mode() == "off"
 
         restore()
 
