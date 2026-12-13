@@ -867,6 +867,8 @@ def test_jobs_report_how_many_products_dispatch_automatically():
         assert jobs["prs"]["autoDispatchProducts"] is None
         _seed_products(c, [("a", "live", {"dispatch": "auto"}),
                            ("b", "live", {"dispatch": "propose"}),
-                           ("c", "live", None)])
+                           ("c", "live", None),
+                           # Still onboarding: a stored `auto` dispatches nothing.
+                           ("d", "registered", {"dispatch": "auto"})])
         jobs = {j["id"]: j for j in c.get("/api/automations/jobs", headers=H).json()}
         assert jobs["work"]["autoDispatchProducts"] == 1

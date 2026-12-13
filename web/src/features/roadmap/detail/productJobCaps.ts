@@ -30,15 +30,19 @@ export const FLEET_ONLY_JOBS: readonly { id: string; label: string }[] = [
   { id: 'problems', label: 'Report problems' },
 ]
 
-// Stored value -> rung, in the stored enum's order.
-const STATIC_RUNGS: Record<'dispatch' | 'session_assistance', Record<string, Rung>> = {
-  dispatch: { off: 'Off', propose: 'Suggest', auto: 'Act' },
-  session_assistance: { off: 'Off', on: 'Act' },
-}
-
 /** Display word for the session-assistance rung: it follows the fleet's job
  *  dial rather than acting on its own, so "Act" would overpromise. */
 const FOLLOW_FLEET = 'Follow fleet'
+
+// Stored value -> rung and the word shown for it, in the stored enum's order —
+// the one place a static cap's words live (a rung's word is its own unless
+// the cap says otherwise).
+const STATIC_WORDS: Record<'dispatch' | 'session_assistance', Record<string, { rung: Rung; word: string }>> = {
+  dispatch: {
+    off: { rung: 'Off', word: 'Off' }, propose: { rung: 'Suggest', word: 'Suggest' }, auto: { rung: 'Act', word: 'Act' },
+  },
+  session_assistance: { off: { rung: 'Off', word: 'Off' }, on: { rung: 'Act', word: FOLLOW_FLEET } },
+}
 
 /** What the CURRENTLY selected word does, per cap then word: the card's help line
  *  for each cap. A word with no entry falls back to the fleet job's promise. */
@@ -66,16 +70,17 @@ export function consequenceFor(key: JobCapKey, word: string | null): string | nu
 
 /** stored value -> rung for one cap; null while the served ladder is not loaded. */
 export function capRungs(key: JobCapKey, jobs: readonly Job[] | undefined): Record<string, Rung> | null {
-  if (key !== 'needs_you_automation') return STATIC_RUNGS[key]
+  if (key !== 'needs_you_automation') {
+    return Object.fromEntries(Object.entries(STATIC_WORDS[key]).map(([v, { rung }]) => [v, rung]))
+  }
   const engine = jobs?.find((j) => j.id === 'board')?.engines.find((e) => e.id === 'needs-you-hygiene')
   return engine?.rungs ?? null
 }
 
 /** The word shown for a stored value. */
 export function wordForValue(key: JobCapKey, value: string, jobs: readonly Job[] | undefined): string | null {
-  const rung = capRungs(key, jobs)?.[value]
-  if (!rung) return null
-  return key === 'session_assistance' && rung === 'Act' ? FOLLOW_FLEET : rung
+  if (key !== 'needs_you_automation') return STATIC_WORDS[key][value]?.word ?? null
+  return capRungs(key, jobs)?.[value] ?? null
 }
 
 /** One option per word, in the stored enum's order; a rung two values share

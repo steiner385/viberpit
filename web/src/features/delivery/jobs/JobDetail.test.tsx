@@ -116,7 +116,7 @@ describe('JobDetail', () => {
   it('Advanced › opens the engine\'s own page', () => {
     mount()
     const link = screen.getByRole('link', { name: 'Advanced settings for CI/CD Doctor' })
-    expect(link).toHaveAttribute('href', '/delivery/automations/cicd-doctor')
+    expect(link).toHaveAttribute('href', '/delivery/automations/cicd-doctor?from=prs')
   })
 
   it('Report problems lists session reports and runtime errors in one tagged list', () => {
