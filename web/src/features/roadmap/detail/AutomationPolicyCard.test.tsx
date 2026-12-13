@@ -50,6 +50,7 @@ const h = vi.hoisted(() => ({
   gates: { data: undefined as unknown, isPending: false, isError: false },
   capacity: { data: undefined as unknown, isPending: false, isError: false },
   jobs: { data: undefined as unknown, isError: false },
+  lastAction: { data: undefined as unknown },
   update: vi.fn(),
   updateState: { isPending: false, isError: false, error: null as unknown },
 }))
@@ -62,6 +63,7 @@ vi.mock('@/api/hooks', () => ({
   useSdlcGates: () => h.gates,
   useCapacity: () => h.capacity,
   useJobs: () => h.jobs,
+  useProductLastAction: () => h.lastAction,
 }))
 
 const JOBS = [
@@ -97,6 +99,7 @@ beforeEach(() => {
   Object.assign(h.capacity, { data: CAPACITY, isPending: false, isError: false })
   h.jobs.data = JOBS
   h.jobs.isError = false
+  h.lastAction.data = undefined
 })
 
 // Every render needs Router context: the read-only capacity line links to the
@@ -112,6 +115,22 @@ function legendFor(input: HTMLElement): string | null {
 }
 
 describe('AutomationPolicyCard', () => {
+  it('states the product\'s last action, linking to its engine events (#3766)', () => {
+    h.lastAction.data = { lastAction: { text: 'o/r#7 merged', at: new Date().toISOString(), automationId: 'backlog-runner' } }
+    renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
+    const line = screen.getByTestId('product-last-action')
+    expect(line).toHaveTextContent('last: o/r#7 merged')
+    expect(line.querySelector('a')).toHaveAttribute('href', expect.stringContaining('/automations/backlog-runner?tab=events'))
+  })
+
+  it('says no actions yet when the product has none, and nothing while loading (#3766)', () => {
+    renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
+    expect(screen.queryByTestId('product-last-action')).toBeNull()
+    h.lastAction.data = { lastAction: null }
+    renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
+    expect(screen.getByTestId('product-last-action')).toHaveTextContent('no actions yet')
+  })
+
   it('renders every schema field with the default and the not-opted-in note when the policy is null', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: null })} />)
     expect(screen.getByText(/Keep work moving is Off until you choose a level for it/)).toBeInTheDocument()

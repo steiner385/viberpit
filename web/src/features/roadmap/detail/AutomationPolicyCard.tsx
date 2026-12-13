@@ -18,11 +18,14 @@ import type { CapacityProduct } from '@/api/capacity'
 import type { Project, ProductImplementationDecision } from '@/api/pm'
 import type { ProductNode } from '@/api/roadmap'
 import type { GateSpec } from '@/api/sdlc'
-import { usePolicySchema, useUpdateProductPolicy, useProductPolicyCoverage, useProductImplementationPolicy, useSdlcGates, useCapacity, useJobs } from '@/api/hooks'
+import { usePolicySchema, useUpdateProductPolicy, useProductPolicyCoverage, useProductImplementationPolicy, useSdlcGates, useCapacity, useJobs, useProductLastAction } from '@/api/hooks'
 import { extractMutationErrorMessage } from '@/api/queryClient'
 import { ConfigInput } from '@/features/delivery/automation/ConfigInput'
-import { deliveryPath, jobPath } from '@/features/delivery/deliveryNavState'
+import { automationPath, deliveryPath, jobPath } from '@/features/delivery/deliveryNavState'
 import { capOptions, consequenceFor, FLEET_ONLY_JOBS, JOB_CAPS, RISK_TOLERANCE_LABEL, wordForValue } from './productJobCaps'
+import { useNow } from '@/hooks/useNow'
+import { isValidTimestamp, relTime } from '@/lib/relativeTime'
+import { NO_ACTIONS_YET } from '@/features/delivery/jobs/jobText'
 import { Banner } from '@/ui/Banner'
 import { Field } from '@/ui/Field'
 import { Select } from '@/ui/Select'
@@ -121,6 +124,10 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
   // invalidated by every dial mutation (spec D10), which is what keeps it honest.
   const capacity = useCapacity()
   const jobs = useJobs()
+  const lastActionQuery = useProductLastAction(product.slug)
+  const lastAction = lastActionQuery.data?.lastAction ?? null
+  const hasLast = lastAction !== null && isValidTimestamp(lastAction.at)
+  const now = useNow(60_000, hasLast)
   const capacityRow = capacity.data?.products.find((p) => p.slug === product.slug)
 
   // A failed schema fetch is a real failure, not a slow one: without the banner
@@ -265,6 +272,15 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
           )
         })}
       </ul>
+      {lastActionQuery.data && (
+        <p className="text-xs text-ink-muted" data-testid="product-last-action">
+          {hasLast && lastAction ? (
+            <Link to={`${automationPath(lastAction.automationId)}?tab=events`} className="hover:underline" title={lastAction.at}>
+              last: {lastAction.text} {relTime(lastAction.at, now || undefined)}
+            </Link>
+          ) : NO_ACTIONS_YET}
+        </p>
+      )}
       <details open={!live} className="rounded border border-edge px-3 py-2">
         <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
         <div className="mt-2 flex flex-col gap-4">
