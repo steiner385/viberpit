@@ -31,10 +31,14 @@ beforeEach(() => {
 })
 
 describe('jobStatusText', () => {
+  it('conjugates for a single item', () => {
+    expect(jobStatusText({ ...JOBS[0]!, needsYou: 1 }, [])).toContain('1 needs you')
+  })
+
   const automations = [{ id: 'pr-doctor', status: { level: 'idle', text: 'All green' } }] as never
 
   it('leads with how many need you, then the engine status', () => {
-    expect(jobStatusText(JOBS[0]!, automations)).toBe('3 needs you · All green')
+    expect(jobStatusText(JOBS[0]!, automations)).toBe('3 need you · All green')
   })
 
   it('says nothing extra when nothing needs you', () => {
@@ -119,6 +123,19 @@ describe('JobRow', () => {
     expect(mutateAsync).toHaveBeenCalledTimes(2)
     // Using the dial never opens the row.
     expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('an empty plan says nothing to change and writes nothing on confirm', async () => {
+    vi.useRealTimers()
+    mutateAsync.mockResolvedValue({ changes: [], failures: [] })
+    mount()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Land PRs level' }), { target: { value: 'Suggest' } })
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Nothing to change.')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /Set to/ })).not.toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'OK' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(mutateAsync).toHaveBeenCalledTimes(1)
   })
 
   it('a same-level change says what changes instead of "Watch → Watch"', async () => {

@@ -1879,10 +1879,10 @@ export function useAutomations({ poll = false }: { poll?: boolean } = {}) {
 }
 
 /** The six job dials, derived server-side from the automation rows. */
-export function useJobs({ poll = false }: { poll?: boolean } = {}) {
+export function useJobs({ poll = false, enabled = true }: { poll?: boolean; enabled?: boolean } = {}) {
   return useQuery<Job[]>({
     queryKey: QK.automationJobs, queryFn: fetchJobs, staleTime: 10_000,
-    refetchInterval: poll ? 30_000 : false })
+    refetchInterval: poll ? 30_000 : false, enabled })
 }
 
 function invalidateJobWrites(qc: QueryClient) {
