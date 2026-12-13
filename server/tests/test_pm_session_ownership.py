@@ -6,7 +6,7 @@ import pytest
 
 from server.db.models import Session as DbSession
 from server.pm.queue import skip_reason
-from server.pm.queue_store import load_queue_rows, marker_holders
+from server.pm.queue_store import foreign_marker_holders, load_queue_rows, marker_holders
 from server.pm.session_ownership import (MARKER_RELEASED_STATUSES, MAX_ANCESTOR_DEPTH,
                                          marker_owners, owned_by_live_session, owner_marker)
 from server.sessions.tools.context import SessionToolContext
@@ -188,3 +188,29 @@ def test_sync_extracts_owner_markers_from_comments():
         {"body": f"{owner_marker(SID)} {owner_marker('other-1')}"}]}}
     assert _comment_owner_ids(node) == (SID, "other-1")
     assert _comment_owner_ids({}) == ()
+
+
+RUNNER_SID = "runner-1"
+
+
+def test_foreign_marker_holders_names_a_later_owner_of_a_claimed_issue():
+    """#3776: a marker added after the runner's claim is visible to its sweep —
+    on the epic, on the leaf's body or in a comment — minus the claim's own session."""
+    db = _db()
+    _, leaf = _plan(db, epic_body=owner_marker(SID))
+    leaf.comment_owner_ids = [RUNNER_SID]
+    _session(db, SID, status="done")
+    _session(db, RUNNER_SID, origin_ref=f"{REPO}#19169")
+    db.commit()
+    ref = f"{REPO}#19169"
+    assert foreign_marker_holders(db, [ref], exclude=frozenset({RUNNER_SID})) == {SID}
+    assert foreign_marker_holders(db, [ref], exclude=frozenset({SID, RUNNER_SID})) == frozenset()
+
+
+def test_foreign_marker_holders_ignores_released_owners_and_unknown_refs():
+    db = _db()
+    _plan(db, leaf_body=owner_marker(SID))
+    _session(db, SID, status="complete")
+    db.commit()
+    assert foreign_marker_holders(db, [f"{REPO}#19169"]) == frozenset()
+    assert foreign_marker_holders(db, [f"{REPO}#1", "not-a-ref"]) == frozenset()

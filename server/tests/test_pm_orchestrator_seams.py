@@ -1866,6 +1866,31 @@ async def test_backlog_verify_ready_refuses_an_issue_its_marker_owner_holds(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("result,delivered", [("sent", True), ("draining", False)])
+async def test_backlog_owner_conflict_notice_interrupts_as_the_runner(result, delivered):
+    """#3776: the notice interrupts the runner session's turn, labelled as the Backlog
+    Runner (never as the operator), and only a sent prompt counts as delivered."""
+    orch = _bare_orch()
+    sent: list = []
+
+    async def ensure_driver(sid, identity):
+        return object()
+
+    async def send_prompt(sid, text, **kw):
+        sent.append((sid, text, kw))
+        return result
+
+    orch.ensure_driver = ensure_driver
+    orch.send_prompt = send_prompt
+    assert await orch._backlog_notify_owner_conflict(
+        "s1", ["o/r#9"], ["owner-1"]) is delivered
+    (sid, text, kw), = sent
+    assert sid == "s1" and "owner-1" in text and "o/r#9" in text and "hand_back" in text
+    assert kw == {"interrupt": True,
+                  "origin": {"kind": "automation", "label": "Backlog Runner"}}
+
+
+@pytest.mark.asyncio
 async def test_backlog_announce_threads_batch_and_gh_run_into_announce_claim():
     """Phase D: the claim is the durable row, and the orchestrator seam only
     announces it — the whole batch and the orchestrator's ``gh`` seam go into
