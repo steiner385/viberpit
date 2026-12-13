@@ -1102,7 +1102,10 @@ async def test_initial_catch_up_is_paced() -> None:
 
     async def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/events") and not request.url.params.get("after_id"):
-            starts.append(time.monotonic())
+            # The grant stamp (``_catchup_next_at`` = grant + stagger), not the handler's
+            # own clock: concurrency=1, so it is this request's grant, free of httpx
+            # dispatch jitter.
+            starts.append(svc._catchup_next_at - 0.08)
             inflight["now"] += 1
             inflight["max"] = max(inflight["max"], inflight["now"])
             try:
@@ -1122,12 +1125,10 @@ async def test_initial_catch_up_is_paced() -> None:
                              for s in ids), timeout=5.0)
     assert len(starts) == 5 and inflight["max"] == 1
     gaps = [b - a for a, b in zip(starts, starts[1:])]
-    # The service stamps the 0.08 s stagger when it grants the slot; ``starts`` is
-    # stamped later, inside the handler, after httpx's variable dispatch overhead,
-    # so on a loaded runner a measured gap can undershoot 0.08 by >10 ms (0.067 seen
-    # in CI). Unstaggered, concurrency=1 alone gives ~0.03 (the handler's sleep), so
-    # 0.055 still proves the stagger is applied without timing the scheduler.
-    assert min(gaps) >= 0.055
+    # Grants are stamped by the service's own clock and each waits for the previous
+    # stagger to elapse, so consecutive grants are >= 0.08 apart by construction.
+    # Unstaggered, concurrency=1 alone would space them ~0.03 (the handler's sleep).
+    assert min(gaps) >= 0.08 - 1e-9
     await svc.aclose()
 
 
