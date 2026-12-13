@@ -14,6 +14,9 @@
 #   2. EARLY WARNING: alert on low disk, account needs-reauth, or daemon memory near the
 #      MemoryMax ceiling — the three conditions that silently broke prior deploys.
 #
+#   7. FLEET KERNEL HEALTH (#3753): SSH to each other enabled fleet host and alert on a
+#      D-tainted kernel (oops), an unclean previous boot, or new pstore crash records.
+#
 # Alerts always go to the journal; if VIBERPIT_ALERT_WEBHOOK is set (e.g. an ntfy topic
 # URL) they are also POSTed there, de-duplicated so a standing condition pings ~every 30m
 # rather than every 60s.
@@ -645,5 +648,84 @@ if [[ "$config_counts" =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
 else
   log "config coherence counters unavailable (repo import failed) — skipping"
 fi
+
+# --- 7. Fleet-host kernel health (#3753) -----------------------------------------
+# rocky took a kernel Oops on 2026-12-09 (D-tainted) and ran damaged for three days with
+# no alert: this script only ever read THIS host's state. For every other enabled fleet
+# host that has an ssh_host registered (the same field the in-app upgrade uses), read
+# three cheap signals over one SSH round-trip:
+#   TAINT   /proc/sys/kernel/tainted bit 7 (128, 'D') = the kernel oopsed this boot.
+#           Does not recover without a reboot, so it is urgent and re-pings every 30m.
+#   UNCLEAN previous boot's journal tail lacks a shutdown/reboot/poweroff target and
+#           "Journal stopped" (power loss / panic / hard reset). Alerted once per boot.
+#   PSTORE  files under /var/lib/systemd/pstore beyond the last-seen count (needs
+#           passwordless sudo; silently skipped without it).
+# Unreachable hosts are section 5's business, not alerted here.
+# shellcheck disable=SC2016  # expanded by the bash that runs it, not here
+FLEET_KERNEL_PROBE='
+t=$(cat /proc/sys/kernel/tainted 2>/dev/null); echo "TAINT=${t:-}"
+echo "BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+if prev=$(journalctl -b -1 -n 400 --no-pager 2>/dev/null) && [ -n "$prev" ]; then
+  if printf "%s" "$prev" | grep -Eq "Reached target (Shutdown|Reboot|Power-Off|System Reboot|System Power Off)|Journal stopped"; then
+    echo "UNCLEAN=0"
+  else
+    echo "UNCLEAN=1"
+  fi
+fi
+if n=$(sudo -n sh -c "ls -A /var/lib/systemd/pstore 2>/dev/null | wc -l" 2>/dev/null); then echo "PSTORE=$n"; fi
+'
+fleet_kernel_hosts=$(cd "$HEALTH_REPO_ROOT" 2>/dev/null && [ -n "${VIBERPIT_DB_URL:-${CCSWITCH_DB_URL:-}}" ] && timeout 15 "$HEALTH_PYTHON" - <<'PY' 2>/dev/null
+import asyncio, os
+
+async def main() -> None:
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+    engine = create_async_engine(os.environ.get("VIBERPIT_DB_URL") or os.environ["CCSWITCH_DB_URL"])
+    try:
+        async with engine.connect() as conn:
+            for name, ep, ssh in await conn.execute(
+                text("SELECT name, endpoint, ssh_host FROM hosts WHERE enabled AND ssh_host IS NOT NULL")
+            ):
+                print(f"{name}\t{ep}\t{ssh}")
+    finally:
+        await engine.dispose()
+
+asyncio.run(main())
+PY
+)
+while IFS=$'\t' read -r fh_name fh_ep fh_ssh; do
+  [ -n "$fh_name" ] && [ -n "$fh_ssh" ] || continue
+  case "$fh_ep" in
+    unix://*|/*) continue ;;
+    https://*) host_is_local "$(endpoint_host "$fh_ep")" && continue ;;
+  esac
+  fh_key="$(printf '%s' "$fh_name" | tr -c 'a-zA-Z0-9' '-')"
+  fh_out=$(timeout "$SSH_TIMEOUT" ssh -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" \
+    "$fh_ssh" bash -s <<<"$FLEET_KERNEL_PROBE" 2>/dev/null) || fh_out=""
+  [ -n "$fh_out" ] || continue
+  fh_taint=$(sed -n 's/^TAINT=//p' <<<"$fh_out" | head -1)
+  fh_boot=$(sed -n 's/^BOOT=//p' <<<"$fh_out" | head -1)
+  fh_unclean=$(sed -n 's/^UNCLEAN=//p' <<<"$fh_out" | head -1)
+  fh_pstore=$(sed -n 's/^PSTORE=//p' <<<"$fh_out" | head -1)
+
+  if [[ "$fh_taint" =~ ^[0-9]+$ ]] && [ $(( fh_taint & 128 )) -ne 0 ]; then
+    alert_urgent "kernel-oops-$fh_key" "fleet host ${fh_name} (${fh_ssh}) kernel is D-tainted (tainted=${fh_taint}): it oopsed this boot and stays damaged until rebooted — drain its sessions and reboot; read /var/lib/systemd/pstore for the trace (#3753)"
+  else
+    clear_alert "kernel-oops-$fh_key"
+  fi
+
+  if [ "$fh_unclean" = 1 ] && [ -n "$fh_boot" ] && [ "$(cat "$STATE_DIR/unclean-seen-$fh_key" 2>/dev/null)" != "$fh_boot" ]; then
+    alert_urgent "unclean-boot-$fh_key" "fleet host ${fh_name} (${fh_ssh}) booted after an UNCLEAN shutdown (previous boot's journal has no shutdown target — crash, power loss or hard reset); check pstore and sessions it owned (#3753)"
+    echo "$fh_boot" > "$STATE_DIR/unclean-seen-$fh_key" 2>/dev/null || true
+  fi
+
+  if [[ "$fh_pstore" =~ ^[0-9]+$ ]]; then
+    fh_last=$(cat "$STATE_DIR/pstore-count-$fh_key" 2>/dev/null)
+    if [[ "$fh_last" =~ ^[0-9]+$ ]] && [ "$fh_pstore" -gt "$fh_last" ]; then
+      alert_urgent "pstore-$fh_key" "fleet host ${fh_name} (${fh_ssh}) has $(( fh_pstore - fh_last )) new crash record(s) in /var/lib/systemd/pstore (#3753)"
+    fi
+    echo "$fh_pstore" > "$STATE_DIR/pstore-count-$fh_key" 2>/dev/null || true
+  fi
+done <<<"$fleet_kernel_hosts"
 
 exit 0

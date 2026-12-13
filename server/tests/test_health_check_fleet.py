@@ -540,3 +540,62 @@ def test_explicit_mem_warn_bytes_overrides_the_derived_threshold(tmp_path):
     out = _memory_run(tmp_path, current=12 * GIB, memory_max=str(15 * GIB),
                       script_env={"VIBERPIT_MEM_WARN_BYTES": str(10 * GIB)})
     assert "ALERT[memory]" in out, out
+
+
+# --- #3753: fleet-host kernel health -----------------------------------------------
+
+
+def _fleet_kernel_shims(tmp_path: Path, probe_out: str) -> tuple[Path, Path]:
+    bindir, state = _make_shims(tmp_path, unit_active=False)
+    _write_shim(bindir, "health-python", """
+if [ "${1:-}" = "-c" ]; then echo 3; exit 0; fi
+stdin=$(cat)
+if [[ "$stdin" == *ssh_host* ]]; then
+  printf 'rocky\\thttps://rocky.taildead.ts.net:8737\\trocky\\n'
+  exit 0
+fi
+printf '0 0'
+""")
+    _write_shim(bindir, "ssh", f"""
+echo "$*" >> "{state}/ssh-calls"
+cat >/dev/null
+printf '%s' '{probe_out}'
+""")
+    return bindir, state
+
+
+def _run_kernel(tmp_path: Path, probe_out: str) -> subprocess.CompletedProcess[str]:
+    bindir, _ = _fleet_kernel_shims(tmp_path, probe_out)
+    return _run(tmp_path, bindir, script_env={"VIBERPIT_DB_URL": "sqlite+aiosqlite:///unused.db"})
+
+
+def test_d_tainted_fleet_host_alerts_urgently(tmp_path: Path) -> None:
+    proc = _run_kernel(tmp_path, "TAINT=192\nBOOT=b1\nUNCLEAN=0\n")
+    assert "ALERT[kernel-oops-rocky]" in proc.stdout
+
+
+def test_u_tainted_clean_fleet_host_is_quiet(tmp_path: Path) -> None:
+    proc = _run_kernel(tmp_path, "TAINT=64\nBOOT=b1\nUNCLEAN=0\n")
+    assert "ALERT[kernel-oops" not in proc.stdout
+    assert "ALERT[unclean-boot" not in proc.stdout
+
+
+def test_unclean_previous_boot_alerts_once_per_boot(tmp_path: Path) -> None:
+    out = "TAINT=0\nBOOT=b1\nUNCLEAN=1\n"
+    assert "ALERT[unclean-boot-rocky]" in _run_kernel(tmp_path, out).stdout
+    bindir = tmp_path / "bin"
+    again = _run(tmp_path, bindir, script_env={"VIBERPIT_DB_URL": "sqlite+aiosqlite:///unused.db"})
+    assert "ALERT[unclean-boot-rocky]" not in again.stdout
+
+
+def test_new_pstore_records_alert_after_baseline(tmp_path: Path) -> None:
+    bindir, _ = _fleet_kernel_shims(tmp_path, "TAINT=0\nBOOT=b1\nPSTORE=0\n")
+    env = {"VIBERPIT_DB_URL": "sqlite+aiosqlite:///unused.db"}
+    assert "ALERT[pstore" not in _run(tmp_path, bindir, script_env=env).stdout
+    _write_shim(bindir, "ssh", "cat >/dev/null\nprintf 'TAINT=0\\nBOOT=b1\\nPSTORE=2\\n'\n")
+    assert "ALERT[pstore-rocky]" in _run(tmp_path, bindir, script_env=env).stdout
+
+
+def test_unreachable_fleet_host_is_not_a_kernel_alert(tmp_path: Path) -> None:
+    proc = _run_kernel(tmp_path, "")
+    assert "ALERT[kernel-oops" not in proc.stdout
