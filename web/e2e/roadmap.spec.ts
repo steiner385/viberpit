@@ -537,6 +537,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
           enabled: true, mode: 'on', modes: ['off', 'on'], status: { text: 'Idle', level: 'idle', counts: null },
           enginePolicy: 'claude_only', operatorTriggered: false, configSchema: [], config: {}, schedule: null,
           actionableCount: null, lastActiveAt: null, activeSessions: 0, workClass: 'development',
+          paused: false,
         }],
       }))
       await page.goto('/roadmap/kindash')
