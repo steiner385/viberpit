@@ -13,9 +13,9 @@ neither the network nor SSH (both were unavailable during the incident).
 
 The load-bearing assertion here is the MOUNT GUARD. Starting the daemon into a dead
 sshfs mount is what killed it in the first place (``OSError: [Errno 5] Input/output
-error: '/home/tony/.claude-accounts'``), so a down daemon plus down mounts must be left
-alone for the mount unit to fix. An ensure-unit without that guard would turn a
-self-limiting outage into a crash loop.
+error: '/home/tony/.claude-accounts'``), so the daemon is started only once the mount unit
+is active; with the mounts down the ensure unit starts THEM first (2026-12-12, below). An
+ensure-unit without that guard would turn a self-limiting outage into a crash loop.
 """
 from pathlib import Path
 
@@ -37,7 +37,7 @@ def test_ensure_unit_no_ops_when_daemon_already_active():
 
 
 def test_ensure_unit_refuses_to_start_the_daemon_without_healthy_mounts():
-    """THE safety property. A down daemon plus down mounts is not this unit's to fix.
+    """THE safety property. The daemon is never started while the mount unit is down.
 
     Without this guard the unit would start the daemon straight into the broken sshfs
     mount that killed it, once a minute, forever.
@@ -83,3 +83,83 @@ def test_health_check_no_longer_claims_restart_always_covers_this():
     assert "viberpit-daemon-ensure.timer" in script, (
         "the script should name what actually covers the cancelled-start-job case"
     )
+
+
+# --- Behavioural coverage: run the unit's real ExecStart against a fake systemctl ---
+#
+# 2026-12-12: rocky rebooted with viberpit-mounts.service and viberpit-daemon.service both
+# DISABLED (left that way by the 2026-12-03 primary migration). Nothing started the mounts,
+# and the ensure unit — which "left it to viberpit-mounts.service" — logged that once a minute
+# for ten hours while the primary adopted and stranded rocky's sessions. Deferring to a unit
+# that nothing will ever start is a deadlock, so the ensure unit now starts the mounts itself.
+# The mount guard above still holds: the daemon is started only once the mounts are active.
+
+import os
+import stat
+import subprocess
+
+_FAKE_SYSTEMCTL = """#!/bin/sh
+echo "$*" >> "$FAKE_DIR/calls"
+case "$1" in
+  is-active) [ -e "$FAKE_DIR/active-$3" ]; exit $? ;;
+  start)
+    if [ "$2" = viberpit-mounts.service ] && [ -n "$FAKE_MOUNTS_FAIL" ]; then exit 1; fi
+    touch "$FAKE_DIR/active-$2"; exit 0 ;;
+esac
+exit 2
+"""
+
+
+def _exec_start_script() -> str:
+    """The shell body of ExecStart, with systemd's line continuations joined."""
+    body = UNIT.read_text().split("ExecStart=/bin/sh -c '", 1)[1]
+    body = body.replace("\\\n", " ")
+    return body[: body.index("'\n")]
+
+
+def _run(tmp_path, *, active=(), mounts_fail=False):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "systemctl"
+    fake.write_text(_FAKE_SYSTEMCTL)
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    for unit in active:
+        (tmp_path / f"active-{unit}").touch()
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "FAKE_DIR": str(tmp_path)}
+    if mounts_fail:
+        env["FAKE_MOUNTS_FAIL"] = "1"
+    proc = subprocess.run(["/bin/sh", "-c", _exec_start_script()], env=env,
+                          capture_output=True, text=True, timeout=10)
+    calls = (tmp_path / "calls").read_text().splitlines()
+    starts = [c.split()[1] for c in calls if c.startswith("start ")]
+    return proc, starts
+
+
+def test_healthy_daemon_is_left_alone(tmp_path):
+    proc, starts = _run(tmp_path, active=("viberpit-daemon.service", "viberpit-mounts.service"))
+    assert proc.returncode == 0
+    assert starts == []
+
+
+def test_down_daemon_with_healthy_mounts_is_started(tmp_path):
+    proc, starts = _run(tmp_path, active=("viberpit-mounts.service",))
+    assert proc.returncode == 0
+    assert starts == ["viberpit-daemon.service"]
+
+
+def test_down_mounts_are_started_before_the_daemon(tmp_path):
+    """The 2026-12-12 rocky deadlock: nothing else will ever start a disabled mount unit."""
+    proc, starts = _run(tmp_path)
+    assert proc.returncode == 0
+    assert starts == ["viberpit-mounts.service", "viberpit-daemon.service"]
+
+
+def test_daemon_is_not_started_when_the_mounts_fail_to_come_up(tmp_path):
+    """The #765 safety property survives: never start the daemon into a dead mount."""
+    proc, starts = _run(tmp_path, mounts_fail=True)
+    assert proc.returncode == 0, "a failed mount attempt is retried next tick, not a unit failure"
+    assert starts == ["viberpit-mounts.service"]
+
+
+def test_ensure_unit_no_longer_defers_to_a_unit_nothing_starts():
+    assert "leaving it to viberpit-mounts.service" not in UNIT.read_text()

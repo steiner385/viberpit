@@ -721,7 +721,9 @@ script and the held authority unit can stay (inert). No live config path changed
       `systemctl enable --now viberpit.service viberpit-deploy-controller.service`. Enabled, so a
       reboot during the soak comes back as the primary.
    2. Old primary: `systemctl enable --now viberpit-mounts.service`, then
-      `systemctl enable --now viberpit-daemon.service`. Workers: mounts, then daemon. New primary:
+      `systemctl enable --now viberpit-daemon.service`. Workers: the same `enable --now`, mounts
+      then daemon, even if step 3 only stopped them: a worker left `disabled` stays down after its
+      next reboot (rocky, 2026-12-03 → 2026-12-12). New primary:
       `systemctl enable --now viberpit-mounts.service` (the archive mount).
       Verify the mounts **as `tony`**:
       `sudo -u tony mountpoint -q /home/tony/.claude-accounts && echo ok`. Root gets
@@ -760,7 +762,8 @@ script and the held authority unit can stay (inert). No live config path changed
    `*.pre-thready-…` copies.
 9. **Resume.** `systemctl enable --now viberpit-health.timer` on the **new primary** (its daemon,
    edge and controller were enabled in step 6), and re-enable `viberpit-daemon-ensure.timer` on
-   every worker (the old primary included). Do **not** re-enable anything disabled on the old
+   every worker (the old primary included). On every worker confirm
+   `systemctl is-enabled viberpit-mounts.service viberpit-daemon.service` prints `enabled` twice. Do **not** re-enable anything disabled on the old
    primary in step 3 other than its daemon (step 6). Then automations and the Backlog Runner.
 
 Rollback after step 6 (the new primary has taken writes, so its data is now authoritative):
