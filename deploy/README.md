@@ -344,6 +344,10 @@ PYTHONPATH=<repo>/src <repo>/.venv/bin/python -m server.deploy --once
   steps above by hand (`sudo install -m644 ... && sudo systemctl daemon-reload`)
   and then restart the affected service(s), or the running unit stays on its old
   config indefinitely.
+- **Seed recommended automation modes only on the real data.** Booting an edge against an *empty*
+  Postgres before a data import seeds the recommended automation-job modes into the fresh database;
+  the import then has to overwrite them. Import first, or boot the edge only after the data is in
+  (#3758).
 - **Migrations never run automatically** (see "Notes" under the AI assistant migration,
   `server/db/migrations/versions/0022_assistant_sessions.py`): `_reconcile_columns` ALTER-ADDs the
   new nullable columns on both dialects at startup, but reconcile never creates indexes on an

@@ -1,6 +1,6 @@
 // `ConfigPanel` — essentials first, everything else folded under "Advanced (N)".
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import type { Automation, ConfigField } from '@/api/automations'
 import { ConfigPanel } from './ConfigPanel'
@@ -33,6 +33,19 @@ describe('ConfigPanel essentials', () => {
     expect(details).toContainElement(screen.getByText('Label b'))
     expect(details).toContainElement(screen.getByText('Label c'))
     expect(details).not.toContainElement(screen.getByText('Label a'))
+  })
+
+  it('remembers the Advanced fold per engine across remounts', () => {
+    localStorage.clear()
+    const schema = [f('a', { essential: true }), f('b')]
+    const first = renderPanel(schema)
+    const details = screen.getByText('Advanced (1)').closest('details')!
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+    first.unmount()
+    renderPanel(schema)
+    expect(screen.getByText('Advanced (1)').closest('details')).toHaveAttribute('open')
+    localStorage.clear()
   })
 
   it('never renders a deprecated field', () => {

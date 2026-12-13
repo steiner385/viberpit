@@ -13,6 +13,19 @@ import { usePatchAutomation } from '@/api/hooks'
 import { Field } from '@/ui/Field'
 import { ConfigInput } from './ConfigInput'
 import { deliveryPath } from '../deliveryNavState'
+import { storageKey } from '@/lib/storageKey'
+
+/** Whether an engine's "Advanced (N)" fold was left open — remembered per engine (#3758). */
+const advancedOpenKey = (id: string) => storageKey(`config.advancedOpen.${id}`)
+function readAdvancedOpen(id: string): boolean {
+  try { return localStorage.getItem(advancedOpenKey(id)) === 'true' } catch { return false }
+}
+function writeAdvancedOpen(id: string, open: boolean): void {
+  try {
+    if (open) localStorage.setItem(advancedOpenKey(id), 'true')
+    else localStorage.removeItem(advancedOpenKey(id))
+  } catch { /* storage unavailable */ }
+}
 
 export function ConfigPanel({ automation: a }: { automation: Automation }) {
   const patch = usePatchAutomation()
@@ -82,7 +95,11 @@ export function ConfigPanel({ automation: a }: { automation: Automation }) {
     <section aria-label="Configuration">
       <div className="space-y-3">{primary.map(renderField)}</div>
       {advanced.length > 0 && (
-        <details className="mt-4">
+        <details
+          className="mt-4"
+          open={readAdvancedOpen(a.id)}
+          onToggle={(e) => writeAdvancedOpen(a.id, e.currentTarget.open)}
+        >
           <summary className="cursor-pointer text-sm font-medium">Advanced ({advanced.length})</summary>
           <div className="space-y-3 mt-3">{advanced.map(renderField)}</div>
         </details>
