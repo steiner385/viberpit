@@ -143,9 +143,52 @@ class TestJanitorLoop:
                     "kept_error": 0, "evicted_dirty": 0}
 
         with patch("ccswitch.worktrees_janitor.sweep_orphaned_worktrees", mock_sweep):
-            archived_cwds = await orch._fetch_archived_cwds()
+            archived_cwds = await orch._fetch_protected_cwds()
             orch._janitor_sweep_once(archived_cwds)
 
         await dispose_db()
 
         assert os.path.abspath(archived_cwd) in captured["live_cwds"]
+
+
+class TestJanitorProtectsRowsOnOtherHosts:
+    """A worker rehydrates only rows stamped to itself, so a session adopted away
+    (restamped to another host) is absent from _records. Its row is still live and
+    the tree may be handed back or moved, so the sweep must keep it (rocky,
+    2026-12-11: ed4fe228, c261338b, 1346e885, 61d8fc82 removed after adoption)."""
+
+    @pytest.mark.asyncio
+    async def test_live_row_stamped_elsewhere_is_protected(self, tmp_path):
+        orch = await _build_orch(tmp_path)
+        adopted_cwd = str(tmp_path / "adopted-wt")
+        ended_cwd = str(tmp_path / "ended-wt")
+        async with db_session() as db:
+            db.add(DbSession(
+                id="adopted-1", name="Adopted", account_name="acc1",
+                engine_session_id=None, status="idle", host="thready",
+                cwd=adopted_cwd,
+            ))
+            db.add(DbSession(
+                id="ended-1", name="Ended", account_name="acc1",
+                engine_session_id=None, status="ended", host="thready",
+                cwd=ended_cwd,
+            ))
+
+        captured = {}
+
+        def mock_sweep(repo_root, live_cwds, **kw):
+            captured["live_cwds"] = live_cwds
+            return {"scanned": 0, "removed": 0, "kept_live": 0,
+                    "kept_young": 0, "kept_dirty": 0, "kept_unpushed": 0,
+                    "kept_error": 0, "evicted_dirty": 0}
+
+        with patch("viberpit.worktrees_janitor.sweep_orphaned_worktrees", mock_sweep), \
+             patch("server.sessions.orchestrator.self_host_name", return_value="rocky"):
+            await orch._janitor_tick()
+
+        await dispose_db()
+
+        assert "adopted-1" not in orch._records
+        assert os.path.abspath(adopted_cwd) in captured["live_cwds"]
+        # An ended row protects nothing: its tree is fair game, as before.
+        assert os.path.abspath(ended_cwd) not in captured["live_cwds"]

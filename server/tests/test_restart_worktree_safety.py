@@ -119,6 +119,35 @@ def test_missing_managed_worktree_without_branch_refuses_the_build(env, caplog):
     assert any("worktree.missing" in r.getMessage() for r in caplog.records)
 
 
+def test_missing_detached_worktree_is_recreated_detached(env, caplog):
+    """A detached session (row branch NULL) whose tree is gone — ed4fe228, removed by
+    rocky's janitor after adoption to thready, 2026-12-11 — is rebuilt detached, as it
+    was created, with the same WARNING, audit and notice as a branch recreation."""
+    shutil.rmtree(env["cwd"])
+
+    async def run():
+        orch = await _orch(env, cwd=env["cwd"], branch=None)
+        drv = await _ensure(orch, env)
+        async with db_session() as db:
+            audits = (await db.execute(select(AuditEvent).where(
+                AuditEvent.type == "session.worktree_recreated"))).scalars().all()
+        await _close(orch, env["sid"])
+        return orch, drv, audits
+
+    with caplog.at_level("WARNING"):
+        orch, drv, audits = asyncio.run(run())
+    assert drv is not None
+    assert (Path(env["cwd"]) / ".git").exists()
+    assert worktrees.current_branch(env["cwd"]) is None, "rebuilt detached, no branch"
+    assert _git("rev-parse", "HEAD", cwd=env["cwd"]) == _git("rev-parse", "main",
+                                                             cwd=env["clone"])
+    assert any("worktree.recreated" in r.getMessage() for r in caplog.records)
+    assert len(audits) == 1 and audits[0].detail["branch"] is None
+    assert audits[0].detail["detached"] is True
+    preamble = orch._pending_prompt_preambles[env["sid"]]
+    assert len(preamble) == 1 and "detached" in preamble[0]
+
+
 def test_existing_worktree_is_never_recreated(env):
     marker = Path(env["cwd"]) / "uncommitted.txt"
     marker.write_text("precious\n")

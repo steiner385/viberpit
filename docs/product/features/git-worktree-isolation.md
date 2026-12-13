@@ -64,11 +64,18 @@ never written to `.git/config`).
   `git config --worktree core.hooksPath X`; a plain write does not apply to your pinned worktree.
   Clones with `core.worktree` set in shared config are skipped (git's documented caveat).
 - **Janitor.** `sweep_orphaned_worktrees()` (`src/viberpit/worktrees_janitor.py`) runs at startup
-  then periodically; it reclaims a worktree only when it is **not** in the live-cwd set, old
+  then periodically; it reclaims a worktree only when it is **not** in the live-cwd set (this
+  host's records plus the cwd of every non-`ended` session row on **any** host, so a session
+  adopted away from this host, or archived, keeps its tree), old
   enough (default 24 h), clean (`git status --porcelain` empty), and fully pushed (or its upstream
   is `[gone]` after a squash-merge). Dirty, abandoned worktrees are stashed and force-evicted only
   after a max-dirty-age (default 7 days). `clear_stale_registration()` replaced the repo-global
   `git worktree prune` that was reaping live siblings (#425, #630).
+- **Recreation.** A missing managed worktree of a session stamped to this host is rebuilt by
+  `recreate_worktree()` from the session's branch, or, for a detached session (`branch` NULL),
+  detached at the fetched remote default tip, the same base `create_worktree()` used. It is loud
+  either way: a `worktree.recreated` WARNING, a `session.worktree_recreated` audit and a notice on
+  the next prompt naming any recovery refs.
 - **Disk preflight.** `check_disk_headroom()` uses `os.statvfs()` to check both free bytes and
   free inodes before any git churn, raising `DiskSpaceError` with a stable marker; defaults are
   overridable via `VIBERPIT_MIN_FREE_BYTES` (2 GiB) and `VIBERPIT_MIN_FREE_INODES` (100k) (#625,
