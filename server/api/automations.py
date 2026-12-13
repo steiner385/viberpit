@@ -540,6 +540,11 @@ async def apply_engine_state(db, automation, row: AutomationRow, *, enabled: boo
         await automation.on_state_change(enabled=row.enabled, mode=row.mode,
                                          config=row.config or {}, ctx=ctx)
     except Exception as e:
+        # ``emit`` writes through its own session; on SQLite it would wait out the
+        # busy timeout behind this request's flushed, uncommitted row writes. The
+        # state change is kept whatever the engine's reaction did (it is
+        # best-effort), so commit it first and the event lands at once.
+        await db.commit()
         await ctx.emit("error", "on_state_change failed", kind="error")
         return str(e) or type(e).__name__
     return None
