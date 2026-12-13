@@ -775,7 +775,7 @@ def test_set_job_rejects_unavailable_level():
 
 
 def test_set_job_reports_state_change_failure_and_keeps_writes():
-    from unittest.mock import AsyncMock
+    import time
 
     from server.automations.context import AutomationContext
     from server.automations.registry import registry
@@ -783,17 +783,25 @@ def test_set_job_reports_state_change_failure_and_keeps_writes():
     async def _boom(**_kw):
         raise RuntimeError("boom")
 
-    # ``emit`` is stubbed: on SQLite its own session waits out the busy timeout
-    # behind the request's uncommitted row writes (Postgres row locks don't
-    # conflict). What is pinned is that the failure is emitted, not raised.
-    emit = AsyncMock()
+    # ``emit`` runs for real (a stub hid the SQLite busy-timeout stall behind the
+    # request's uncommitted writes): it must return promptly and the failure must
+    # be emitted, not raised.
+    real_emit = AutomationContext.emit
+    calls: list[tuple] = []
+
+    async def _spy(self, *a, **k):
+        t0 = time.monotonic()
+        await real_emit(self, *a, **k)
+        calls.append((a, k, time.monotonic() - t0))
+
     with _client() as c, patch.object(registry.get("cicd-doctor"), "on_state_change",
                                       new=_boom), \
-            patch.object(AutomationContext, "emit", new=emit):
+            patch.object(AutomationContext, "emit", new=_spy):
         r = c.post("/api/automations/jobs/prs", json={"level": "Act"}, headers=H)
         assert r.status_code == 200
         assert r.json()["failures"] == [{"id": "cicd-doctor", "error": "boom"}]
-        emit.assert_any_await("error", "on_state_change failed", kind="error")
+        failed = [x for x in calls if x[0][1] == "on_state_change failed"]
+        assert failed and failed[0][2] < 5
         rows = _db_rows(c)
         assert rows["pr-doctor"] == (True, "auto")
         assert rows["cicd-doctor"] == (True, "propose")
