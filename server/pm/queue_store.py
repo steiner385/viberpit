@@ -131,6 +131,28 @@ def marker_holders(db: Session, ids: Iterable[str]) -> frozenset[str]:
         DbSession.id.in_(wanted), DbSession.status.notin_(MARKER_RELEASED_STATUSES))))
 
 
+def foreign_marker_holders(db: Session, refs: Iterable[str], *,
+                           exclude: AbstractSet[str] = frozenset()) -> frozenset[str]:
+    """Sessions — other than *exclude* — whose ownership marker on any of *refs* (body,
+    recent comment, or an ancestor's) still holds (#3776). The runner's in-flight
+    check: a marker added AFTER its claim never passes through the claim-time live
+    check, so the sweep asks this of every running claim. Read from the mirror, so it
+    trails GitHub by a sync interval — fine for a notice, never used to dispatch."""
+    from sqlalchemy import tuple_
+
+    from .refs import split_ref
+    parts = [p for p in (split_ref(r) for r in refs) if p is not None]
+    if not parts:
+        return frozenset()
+    items = list(db.scalars(select(WorkItem).where(
+        WorkItem.kind == "issue", tuple_(WorkItem.repo, WorkItem.number).in_(parts))))
+    if not items:
+        return frozenset()
+    nodes = _ownership_nodes(db, items)
+    named = {sid for _ref, body, _parent in nodes.values() for sid in marker_owners(body)}
+    return marker_holders(db, named - set(exclude))
+
+
 def load_queue_rows(db: Session, *, now: datetime,
                     claimed_refs: AbstractSet[str] = frozenset()) -> list[QueueRow]:
     """One ``QueueRow`` per open, board-linked issue across every onboarded product.

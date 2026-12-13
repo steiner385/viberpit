@@ -632,6 +632,14 @@ SessionHandBack = Callable[["str | None"], Awaitable["str | None"]]
 # nothing can change before (``recheck_at``, #3216), or None. A future time parks the
 # item as a timed wait — no owner hold — that lifts itself then.
 SessionRecheckAt = Callable[["str | None"], Awaitable["str | None"]]
+# Owner-marker conflict (#3776): ``foreign_owners(issues, exclude)`` -> the sessions,
+# other than the claim's own (*exclude*), whose ownership marker on a claimed issue (or
+# an ancestor) still holds. A marker added AFTER the claim never meets the claim-time
+# live check, so the sweep asks this of every running claim.
+ForeignOwners = Callable[["list[str]", "frozenset[str]"], Awaitable["frozenset[str]"]]
+# ``notify_owner_conflict(session_id, issues, owners)`` -> True once the claim's session
+# was told; False (no driver, draining, refused) retries on the next sweep.
+NotifyOwnerConflict = Callable[[str, "list[str]", "list[str]"], Awaitable[bool]]
 # Grouping-optimizer seam: recompute + persist the group plan from the live
 # backlog; returns the number of groups stored. MUST raise on a model/plan
 # failure (rather than storing an empty plan over a real backlog) so the loop
@@ -837,6 +845,8 @@ class BacklogRunnerLoop:
         held_targets: HeldTargets | None = None,
         model_quota_out: ModelQuotaOut | None = None,
         mark_dead_claims: Callable[[dict], Awaitable[dict]] | None = None,
+        foreign_owners: ForeignOwners | None = None,
+        notify_owner_conflict: NotifyOwnerConflict | None = None,
     ) -> None:
         self._ctx = ctx
         self._select_batch = select_batch          # Plan B: -> Batch | None
@@ -873,6 +883,8 @@ class BacklogRunnerLoop:
         self._session_resolution = session_resolution or _stub_session_resolution
         self._held_targets = held_targets or _stub_held_targets  # what backs a gave_up row
         self._session_ended = session_ended         # (session_id) -> bool | None
+        self._foreign_owners = foreign_owners       # #3776; None = no in-flight check
+        self._notify_owner_conflict = notify_owner_conflict
         # (session_id) -> True when the session row is terminal OR no longer exists.
         # The evidence bar for discharging a pre-ownership (token-less) claim; an
         # unwired seam leaves those rows untouched (``_release_legacy_claim``).
@@ -2690,6 +2702,7 @@ class BacklogRunnerLoop:
                     "outcome": "merged", "pr_number": st.get("closing_pr"),
                     "fallback": self._outcome_fallback(st)})
             return
+        st = await self._notice_owner_conflict(target, st)
         if st.get("dispatch_kind") == "investigate":
             # An INVESTIGATION is settled from the issue and the hold, never from PR
             # state (spec 2026-09-18 §5). It opens no PR by design, so every branch
@@ -3482,6 +3495,40 @@ class BacklogRunnerLoop:
             log.warning("backlog_runner.session_ran_probe_failed sid=%s", sid,
                         exc_info=True)
             return True
+
+    async def _notice_owner_conflict(self, target: str, st: dict) -> dict:
+        """Tell a running claim's session that another session has since claimed its
+        issue with an ownership marker (#3776), once per foreign owner.
+
+        The claim-time live check (``verify_ready``) only sees markers present when
+        the runner claims; one added afterwards left the runner session building the
+        same items as the marker's owner. This never releases the claim or stops the
+        session itself — the marker only suppresses dispatch, and what to do about
+        work already in flight is the session's (and its operator's) call. Returns
+        the claim state, updated with the owners already told. Best-effort: a probe or
+        delivery failure is retried on the next sweep and never stalls it."""
+        if self._foreign_owners is None or self._notify_owner_conflict is None:
+            return st
+        sid = st.get("implementation_session_id") or st.get("session_id")
+        if not sid or not await self._session_alive(st):
+            return st
+        issues = list(st.get("issues") or [target])
+        own = frozenset(s for s in (st.get("session_id"), st.get("implementation_session_id")) if s)
+        told = list(st.get("owner_conflict_notified") or [])
+        try:
+            owners = await self._foreign_owners(issues, own)
+            new = sorted(set(owners) - set(told))
+            if not new or not await self._notify_owner_conflict(sid, issues, new):
+                return st
+        except Exception:
+            log.warning("backlog_runner.owner_conflict_failed target=%s", target, exc_info=True)
+            return st
+        await self._ctx.emit(
+            "warn", f"{target} was claimed by another session after dispatch — "
+            "the runner session was told", kind="owner_conflict", target=target,
+            session_id=sid, detail={"owners": new, "issues": issues})
+        updated = {**st, "owner_conflict_notified": told + new}
+        return updated if await self._ctx.compare_target_state(target, st, updated) else st
 
     async def _session_alive(self, st: dict) -> bool:
         """Whether the spawned session for this target is still in flight.

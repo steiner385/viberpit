@@ -1896,6 +1896,8 @@ class SessionOrchestrator:
             verify_ready=lambda batch: self._backlog_verify_ready(batch),
             queue_tail=self._backlog_queue_tail,
             mark_dead_claims=mark_dead_claims,
+            foreign_owners=self._backlog_foreign_owners,
+            notify_owner_conflict=self._backlog_notify_owner_conflict,
         )
         self._backlog_task: asyncio.Task | None = None
         # The last ranked candidate pool ``_backlog_query_queue`` produced, kept so
@@ -12533,6 +12535,41 @@ class SessionOrchestrator:
                      batch.primary, ",".join(sorted(held)))
             return False
         return True
+
+    async def _backlog_foreign_owners(self, issues: list[str],
+                                      exclude: frozenset[str]) -> frozenset[str]:
+        """#3776: sessions other than *exclude* holding an ownership marker on a
+        running claim's issues, from the mirror (``queue_store.foreign_marker_holders``)."""
+        from server.pm.queue_store import foreign_marker_holders
+        async with db_session() as db:
+            return await db.run_sync(
+                lambda s: foreign_marker_holders(s, issues, exclude=exclude))
+
+    async def _backlog_notify_owner_conflict(self, session_id: str, issues: list[str],
+                                             owners: list[str]) -> bool:
+        """#3776: tell the runner session *session_id* that *owners* claimed its issues
+        with an ownership marker after it was dispatched. Interrupts the in-flight turn
+        — every minute it keeps building is duplicate work. True only once delivered."""
+        from server.automations.ownership import StaleOwnership
+        text = (
+            f"Another ViberPit session ({', '.join(owners)}) has claimed "
+            f"{', '.join(issues)} with an ownership marker since you were dispatched, "
+            "so it may be building the same items. Stop starting new work on them. "
+            "Check the issue's latest comments for what that session has taken: if a "
+            "pull request of yours is already open and not duplicated, finish it; "
+            "otherwise call hand_back explaining the overlap rather than continuing.")
+        try:
+            if await self.ensure_driver(session_id, SYSTEM_IDENTITY) is None:
+                return False
+            result = await self.send_prompt(
+                session_id, text, interrupt=True,
+                origin={"kind": "automation", "label": "Backlog Runner"})
+        except StaleOwnership:
+            return False
+        if result != "sent":
+            log.info("backlog.owner_conflict_notice_undelivered sid=%s result=%s",
+                     session_id, result)
+        return result == "sent"
 
     async def _backlog_batch_for(self, target: str):
         """Reconstruct the claimed Batch for *target* from its durable state

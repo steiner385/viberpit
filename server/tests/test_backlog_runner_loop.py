@@ -5763,3 +5763,89 @@ def test_a_raising_retract_seam_never_stalls_the_release(tmp_path):
         assert not await ctx.get_target_state("r#1")   # released all the same
 
     asyncio.run(run())
+
+
+# --------------------------------------------------------------------------- #
+# #3776: an owner marker added after the claim                                 #
+# --------------------------------------------------------------------------- #
+
+def _wire_owner_conflict(loop, *, owners, delivered=True):
+    """Wire the two #3776 seams onto a built loop; returns the notice recorder."""
+    told: list = []
+    asked: list = []
+
+    async def foreign_owners(issues, exclude):
+        asked.append((list(issues), set(exclude)))
+        return frozenset(owners) - exclude
+
+    async def notify(session_id, issues, new):
+        told.append((session_id, list(issues), list(new)))
+        return delivered
+
+    loop._foreign_owners = foreign_owners
+    loop._notify_owner_conflict = notify
+    return told, asked
+
+
+def test_a_marker_added_after_the_claim_tells_the_runner_session_once(tmp_path):
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'oc.db'}"
+
+    async def run():
+        await init_db(db_url=db_url)
+        await _seed_row()
+        loop, _rec, ctx = build_loop(mode="off", candidates=[])
+        told, asked = _wire_owner_conflict(loop, owners={"owner-1", "s1"})
+        await _set_owned_state(ctx, "o/r#9", {
+            "session_id": "s1", "repo": "o/r", "issues": ["o/r#9", "o/r#10"],
+            "claimed": True})
+
+        await loop.tick()
+        assert asked == [(["o/r#9", "o/r#10"], {"s1"})]
+        assert told == [("s1", ["o/r#9", "o/r#10"], ["owner-1"])]
+        st = await ctx.get_target_state("o/r#9")
+        assert st["owner_conflict_notified"] == ["owner-1"] and st["claimed"] is True
+        assert len(await ctx.list_events(kind="owner_conflict")) == 1
+
+        await loop.tick()          # same owner: no second notice
+        assert len(told) == 1
+
+    asyncio.run(run())
+
+
+def test_an_undelivered_owner_conflict_notice_is_retried(tmp_path):
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'oc2.db'}"
+
+    async def run():
+        await init_db(db_url=db_url)
+        await _seed_row()
+        loop, _rec, ctx = build_loop(mode="off", candidates=[])
+        told, _ = _wire_owner_conflict(loop, owners={"owner-1"}, delivered=False)
+        await _set_owned_state(ctx, "o/r#9", {
+            "session_id": "s1", "repo": "o/r", "issues": ["o/r#9"], "claimed": True})
+
+        await loop.tick()
+        await loop.tick()
+        assert len(told) == 2
+        assert "owner_conflict_notified" not in await ctx.get_target_state("o/r#9")
+        assert await ctx.list_events(kind="owner_conflict") == []
+
+    asyncio.run(run())
+
+
+def test_an_ended_claim_session_is_never_told(tmp_path):
+    """Waking a finished session to tell it about an overlap would revive it."""
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'oc3.db'}"
+
+    async def run():
+        await init_db(db_url=db_url)
+        await _seed_row()
+        loop, _rec, ctx = build_loop(mode="off", candidates=[])
+        told, asked = _wire_owner_conflict(loop, owners={"owner-1"})
+        await _set_owned_state(ctx, "o/r#9", {
+            "session_id": "s1", "repo": "o/r", "issues": ["o/r#9"], "claimed": True,
+            "_ended": True})
+
+        await loop.tick()
+        assert told == [] and asked == []
+
+    asyncio.run(run())
