@@ -77,7 +77,7 @@ export const automationsViewPath = (view: AutomationsView) =>
  *  opened from All engines goes back to All engines, a job back to Jobs. */
 export function deliveryBackPath(scope: DeliveryScope, pathname: string, search: string): string {
   // An engine opened through a job's "Advanced ›" (`?from=<job>`) goes back to that job.
-  const from = pathname.startsWith(`${DELIVERY_PATH}/automations/`) ? new URLSearchParams(search).get('from') : null
+  const from = new URLSearchParams(search).get('from')
   if (from) return jobPath(from)
   return scope === 'automations' ? automationsViewPath(automationsView(pathname, search)) : deliveryPath(scope)
 }
