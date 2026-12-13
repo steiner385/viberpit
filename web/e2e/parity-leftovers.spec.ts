@@ -12,6 +12,7 @@
  */
 import { test, expect, type Page, type Request } from '@playwright/test'
 import { replayFrame, userTurn, assistantTurn, wire } from './fixtures/wsFrames'
+import { phone } from './support/device'
 import type { SessionEvent } from '../src/session/events'
 
 const sid = 'parity-session'
@@ -228,7 +229,7 @@ for (const width of [1440, 390]) {
 }
 
 test.describe('touch targets — phone, coarse pointer', () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  test.use(phone({ width: 390, height: 844 }))
 
   test('the error-card actions and the worktree actions are at least 44px tall', async ({ page }) => {
     await openSession(page, 390)

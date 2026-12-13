@@ -109,19 +109,24 @@ async function printed(page: Page, ladder: unknown, save?: string): Promise<{ pa
   }
 }
 
+/** `page.pdf` exists only in headless Chromium; Firefox and WebKit throw (#3754). */
+const PDF_CHROMIUM_ONLY = 'page.pdf is Chromium-only'
+
 /** Letter landscape in PDF points. */
 const LETTER_LANDSCAPE = '/MediaBox [0 0 792 612]'
 
 test.describe('Milestones — Export PDF', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
-  test('the KinDash fixture prints on one landscape Letter page', async ({ page }) => {
+  test('the KinDash fixture prints on one landscape Letter page', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', PDF_CHROMIUM_ONLY)
     const pdf = await printed(page, KINDASH, 'test-results/milestones-print.pdf')
     expect(pdf.pages).toBe(1)
     expect(pdf.boxes).toEqual([LETTER_LANDSCAPE])
   })
 
-  test('a 6-milestone ladder prints on one page', async ({ page }) => {
+  test('a 6-milestone ladder prints on one page', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', PDF_CHROMIUM_ONLY)
     const pdf = await printed(page, SIX)
     expect(pdf.pages).toBe(1)
     expect(pdf.boxes).toEqual([LETTER_LANDSCAPE])

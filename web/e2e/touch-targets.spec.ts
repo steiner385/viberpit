@@ -14,6 +14,7 @@
  */
 import { test, expect, type Page } from '@playwright/test'
 import { replayFrame, wire } from './fixtures/wsFrames'
+import { phone } from './support/device'
 
 const MOCK_SESSIONS = Array.from({ length: 3 }, (_, i) => ({
   id: `sess-${i}`,
@@ -51,7 +52,7 @@ const targetBox = async (locator: ReturnType<Page['locator']>) => {
 }
 
 test.describe('Sessions list-controls touch targets — phone, coarse pointer', () => {
-  test.use({ viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true })
+  test.use(phone({ width: 393, height: 852 }))
 
   // On the `narrow` variant the filters and ordering fold behind one "Filters"
   // toggle (2026-09-29 critique, P1); only search and the toggle are visible
@@ -172,7 +173,7 @@ async function expectNoPageOverflow(page: Page) {
 }
 
 test.describe('Changes tab comment gutter — phone, coarse pointer', () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  test.use(phone({ width: 390, height: 844 }))
 
   test('rows stay one line tall; each gutter has a 44px-wide, row-high hit area that never reaches a neighbour', async ({ page }) => {
     await openChanges(page)
