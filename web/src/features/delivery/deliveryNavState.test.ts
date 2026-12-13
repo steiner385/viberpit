@@ -2,9 +2,10 @@
 import { describe, it, expect } from 'vitest'
 import {
   AUTOMATION_ROUTE, CAPACITY_KEY, CAPACITY_ROUTE, CI_REPO_ROUTE, DELIVERY_PATH, automationKey, automationPath,
-  automationsView, automationsViewPath, deliveryBackPath, capacityPath, ciRepoKey, ciRepoPath, jobKey, jobPath,
+  automationsView, automationsViewPath, capacityPath, ciRepoKey, ciRepoPath, jobKey, jobPath,
   deliveryOpenItem, deliveryPath, deliveryScope, deliveryScopeForSearch, keyForDeliveryItem,
 } from './deliveryNavState'
+import { deliveryBackPath } from './deliveryBackNav'
 
 describe('deliveryNavState', () => {
   it('spells the paths once', () => {
