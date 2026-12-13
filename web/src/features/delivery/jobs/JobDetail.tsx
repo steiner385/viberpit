@@ -11,7 +11,7 @@ import { SectionHeading } from '@/ui/SectionHeading'
 import { automationPath } from '../deliveryNavState'
 import { ProblemsInbox } from '../automation/FeedbackInbox'
 import { JobLevelControl } from './JobLevelControl'
-import { customLine, heldBackLine } from './jobText'
+import { customLine, engineMayDoLines, heldBackLine } from './jobText'
 
 export interface JobDetailProps {
   job: Job
@@ -20,6 +20,7 @@ export interface JobDetailProps {
 }
 
 export function JobDetail({ job, automations }: JobDetailProps) {
+  const mayDo = engineMayDoLines(job, automations)
   return (
     <div className="space-y-4">
       <section className="space-y-2" aria-label="Level">
@@ -29,6 +30,11 @@ export function JobDetail({ job, automations }: JobDetailProps) {
         </div>
         <p className="text-sm text-ink">{job.promise}</p>
         {job.heldBack.length > 0 && <p className="text-sm text-ink">{heldBackLine(job)}</p>}
+        {mayDo.length > 0 && (
+          <ul aria-label="What it may do now" className="space-y-0.5 text-sm text-ink-muted">
+            {mayDo.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        )}
       </section>
       <section className="space-y-2" aria-labelledby="job-engines">
         <SectionHeading id="job-engines">Engines</SectionHeading>

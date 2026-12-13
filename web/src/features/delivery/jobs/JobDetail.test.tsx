@@ -76,6 +76,14 @@ describe('JobDetail', () => {
     expect(screen.getByText('Held back: CI auto-repair waits for you')).toHaveClass('text-ink')
   })
 
+  it('states what each running engine may do now, in the engine\'s own words, and nothing for the rest', () => {
+    mount()
+    const list = screen.getByRole('list', { name: 'What it may do now' })
+    expect(within(list).getByText('PR doctor: Repairs eligible PRs within configured permissions.')).toBeInTheDocument()
+    // Engines whose mode has no description say nothing rather than a guess.
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1)
+  })
+
   it('tabulates the engines under exactly Engine · Recommended · Current · Status, then Advanced', () => {
     mount()
     const table = screen.getByRole('table', { name: 'Engines' })

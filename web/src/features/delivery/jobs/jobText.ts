@@ -43,6 +43,20 @@ export function jobStatusText(job: Job, automations: readonly Automation[]): str
   return [needs, engines].filter(Boolean).join(' · ')
 }
 
+/** What each running engine does at its CURRENT setting, in the engine's own words
+ *  (its oversight `modeDescriptions`, the one source for what a mode may do) —
+ *  never composed here, so the line cannot promise more than the engine says.
+ *  Off engines and engines with no description say nothing. */
+export function engineMayDoLines(job: Pick<Job, 'engines'>, automations: readonly Automation[]): string[] {
+  const lines: string[] = []
+  for (const e of job.engines) {
+    if (e.rung === 'Off') continue
+    const text = automations.find((a) => a.id === e.id)?.oversight?.modeDescriptions[e.mode]?.trim()
+    if (text) lines.push(`${e.name}: ${text}`)
+  }
+  return lines
+}
+
 export const NO_ACTIONS_YET = 'no actions yet'
 export const UNDO_LINE = 'You can set this back here at any time.'
 
