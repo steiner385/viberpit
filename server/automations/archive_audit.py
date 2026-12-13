@@ -36,6 +36,8 @@ class ArchiveAudit:
                    "Files a review finding for a premature completion by default; "
                    "automatic reopening is an explicit opt-in.")
     modes: tuple[str, ...] = ("off", "propose", "auto_reopen")
+    #: An enabled row with no (or an unknown) mode runs this (``default_mode_of``).
+    default_mode = "propose"
     # Pre-#1611 the one active mode was "act" = auto-unarchive. That is not consent to the
     # new explicit auto_reopen opt-in (decision of record 6), so a stored "act" reads as
     # propose (review finding, nothing reopened).

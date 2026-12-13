@@ -6,8 +6,54 @@ import { JOBS } from '../__fixtures__/jobs'
 import { AUTOMATIONS } from '../__fixtures__/automations'
 import { JobDetail } from './JobDetail'
 
+const inbox = vi.hoisted(() => ({
+  clusters: {
+    clusters: [{
+      id: 'c1', title: 'Composer loses the draft', count: 2, category: 'bug', impact: 'high',
+      firstReported: null, lastReported: null, themed: true, fingerprints: [], possiblyFixed: [],
+      members: [],
+    }],
+    total: 2, llm: 'done', digest: { count: 0, reports: [] },
+  } as unknown,
+  errors: [
+    { id: 'e1', title: 'KeyError in pm_sync', subtitle: '3 times today', url: null, actions: [] },
+    { id: 'e2', title: 'Muted: retry storm', actions: [], kind: 'maintenance' },
+  ] as unknown[],
+  events: {
+    'session-feedback': [
+      { ts: '2026-12-11T10:00:00Z', level: 'info', kind: 'filed', summary: 'filed #41: Draft lost',
+        target: 'r1', sessionId: null, detail: { url: 'https://github.com/o/r/issues/41' } },
+      { ts: '2026-12-11T11:00:00Z', level: 'warn', kind: 'file_failed', summary: 'issue create failed',
+        target: 'r2', sessionId: null, detail: null },
+    ],
+    'error-triage': [
+      { ts: '2026-12-11T12:00:00Z', level: 'info', kind: 'regressed', summary: 'filed #42: KeyError again',
+        target: 'fp', sessionId: null, detail: { url: 'https://github.com/o/r/issues/42' } },
+    ],
+  } as Record<string, unknown[]>,
+  seen: [] as string[],
+  eventCalls: [] as { id: string; kind?: string; limit?: number }[],
+  eventsFail: false,
+}))
+
 vi.mock('@/api/hooks', () => ({
   useSetJobLevel: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFeedbackClusters: (id: string) => {
+    inbox.seen.push(id)
+    return { data: inbox.clusters, isLoading: false, isError: false }
+  },
+  // The server filters by kind (`GET …/events?kind=`); the fake does the same, so a
+  // busy engine's other events can never crowd its filings out of the page.
+  useAutomationEvents: (id: string, _enabled?: boolean, params?: { kind?: string; limit?: number }) => {
+    inbox.eventCalls.push({ id, ...params })
+    if (inbox.eventsFail) return { data: undefined, isLoading: false, isError: true }
+    const all = (inbox.events[id] ?? []) as { kind: string }[]
+    return { data: params?.kind ? all.filter((e) => e.kind === params.kind) : all, isLoading: false, isError: false }
+  },
+  useAutomationActionable: (id: string) => {
+    inbox.seen.push(id)
+    return { data: inbox.errors, isLoading: false, isError: false }
+  },
 }))
 
 const CICD: Automation = {
@@ -71,5 +117,60 @@ describe('JobDetail', () => {
     mount()
     const link = screen.getByRole('link', { name: 'Advanced settings for CI/CD Doctor' })
     expect(link).toHaveAttribute('href', '/delivery/automations/cicd-doctor')
+  })
+
+  it('Report problems lists session reports and runtime errors in one tagged list', () => {
+    const problems = JOBS.find((j) => j.id === 'problems')!
+    render(<MemoryRouter><JobDetail job={problems} automations={AUTOMATIONS} /></MemoryRouter>)
+    expect(inbox.seen).toEqual(expect.arrayContaining(['session-feedback', 'error-triage']))
+    const list = screen.getByRole('list', { name: 'Problems' })
+    const rows = within(list).getAllByRole('listitem')
+    // Decisions only: settled housekeeping (a muted signature) is not a problem.
+    expect(rows).toHaveLength(2)
+    expect(within(rows[0]!).getByText('Session report')).toBeInTheDocument()
+    expect(within(rows[0]!).getByText('Composer loses the draft')).toBeInTheDocument()
+    expect(within(rows[0]!).getByText('2 reports')).toBeInTheDocument()
+    expect(within(rows[0]!).getByRole('link')).toHaveAttribute(
+      'href', '/delivery/automations/session-feedback?tab=needs-you')
+    expect(within(rows[1]!).getByText('Runtime error')).toBeInTheDocument()
+    expect(within(rows[1]!).getByText('KeyError in pm_sync')).toBeInTheDocument()
+    expect(within(rows[1]!).getByRole('link')).toHaveAttribute(
+      'href', '/delivery/automations/error-triage?tab=needs-you')
+    // Then what was filed, newest first, from both sources, each to its issue.
+    const filed = within(screen.getByRole('list', { name: 'Filed' })).getAllByRole('listitem')
+    expect(filed).toHaveLength(2)   // a failed file is not filed
+    expect(within(filed[0]!).getByText('Runtime error')).toBeInTheDocument()
+    expect(within(filed[0]!).getByText('filed #42: KeyError again')).toBeInTheDocument()
+    expect(within(filed[0]!).getByRole('link')).toHaveAttribute('href', 'https://github.com/o/r/issues/42')
+    expect(within(filed[1]!).getByText('Session report')).toBeInTheDocument()
+    expect(within(filed[1]!).getByRole('link')).toHaveAttribute('href', 'https://github.com/o/r/issues/41')
+  })
+
+  it('reads filed history by kind, so a busy engine cannot crowd its filings out', () => {
+    inbox.eventCalls = []
+    const problems = JOBS.find((j) => j.id === 'problems')!
+    render(<MemoryRouter><JobDetail job={problems} automations={AUTOMATIONS} /></MemoryRouter>)
+    const asked = inbox.eventCalls.map((c) => `${c.id}:${c.kind}`)
+    expect(new Set(asked)).toEqual(new Set([
+      'session-feedback:filed', 'session-feedback:regressed', 'error-triage:filed', 'error-triage:regressed',
+    ]))
+    expect(inbox.eventCalls.every((c) => c.limit === 10)).toBe(true)
+  })
+
+  it('says so when the filed history cannot load', () => {
+    inbox.eventsFail = true
+    try {
+      const problems = JOBS.find((j) => j.id === 'problems')!
+      render(<MemoryRouter><JobDetail job={problems} automations={AUTOMATIONS} /></MemoryRouter>)
+      expect(screen.getByText('Could not load the filed issues.')).toBeInTheDocument()
+      expect(screen.queryByRole('list', { name: 'Filed' })).not.toBeInTheDocument()
+    } finally {
+      inbox.eventsFail = false
+    }
+  })
+
+  it('other jobs show no problems inbox', () => {
+    mount()
+    expect(screen.queryByRole('list', { name: 'Problems' })).not.toBeInTheDocument()
   })
 })

@@ -25,6 +25,8 @@ class PrDoctor:
     work_class = "maintenance"
     description = f"Watches CI on PRs created via {brand.NAME} and restores failing ones."
     modes = _ordered_modes()
+    #: An enabled row with no (or an unknown) mode runs this (``default_mode_of``).
+    default_mode = "propose"
     # Audited engine ceiling (Phase 7, Task 7.1; widened #1267). The offline
     # acceptance suite (server/tests/test_pr_doctor_codex_acceptance.py) passes:
     # prompt contract (incl. the commit-trailer wiring in server/sessions/pr_fix.py),

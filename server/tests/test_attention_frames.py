@@ -259,6 +259,28 @@ async def test_decision_digest_frame_carries_the_product_tag(db, sink, monkeypat
     assert {k: v for k, v in frame.items() if k != "type"} == p
 
 
+@pytest.mark.asyncio
+async def test_the_daily_owner_digest_never_replaces_the_urgent_alert(db, sink, monkeypatch):
+    """Automation-jobs spec §9.1: the threshold alert stays an urgent alert. The
+    daily digest and the alert for one product carry different tags, so a
+    same-tick digest cannot replace the alert on the device; the alert's tag is
+    unchanged."""
+    async def no_repo(_db, _slug):
+        return None
+    monkeypatch.setattr("server.pm.repo_project.primary_repo_for_slug", no_repo)
+    orch = _orch()
+    q = orch.subscribe_events()
+    await orch._decision_escalation_notify("kd: 2 held", "b", slug="kd", url="/roadmap")
+    await orch._owner_digest_notify("kd: today's digest", "b", slug="kd",
+                                    url="/roadmap/kd?tab=needs-you",
+                                    automation="decision-escalation")
+    alert, digest = _of_kind(_frames(q), "decision_needed")
+    assert alert["tag"] == "decision:product:kd"
+    assert digest["tag"] == "decision:product:kd:digest"
+    assert [p["tag"] for p in _of_kind(sink, "decision_needed")] == [
+        "decision:product:kd", "decision:product:kd:digest"]
+
+
 async def _ignore_everything() -> None:
     from server.db import db_session
     from server.db.models import NotificationRule

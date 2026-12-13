@@ -85,7 +85,8 @@ def test_the_loop_reviews_parked_issues_through_the_orchestrators_gh_seam(monkey
     from server.sessions import orchestrator as mod
     src = inspect.getsource(mod.SessionOrchestrator.__init__)
     assert "review_parked=self._needs_you_hygiene_review_parked" in src
-    assert "digest=self._needs_you_hygiene_digest_seams()" in src
+    assert "owner_digest = self._owner_digest_seams()" in src
+    assert "digest=owner_digest," in src and "owner_digest=owner_digest)" in src
     seen: dict = {}
 
     async def fake(ctx, row, *, gh_run, _config_dir=None, _query_fn=None):
@@ -119,6 +120,32 @@ def test_the_digest_push_reuses_the_decision_needed_notify_path():
         assert "_pm_decision_needed_notify" in inspect.getsource(
             getattr(mod.SessionOrchestrator, name))
     orch = mod.SessionOrchestrator.__new__(mod.SessionOrchestrator)
-    seams = mod.SessionOrchestrator._needs_you_hygiene_digest_seams(orch)
-    for name in ("in_quiet_hours", "load", "last_sent", "notify", "record_sent"):
+    seams = mod.SessionOrchestrator._owner_digest_seams(orch)
+    for name in ("in_quiet_hours", "load", "last_sent", "notify", "record_sent",
+                 "escalation_lines"):
         assert callable(getattr(seams, name))
+    assert isinstance(seams.lock, asyncio.Lock)
+
+
+def test_escalation_lines_are_computed_live_and_only_while_escalation_is_on():
+    """Spec §9.1: a fresh orchestrator (no escalation tick yet, as after a restart)
+    still answers the line, from escalation's read model; escalation off -> none."""
+    from server.pm.escalation import ProductEscalation
+    from server.sessions import orchestrator as mod
+    from server.tests.test_decision_escalation_policy import _item
+    orch = mod.SessionOrchestrator.__new__(mod.SessionOrchestrator)
+    esc = ProductEscalation(slug="p", dispatchable=0, skipped={}, held=(_item("o/p#1"),),
+                            starving=True, oldest_hold_hours=None)
+    seen: list = []
+
+    async def load(config):
+        seen.append(config)
+        return [esc]
+    orch._decision_escalation_load = load  # type: ignore[attr-defined]
+    for mode, want in (("notify", {"p": "1 held (1 decision), 0 dispatchable — why: starving"}),
+                       ("off", {})):
+        async def read(mode=mode):
+            return mode, {"hold_age_hours": 48}
+        orch._decision_escalation_read_config = read  # type: ignore[attr-defined]
+        assert asyncio.run(mod.SessionOrchestrator._owner_digest_escalation_lines(orch)) == want
+    assert seen == [{"hold_age_hours": 48}], "off reads nothing"

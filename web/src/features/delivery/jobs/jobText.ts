@@ -52,3 +52,33 @@ export function customLine(job: Pick<Job, 'custom' | 'engines'>): string {
   const names = job.custom.map((id) => job.engines.find((e) => e.id === id)?.name).filter(Boolean)
   return `Custom: ${names.join(', ')}`
 }
+
+/** Whether every engine already runs at its recommendation — mode and rung, so a
+ *  disabled engine (rung Off) holding its recommended mode still counts as off it.
+ *  "Use recommended" would change nothing then, so it is not offered. */
+export function allAtRecommended(jobs: readonly Pick<Job, 'engines'>[]): boolean {
+  return jobs.every((j) => j.engines.every((e) => e.mode === e.recommendedMode && e.rung === e.recommendedRung))
+}
+
+const engineOf = (jobs: readonly Job[], jobId: string, engineId: string) =>
+  jobs.find((j) => j.id === jobId)?.engines.find((e) => e.id === engineId)
+
+/** What the jobs do on their own right now, each clause only while it is true
+ *  (spec §3 anti-lie): issues get picked up only while the runner acts and some
+ *  product dispatches without asking; red PRs get repaired only while PR Doctor
+ *  repairs on its own; stuck sessions get nudged only while Autopilot acts on its
+ *  own. `null` when none holds. */
+export function actingNowLine(jobs: readonly Job[]): string | null {
+  const work = jobs.find((j) => j.id === 'work')
+  const clauses = [
+    engineOf(jobs, 'work', 'backlog-runner')?.rung === 'Act' && (work?.autoDispatchProducts ?? 0) > 0
+      && 'issues get picked up',
+    engineOf(jobs, 'prs', 'pr-doctor')?.mode === 'auto' && 'red PRs get repaired',
+    engineOf(jobs, 'sessions', 'autopilot')?.mode === 'auto' && 'stuck sessions get nudged',
+  ].filter((c): c is string => Boolean(c))
+  if (clauses.length === 0) return null
+  const list = clauses.length < 3
+    ? clauses.join(' and ')
+    : `${clauses.slice(0, -1).join(', ')}, and ${clauses[clauses.length - 1]}`
+  return `Right now that means: ${list}.`
+}

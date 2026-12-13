@@ -93,6 +93,7 @@ from server.permission_rules.gate import StandingRuleGate
 from server.db import db_session
 from server.db.transient import is_transient_db_failure
 from server.db.models import AUTO_ARCHIVE_PROVENANCE, CAPACITY_EXEMPT_STATUSES, INACTIVE_SESSION_STATUSES, Session as DbSession
+from server.automations.base import default_mode_of
 from server.automations.claim_liveness import DEAD_CLAIM_STATUSES
 from server.pm.map_resolution import map_diff_key, parse_map_diff_key
 from server.sessions import adopt as _adopt
@@ -2288,6 +2289,10 @@ class SessionOrchestrator:
             fetch_deployments=lambda repos: asyncio.to_thread(
                 gh_deployments.fetch_deployments, repos))
         self._deploy_monitor_task: asyncio.Task | None = None
+        # The daily owner digest's seams, ONE set shared by Decision Escalation and
+        # Needs-you Hygiene: one digest per product per day, whichever sends first
+        # (automation-jobs spec §9.1).
+        owner_digest = self._owner_digest_seams()
         # Decision Escalation: one digest per product when its held items starve
         # dispatch, age, or block work (spec 2026-09-30 §5). Read-only; notifies only.
         from server.automations.decision_escalation import DecisionEscalationLoop
@@ -2299,7 +2304,8 @@ class SessionOrchestrator:
             quiet_window=self._decision_escalation_quiet_window,
             last_digests=self._decision_escalation_last_digests,
             record_digest=self._decision_escalation_record_digest,
-            notify=self._decision_escalation_notify)
+            notify=self._decision_escalation_notify,
+            owner_digest=owner_digest)
         self._decision_escalation_task: asyncio.Task | None = None
         # Needs-you Hygiene: the mechanical auto-resolves + the hourly needs-you
         # sample (design 2026-10-14 §2). Writes only through the issue seams.
@@ -2316,7 +2322,7 @@ class SessionOrchestrator:
             assess=self._needs_you_hygiene_assess,
             review_parked=self._needs_you_hygiene_review_parked,
             record_parked_run=self._needs_you_hygiene_record_parked_run,
-            digest=self._needs_you_hygiene_digest_seams(),
+            digest=owner_digest,
             regressed_alerts=self._needs_you_hygiene_regressed_seams())
         self._needs_you_hygiene_task: asyncio.Task | None = None
         # Milestones Refresh: release-milestone measurements every 10 min or on a
@@ -14108,6 +14114,7 @@ class SessionOrchestrator:
         from server.automations.sdlc_intake import SdlcIntake
         return await read_automation_config(
             SdlcIntake, modes=("propose", "auto"),
+            default_mode=default_mode_of(SdlcIntake),
             log_key="sdlc_intake")
 
     async def _sdlc_intake_read_triggers(self) -> list:
@@ -14297,7 +14304,8 @@ class SessionOrchestrator:
         from server.automations.control_band_monitor import ControlBandMonitor
         return await read_automation_config(
             ControlBandMonitor,
-            modes=("monitor", "propose"), log_key="control_band_monitor")
+            modes=("monitor", "propose"),
+            default_mode=default_mode_of(ControlBandMonitor), log_key="control_band_monitor")
 
     async def _control_band_read_bands(self):
         """The committed ``server/sdlc/bands.yaml`` policy.
@@ -14492,7 +14500,8 @@ class SessionOrchestrator:
         from server.automations.capacity_governor import CapacityGovernor
         from server.automations.config_store import read_automation_config
         return await read_automation_config(
-            CapacityGovernor, modes=("monitor", "act"), log_key="capacity_governor")
+            CapacityGovernor, modes=("monitor", "act"),
+            default_mode=default_mode_of(CapacityGovernor), log_key="capacity_governor")
 
     async def _capacity_governor_tick_loop(self, interval: float) -> None:
         """Periodic driver for the capacity governor loop (mirrors
@@ -14537,7 +14546,8 @@ class SessionOrchestrator:
         from server.automations.config_store import read_automation_config
         from server.automations.pm_sync import PmSync
         return await read_automation_config(
-            PmSync, modes=("on",), log_key="pm_sync")
+            PmSync, modes=("on",),
+            default_mode=default_mode_of(PmSync), log_key="pm_sync")
 
     async def _pm_sync_list_repos(self) -> list:
         """Query every active ProjectRepo (+ owning Project slug) and return views.
@@ -15217,6 +15227,7 @@ class SessionOrchestrator:
         from server.automations.pm_triage import PmTriage
         return await read_automation_config(
             PmTriage, modes=("propose",),
+            default_mode=default_mode_of(PmTriage),
             log_key="pm_triage")
 
     @staticmethod
@@ -15958,6 +15969,7 @@ class SessionOrchestrator:
         from server.automations.gh_reconcile import GhReconcile
         return await read_automation_config(
             GhReconcile, modes=("dry_run", "apply"),
+            default_mode=default_mode_of(GhReconcile),
             log_key="gh_reconcile")
 
     @staticmethod
@@ -17113,14 +17125,42 @@ class SessionOrchestrator:
     async def pm_advance_live(self, slug: str) -> None:
         """Advance a project from ``map_merged``/``classifying`` to ``live`` once
         the human has drained the triage queue. The wizard's tap calls this; the
-        pm-triage loop keeps classifying new items in the live loop regardless."""
+        pm-triage loop keeps classifying new items in the live loop regardless.
+
+        The same transaction seeds the product's policy through
+        ``seed_live_dispatch`` (automation-jobs spec §7): a product whose owner never
+        chose a ``dispatch`` starts at ``auto``; a stored one is left alone. Only that
+        one key is patched — the rest of the stored policy (bare trusted authors
+        included) is never re-bound, so going live makes no GitHub request. The seed
+        is audited as a system ``pm.project.policy`` write. A seed that cannot be
+        written never holds the product back from ``live``."""
         from sqlalchemy import select
+        from server.automations.product_policy import (
+            PolicyEditConflict, patch_project_policy, policy_changes, seed_live_dispatch)
         from server.db.models import Project
         async with db_session() as db:
             proj = (await db.execute(select(Project).where(
                 Project.slug == slug))).scalar_one_or_none()
             if proj is not None and proj.onboarding_state in ("map_merged", "classifying"):
                 proj.onboarding_state = "live"
+                await db.flush()
+                before = proj.automation_policy
+                seeded = seed_live_dispatch(before)
+                if seeded != before:
+                    try:
+                        after = await patch_project_policy(
+                            db, proj, {"dispatch": seeded["dispatch"]})
+                    except PolicyEditConflict:
+                        # The owner wrote the policy in between: their write stands.
+                        log.info("pm_advance_live: %s policy changed concurrently; "
+                                 "dispatch not seeded", slug)
+                    except ValueError:
+                        log.warning("pm_advance_live: %s stored policy is invalid; "
+                                    "dispatch not seeded", slug, exc_info=True)
+                    else:
+                        await record_audit(db, "pm.project.policy", SYSTEM_IDENTITY, {
+                            "slug": slug, "policy": after, "reason": "onboarding_live",
+                            "changes": policy_changes(before, after)})
                 await db.commit()
 
     def pm_map_changes(self) -> "MapChangesService":
@@ -18541,11 +18581,12 @@ class SessionOrchestrator:
         from server.automations.cicd_doctor import CicdDoctor
         from server.automations.config_store import read_automation_config
         # An enabled row with mode left NULL (the toggle, before anyone picks a mode)
-        # resolves to the first non-off mode, the least invasive one: "propose".
+        # resolves to its declared default, the least invasive mode: "propose".
         # "correct" (brake + fix dispatch) is only ever an explicit choice.
         active = tuple(m for m in CicdDoctor.modes if m != "off")
         return await read_automation_config(
-            CicdDoctor, modes=active, default_mode=active[0],
+            CicdDoctor, modes=active,
+            default_mode=default_mode_of(CicdDoctor),
             log_key="cicd_doctor")
 
     async def _cicd_list_repos(self, config: dict) -> list[str]:
@@ -18617,7 +18658,8 @@ class SessionOrchestrator:
         from server.automations.config_store import read_automation_config
         active = tuple(m for m in ErrorTriage.modes if m != "off")
         return await read_automation_config(
-            ErrorTriage, modes=active, default_mode=active[0],
+            ErrorTriage, modes=active,
+            default_mode=default_mode_of(ErrorTriage),
             log_key="error_triage")
 
     # ------------------------------------------------------------------
@@ -18645,7 +18687,8 @@ class SessionOrchestrator:
         from server.automations.config_store import read_automation_config
         active = tuple(m for m in SessionFeedbackFiler.modes if m != "off")
         return await read_automation_config(
-            SessionFeedbackFiler, modes=active, default_mode=active[0],
+            SessionFeedbackFiler, modes=active,
+            default_mode=default_mode_of(SessionFeedbackFiler),
             log_key="session_feedback")
 
     # ------------------------------------------------------------------
@@ -18675,7 +18718,8 @@ class SessionOrchestrator:
         from server.automations import config_store
         active = tuple(m for m in DeployMonitor.modes if m != "off")
         return await config_store.read_automation_config(
-            DeployMonitor, modes=active, default_mode=active[0],
+            DeployMonitor, modes=active,
+            default_mode=default_mode_of(DeployMonitor),
             log_key="deploy_monitor")
 
     # ------------------------------------------------------------------
@@ -18710,7 +18754,8 @@ class SessionOrchestrator:
         from server.automations.decision_escalation import DecisionEscalation
         active = tuple(m for m in DecisionEscalation.modes if m != "off")
         return await config_store.read_automation_config(
-            DecisionEscalation, modes=active, default_mode=active[0],
+            DecisionEscalation, modes=active,
+            default_mode=default_mode_of(DecisionEscalation),
             log_key="decision_escalation")
 
     async def _decision_escalation_load(self, config: dict) -> list:
@@ -18789,15 +18834,19 @@ class SessionOrchestrator:
                                               automation="decision-escalation")
 
     async def _pm_decision_needed_notify(self, title: str, body: str, *, slug: str,
-                                         url: str | None, automation: str) -> None:
+                                         url: str | None, automation: str,
+                                         digest: bool = False) -> None:
         """One ``decision_needed`` push scoped to *slug*'s primary repo — decision
-        escalation's digest and the needs-you hygiene's daily owner digest."""
+        escalation's threshold alert, or (*digest*) the daily owner digest, which is
+        tagged apart so neither replaces the other on the device."""
         from server.pm.repo_project import primary_repo_for_slug
         async with db_session() as db:
             repo = await primary_repo_for_slug(db, slug)
         # A digest spans the product's held decisions, so it carries no single
         # proposalId: its tag is per product, and the next digest replaces it.
-        kind_fields = {"product": slug}
+        kind_fields: dict = {"product": slug}
+        if digest:
+            kind_fields["digest"] = True
         self._publish_attention(push_mod.attention_frame(
             "decision_needed", title, body, url=url, session_id=None,
             kind_fields=kind_fields))
@@ -18829,9 +18878,10 @@ class SessionOrchestrator:
         from server.automations import config_store
         from server.automations.needs_you_hygiene import NeedsYouHygiene
         active = tuple(m for m in NeedsYouHygiene.modes if m != "off")
-        # An enabled row with no explicit mode runs ``on`` (the design's default).
+        # An enabled row with no explicit mode runs its declared default, ``on``.
         return await config_store.read_automation_config(
-            NeedsYouHygiene, modes=active, default_mode="on", log_key="needs_you_hygiene")
+            NeedsYouHygiene, modes=active,
+            default_mode=default_mode_of(NeedsYouHygiene), log_key="needs_you_hygiene")
 
     async def _needs_you_hygiene_load(self) -> list:
         """One ``hygiene.ProductInputs`` per product: the queue's rows and policies
@@ -18929,17 +18979,21 @@ class SessionOrchestrator:
         from server.pm.parked_review import run_target
         await self._needs_you_hygiene_ctx.set_target_state(run_target(slug), run)
 
-    def _needs_you_hygiene_digest_seams(self):
-        """The daily owner digest push's seams (``needs_you_hygiene.DigestSeams``,
-        design §5): the quiet window and the ``decision_needed`` notify path decision
-        escalation uses, the digest's own composition, and its ``pm.digest.sent``
-        audit rows as the dedupe record."""
+    def _owner_digest_seams(self):
+        """The daily owner digest push's seams (``digest.OwnerDigestSeams``; design
+        2026-10-14 §5, automation-jobs spec §9.1), one instance for both loops that
+        send it: the quiet window and the ``decision_needed`` notify path decision
+        escalation uses, the digest's own composition, its ``pm.digest.sent`` audit
+        rows as the dedupe record, Decision Escalation's per-product lines, and the
+        lock that makes two loops ticking at once send one digest."""
         from types import SimpleNamespace
         return SimpleNamespace(in_quiet_hours=self._owner_digest_in_quiet_hours,
                                load=self._owner_digest_load,
                                last_sent=self._owner_digest_last_sent,
                                notify=self._owner_digest_notify,
-                               record_sent=self._owner_digest_record_sent)
+                               record_sent=self._owner_digest_record_sent,
+                               escalation_lines=self._owner_digest_escalation_lines,
+                               lock=asyncio.Lock())
 
     def _needs_you_hygiene_regressed_seams(self):
         """The regressed-unowned push's dedupe record (``needs_you_hygiene.
@@ -18976,6 +19030,18 @@ class SessionOrchestrator:
         start, end, tz = await self._decision_escalation_quiet_window()
         return in_quiet_hours(start, end, localize_now(now, tz))
 
+    async def _owner_digest_escalation_lines(self) -> dict:
+        """Decision Escalation's per-product digest lines, computed live from its
+        read model (never a cache: the first digest after a restart carries them
+        too) — none while it is off. The shared sender calls this only when a
+        digest is due."""
+        from server.automations.decision_escalation import digest_lines, thresholds_from
+        mode, config = await self._decision_escalation_read_config()
+        if mode == "off":
+            return {}
+        return digest_lines(await self._decision_escalation_load(config),
+                            thresholds_from(config))
+
     async def _owner_digest_load(self) -> dict:
         from server.api.pm_digest import load_digest
         async with db_session() as db:
@@ -18997,9 +19063,12 @@ class SessionOrchestrator:
                 out.setdefault(detail["slug"], at)
         return out
 
-    async def _owner_digest_notify(self, title: str, body: str, *, slug: str, url: str) -> None:
+    async def _owner_digest_notify(self, title: str, body: str, *, slug: str, url: str,
+                                   automation: str) -> None:
+        """Attributed to *automation* — the loop that sends it — so muting one engine's
+        pushes never drops what the other sent."""
         await self._pm_decision_needed_notify(title, body, slug=slug, url=url,
-                                              automation="needs-you-hygiene")
+                                              automation=automation, digest=True)
 
     async def _owner_digest_record_sent(self, slug: str, detail: dict) -> None:
         from server.pm.digest import SENT_AUDIT_TYPE
@@ -19135,12 +19204,13 @@ class SessionOrchestrator:
         from server.automations.archive_audit import ArchiveAudit
         from server.automations.config_store import read_automation_config
         # archive-audit resolves an enabled row with no (or a retired, e.g. the pre-#1611
-        # "act") mode to the first non-off mode — propose, which files a review finding
+        # "act") mode to its declared default — propose, which files a review finding
         # and never reopens on its own. A legacy "act" row is NOT consent to the new
         # explicit auto_reopen opt-in, so it must fall through to here, not match it.
         active = tuple(m for m in ArchiveAudit.modes if m != "off")
         return await read_automation_config(
-            ArchiveAudit, modes=active, default_mode=active[0],
+            ArchiveAudit, modes=active,
+            default_mode=default_mode_of(ArchiveAudit),
             log_key="archive_audit")
 
     async def archive_audit_open_findings(self) -> list[dict]:
@@ -19429,7 +19499,7 @@ class SessionOrchestrator:
         from server.automations.config_store import read_automation_config
         effective, config = await read_automation_config(
             Autopilot, modes=("propose", "auto"),
-            log_key="autopilot")
+            default_mode=default_mode_of(Autopilot), log_key="autopilot")
         if getattr(self, "_draining", False):
             effective = "off"
         return effective, config
@@ -25391,15 +25461,21 @@ class SessionOrchestrator:
         return out
 
     async def _pr_autofix_mode(self) -> str:
-        """Current pr-doctor mode from the automation registry row; NULL/unknown → 'propose'."""
+        """Current pr-doctor mode from the automation registry row; NULL (or no row) → its
+        declared default (``PrDoctor.default_mode``, ``propose``); any other unknown mode
+        → ``off`` — an unknown mode never acts (same rule as ``read_automation_config``)."""
         from sqlalchemy import select
+        from server.automations.pr_doctor import PrDoctor
         from server.db.models import Automation
+        fallback = default_mode_of(PrDoctor) or "off"
         async with db_session() as db:
             row = (await db.execute(
                 select(Automation).where(Automation.id == "pr-doctor"))).scalar_one_or_none()
-            mode = (row.mode if row else None) or "propose"
+            mode = row.mode if row else None
+        if mode is None:
+            return fallback
         from server.sessions.pr_fix import VALID_AUTOFIX_MODES
-        return mode if mode in VALID_AUTOFIX_MODES else "propose"
+        return mode if mode in VALID_AUTOFIX_MODES else "off"
 
     async def request_pr_fix(self, session_id: str, pr_number: int) -> str:
         """Route a manual fix of an authored PR through the shared canonical ownership executor."""

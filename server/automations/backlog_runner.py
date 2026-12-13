@@ -323,6 +323,8 @@ class BacklogRunner:
     # global knob only says whether the runner runs at all. A stored ``propose`` /
     # ``auto`` row folds to ``on`` in ``_backlog_read_config``.
     modes: tuple[str, ...] = ("off", "on")
+    #: An enabled row with no (or an unknown) mode runs this (``default_mode_of``).
+    default_mode = "on"
     # Audited engine ceiling (Phase 7, Task 7.1; widened Task 7.2/#1264). The
     # offline acceptance suite (server/tests/test_backlog_runner_codex_acceptance.py)
     # passes: prompt contract, claim/spawn/reconcile state machine, refusal

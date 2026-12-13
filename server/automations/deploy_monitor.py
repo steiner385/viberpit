@@ -53,6 +53,8 @@ class DeployMonitor:
     #: is still read. ``file`` adds opening issues and recurrence comments. Turning
     #: it on is therefore a reversible, observable step.
     modes: tuple[str, ...] = ("off", "watch", "file")
+    #: An enabled row with no (or an unknown) mode runs this (``default_mode_of``).
+    default_mode = "watch"
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY  # never spawns a session
     config_schema = [
         ConfigField(key="enabled_repos", essential=True, label="Repositories", type="repo-multiselect",

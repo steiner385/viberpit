@@ -30,6 +30,7 @@ export const JOBS: Job[] = [
     ],
     lastAction: { text: 'rebased #3731', at: '2026-12-11T11:56:00Z', automationId: 'pr-doctor' },
     needsYou: 3,
+    autoDispatchProducts: null,
   },
   {
     id: 'problems',
@@ -48,5 +49,6 @@ export const JOBS: Job[] = [
     ],
     lastAction: null,
     needsYou: 0,
+    autoDispatchProducts: null,
   },
 ]

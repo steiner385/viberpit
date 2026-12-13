@@ -380,15 +380,22 @@ async def test_no_helper_leaves_the_run_pending_and_dry_run_still_reviews():
 # --- daily owner digest push (design §5) -------------------------------------------------------
 
 class _Digest:
-    def __init__(self, view, *, quiet=False, last=None) -> None:
+    def __init__(self, view, *, quiet=False, last=None, lines=None) -> None:
+        import asyncio
         self.view = view
         self.quiet = quiet
         self.last = dict(last or {})
+        self.lines = dict(lines or {})
         self.sent: list[tuple[str, str, str, str]] = []
+        self.senders: list[str] = []
         self.recorded: list[tuple[str, dict]] = []
+        self.lock = asyncio.Lock()
 
     async def in_quiet_hours(self, now):
         return self.quiet
+
+    async def escalation_lines(self):
+        return dict(self.lines)
 
     async def load(self):
         return self.view
@@ -396,8 +403,9 @@ class _Digest:
     async def last_sent(self):
         return self.last
 
-    async def notify(self, title, body, *, slug, url):
+    async def notify(self, title, body, *, slug, url, automation):
         self.sent.append((title, body, slug, url))
+        self.senders.append(automation)
 
     async def record_sent(self, slug, detail):
         self.recorded.append((slug, detail))
@@ -422,7 +430,10 @@ async def test_the_digest_push_sends_one_summary_per_product_once_a_day():
     assert digest.sent == [("p: today's digest", "2 items need you — 1 has a recommendation",
                             "p", "/roadmap/p?tab=needs-you")]
     assert digest.recorded[0][1]["total"] == 2
-    assert "hygiene_digest_sent" in _kinds(t.ctx)
+    assert digest.senders == ["needs-you-hygiene"]
+    (sent,) = [kw for _, _, kw in t.ctx.events if kw.get("kind") == "owner_digest_sent"]
+    assert sent["detail"] == {"total": 2, "withRecommendation": 1}
+    assert "hygiene_digest_sent" not in _kinds(t.ctx)
     t.now = NOW + timedelta(hours=24)
     await t.loop.tick()
     assert len(digest.sent) == 2
@@ -441,6 +452,19 @@ async def test_the_digest_push_skips_quiet_hours_and_products_with_hygiene_off()
     off.loop._digest = digest
     await off.loop.tick()
     assert digest.sent == []
+
+
+@pytest.mark.asyncio
+async def test_the_digest_carries_decision_escalations_line():
+    """Automation-jobs spec §9.1: one digest per product composed from both engines.
+    Hygiene sends Decision Escalation's line with its own summary; a product whose
+    hygiene toggle is off is left to escalation's own loop."""
+    t = _Harness([_product([], slug="p"), _product([], slug="q", toggle="off")])
+    digest = _Digest(_view(p=_ITEMS, q=_ITEMS), lines={"p": "2 held", "q": "1 held"})
+    t.loop._digest = digest
+    await t.loop.tick()
+    assert [(slug, body) for _t, body, slug, _u in digest.sent] == [
+        ("p", "2 items need you — 1 has a recommendation\n2 held")]
 
 
 @pytest.mark.asyncio

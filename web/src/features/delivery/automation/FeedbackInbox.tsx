@@ -11,15 +11,23 @@
  * settled by ONE request after ONE confirmation. A cluster may carry merged PRs
  * that possibly fixed it, and reports that aged out wait, collapsed, in a
  * restorable digest.
+ *
+ * `ProblemsInbox` is the Report problems job's one list (automation-jobs spec
+ * §9.2): Session Feedback's pending clusters and Error Triage's decisions, then
+ * the issues recently filed from either, each tagged with its source.
  */
 import { useEffect, useId, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { notify } from '@/shell/notify'
 import {
-  useAttachFeedbackCluster, useDismissFeedbackCluster, useFeedbackClusterDraft,
-  useFeedbackClusters, useFileFeedbackCluster, useRestoreFeedbackReports, useSessions,
+  useAttachFeedbackCluster, useAutomationActionable, useAutomationEvents, useDismissFeedbackCluster,
+  useFeedbackClusterDraft, useFeedbackClusters, useFileFeedbackCluster,
+  useRestoreFeedbackReports, useSessions,
 } from '@/api/hooks'
-import type {
-  ClusterAttachTarget, ClusterDraft, InboxClusters, InboxReport, PossibleFix, ReportCluster,
+import {
+  splitActionable,
+  type AutomationEvent, type ClusterAttachTarget, type ClusterDraft, type InboxClusters, type InboxReport,
+  type PossibleFix, type ReportCluster,
 } from '@/api/automations'
 import { extractMutationErrorMessage } from '@/api/queryClient'
 import { INACTIVE_SESSION_STATUSES } from '@/api/types'
@@ -35,6 +43,7 @@ import { Textarea } from '@/ui/Textarea'
 import { BulkActionBar } from '@/ui/list/BulkActionBar'
 import { useBulkSelection } from '@/ui/list/useBulkSelection'
 import { useConfirm } from '@/ui/useConfirm'
+import { automationPath } from '../deliveryNavState'
 import { ParkedNotice } from './actions'
 import { outcomeToast } from './outcomeToast'
 
@@ -154,6 +163,130 @@ export function FeedbackInbox({ automationId, paused = false }: {
       {attaching && (
         <AttachClusterDialog key={attaching.key} automationId={automationId} reportIds={attaching.ids}
           onClose={() => setAttaching(null)} />
+      )}
+    </div>
+  )
+}
+
+/** The engines behind the Report problems job's inbox. */
+const SESSION_FEEDBACK = 'session-feedback'
+const ERROR_TRIAGE = 'error-triage'
+
+type ProblemSource = 'Session report' | 'Runtime error'
+
+interface Problem {
+  key: string
+  source: ProblemSource
+  title: string
+  detail: string | null
+  /** The engine page whose Needs you tab settles it. */
+  href: string
+}
+
+interface FiledProblem {
+  key: string
+  source: ProblemSource
+  /** The engine's own line, e.g. "filed #123: Composer loses the draft". */
+  title: string
+  ts: string
+  /** The GitHub issue it was filed as. */
+  url: string
+}
+
+/** How many recently filed issues the Filed group lists, both sources together. */
+export const FILED_ROWS = 10
+
+function filedFrom(source: ProblemSource, kind: string, events: AutomationEvent[] | undefined): FiledProblem[] {
+  return (events ?? []).flatMap((e, n) => {
+    const url = e.detail?.url
+    if (e.kind !== kind || typeof url !== 'string') return []
+    return [{ key: `${source}:${kind}:${e.ts}:${n}`, source, title: e.summary, ts: e.ts, url }]
+  })
+}
+
+/** One engine's filed history: the event kinds it emits when an issue is filed for
+ *  a problem (a regression re-files as a new issue; `detail.url` is that issue),
+ *  each asked for by kind so the engine's other activity cannot crowd them out. */
+function useFiled(id: string, source: ProblemSource) {
+  const filed = useAutomationEvents(id, true, { kind: 'filed', limit: FILED_ROWS })
+  const regressed = useAutomationEvents(id, true, { kind: 'regressed', limit: FILED_ROWS })
+  return {
+    rows: [...filedFrom(source, 'filed', filed.data), ...filedFrom(source, 'regressed', regressed.data)],
+    isError: filed.isError || regressed.isError,
+  }
+}
+
+/** The Report problems job's one list (spec §9.2): what is pending — Session
+ *  Feedback's report clusters and Error Triage's decisions — then what was
+ *  recently filed from either, each source-tagged. Settling stays on each
+ *  engine's own Needs you tab — the two engines keep their own dedupe, caps and
+ *  actions; this only puts both in one place. Filed history is each engine's
+ *  `filed` and `regressed` activity events, read by kind (the newest few of each). */
+export function ProblemsInbox() {
+  const reports = useFeedbackClusters(SESSION_FEEDBACK)
+  const errors = useAutomationActionable(ERROR_TRIAGE)
+  const reportFiled = useFiled(SESSION_FEEDBACK, 'Session report')
+  const errorFiled = useFiled(ERROR_TRIAGE, 'Runtime error')
+  if (reports.isLoading || errors.isLoading) return <p className="text-sm text-ink-muted">Loading…</p>
+  const needsYou = (id: string) => `${automationPath(id)}?tab=needs-you`
+  const problems: Problem[] = [
+    ...(reports.data?.clusters ?? NO_CLUSTERS).map((c): Problem => ({
+      key: `report:${c.id}`, source: 'Session report', title: c.title,
+      detail: plural(c.count, 'report'), href: needsYou(SESSION_FEEDBACK),
+    })),
+    // Decisions only: housekeeping the engine already settled is not a problem.
+    ...splitActionable(errors.data ?? []).decisions.map((i): Problem => ({
+      key: `error:${i.id}`, source: 'Runtime error', title: i.title,
+      detail: i.subtitle ?? null, href: needsYou(ERROR_TRIAGE),
+    })),
+  ]
+  const filed = [...reportFiled.rows, ...errorFiled.rows]
+    .sort((x, y) => y.ts.localeCompare(x.ts)).slice(0, FILED_ROWS)
+  const filedFailed = reportFiled.isError || errorFiled.isError
+  const failed = [reports.isError && 'session reports', errors.isError && 'runtime errors'].filter(Boolean)
+  return (
+    <div className="space-y-3">
+      {failed.length > 0 && <p className="text-sm text-danger">Could not load {failed.join(' or ')}.</p>}
+      {problems.length === 0
+        ? failed.length === 0 && <p className="text-sm text-ink-muted">Nothing needs you.</p>
+        : (
+          <ul aria-label="Problems" className="space-y-2">
+            {problems.map((p) => (
+              <li key={p.key} className="flex flex-wrap items-start gap-2 rounded-md border border-edge p-2 text-sm">
+                <Badge>{p.source}</Badge>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{p.title}</span>
+                  {p.detail && <span className="block truncate text-xs text-ink-muted">{p.detail}</span>}
+                </span>
+                <Link to={p.href} className="whitespace-nowrap text-accent hover:underline"
+                  aria-label={`Open ${p.source.toLowerCase()}: ${p.title}`}>
+                  Open ›
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      {filedFailed && <p className="text-sm text-danger">Could not load the filed issues.</p>}
+      {filed.length > 0 && (
+        <div className="space-y-2">
+          <h3 id="problems-filed" className="text-xs font-medium text-ink-muted">Filed</h3>
+          <ul aria-labelledby="problems-filed" className="space-y-2">
+            {filed.map((f) => (
+              <li key={f.key} className="flex flex-wrap items-start gap-2 rounded-md border border-edge p-2 text-sm">
+                <Badge>{f.source}</Badge>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{f.title}</span>
+                  <span className="block text-xs text-ink-muted">{when(f.ts)}</span>
+                </span>
+                <a href={f.url} target="_blank" rel="noreferrer"
+                  className="whitespace-nowrap text-accent hover:underline"
+                  aria-label={`Open the issue on GitHub: ${f.title}`}>
+                  Issue ↗
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   )

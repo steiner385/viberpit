@@ -162,3 +162,140 @@ def test_accepting_one_of_five_is_silent_but_a_sixth_re_pages():
     f.escs = [_esc("kindash", held=[*five[1:], _item("o/k#6")])]
     asyncio.run(f.loop().tick())
     assert len(f.sent) == 2
+
+
+# --- the one daily owner digest (automation-jobs spec §9.1) -----------------------------------
+
+class _OwnerDigest:
+    """The shared owner-digest seams (``digest.OwnerDigestSeams``)."""
+
+    def __init__(self, view, *, quiet=False, now=NOW) -> None:
+        self.view, self.quiet, self.now = view, quiet, now
+        self.last: dict = {}
+        self.sent: list[tuple[str, str, str]] = []
+        self.senders: list[str] = []
+        self.lock = asyncio.Lock()
+
+    async def in_quiet_hours(self, now):
+        return self.quiet
+
+    async def load(self):
+        return self.view
+
+    async def last_sent(self):
+        return dict(self.last)
+
+    async def notify(self, title, body, *, slug, url, automation):
+        self.sent.append((title, body, slug))
+        self.senders.append(automation)
+
+    async def record_sent(self, slug, detail):
+        self.last[slug] = self.now
+
+    async def escalation_lines(self):
+        return {}
+
+
+_VIEW = {"products": [{"slug": "kindash", "items": [{"id": "hold:wi1", "recommendation": None}]},
+                      {"slug": "other", "items": [{"id": "hold:wi2", "recommendation": None}]}]}
+
+
+def _with_digest(f: Fakes, digest: _OwnerDigest) -> DecisionEscalationLoop:
+    return DecisionEscalationLoop(AutomationContext("decision-escalation"),
+                                  read_config=f.read_config, load_escalations=f.load_escalations,
+                                  quiet_window=f.quiet_window, last_digests=f.last_digests,
+                                  record_digest=f.record_digest, notify=f.notify,
+                                  owner_digest=digest, now=lambda: f.now)
+
+
+def test_escalation_on_sends_the_daily_owner_digest_with_its_line():
+    """Hygiene off, escalation on: the digest still goes out, carrying escalation's
+    line — and only for the products escalation watches."""
+    f = Fakes([_esc("kindash", held=[_item("o/k#1")])])
+    d = _OwnerDigest(_VIEW)
+    loop = _with_digest(f, d)
+    asyncio.run(loop.tick())
+    ((title, body, slug),) = d.sent
+    assert (title, slug) == ("kindash: today's digest", "kindash")
+    assert d.senders == ["decision-escalation"], "attributed to the loop that sent it"
+    assert body == ("1 item needs you — 0 have a recommendation\n"
+                    "1 held (1 decision), 0 dispatchable — why: starving")
+
+
+def test_the_threshold_push_fires_independently_of_the_daily_digest():
+    f = Fakes([_esc("kindash", held=[_item("o/k#1")])])
+    d = _OwnerDigest(_VIEW)
+    d.last["kindash"] = NOW - timedelta(hours=1)        # today's digest already went out
+    asyncio.run(_with_digest(f, d).tick())
+    assert d.sent == [] and [s[0] for s in f.sent] == ["kindash: 1 held (1 decision), 0 dispatchable"]
+    f.escs = [_esc("kindash", held=[_item("o/k#1"), _item("o/k#2")])]   # worse: a new hold
+    asyncio.run(_with_digest(f, d).tick())
+    assert len(f.sent) == 2 and d.sent == [], "repeat_hours governs the alert, not the digest"
+
+
+def test_quiet_hours_hold_both_the_alert_and_the_digest():
+    f = Fakes([_esc("kindash", held=[_item("o/k#1")])], quiet=("00:00", "23:59", None))
+    d = _OwnerDigest(_VIEW)
+    loop = _with_digest(f, d)
+    asyncio.run(loop.tick())
+    assert f.sent == [] and d.sent == []
+
+
+def test_both_loops_on_one_day_send_one_digest_per_product():
+    """Hygiene and escalation share one seam set: whichever ticks first sends, the
+    other finds it sent — exactly one notify per product. Hygiene ticks first on a
+    fresh seam (no escalation tick yet, as after a restart): the line is computed
+    live from escalation's read model, so the digest still carries it."""
+    from server.automations.decision_escalation import digest_lines, thresholds_from
+    from server.automations.needs_you_hygiene import NeedsYouHygieneLoop
+    from server.pm import hygiene as h
+    f = Fakes([_esc("kindash", held=[_item("o/k#1")])])
+    d = _OwnerDigest(_VIEW)
+    esc_loop = _with_digest(f, d)
+
+    async def lines():   # the orchestrator's live seam, in miniature
+        mode, config = await f.read_config()
+        return {} if mode == "off" else digest_lines(await f.load_escalations(config),
+                                                     thresholds_from(config))
+    d.escalation_lines = lines  # type: ignore[method-assign]
+
+    async def hygiene_config():
+        return "on", {}
+
+    async def hygiene_load():
+        return [h.ProductInputs(slug=s, project_id=f"pid-{s}",
+                                policy={"needs_you_automation": "on"}, rows=[],
+                                board_updated_at={}, stale_edges=[])
+                for s in ("kindash", "other")]
+
+    async def nothing(*a, **k):
+        return 0
+    hygiene = NeedsYouHygieneLoop(AutomationContext("needs-you-hygiene"),
+                                  read_config=hygiene_config, load=hygiene_load,
+                                  apply_action=nothing, record_recommendation=nothing,
+                                  supersede_recommendations=nothing, record_samples=nothing,
+                                  digest=d, now=lambda: f.now)
+
+    async def both():
+        await hygiene.tick()
+        await asyncio.gather(hygiene.tick(), esc_loop.tick())
+    asyncio.run(both())
+    assert sorted(slug for _t, _b, slug in d.sent) == ["kindash", "other"]
+    kindash = next(b for _t, b, s in d.sent if s == "kindash")
+    assert kindash.endswith("why: starving")
+
+
+def test_a_failed_digest_view_is_warned_once_not_again_by_the_loop(caplog):
+    """The shared sender owns the WARNING for a failed composition; the loop around it
+    does not file the same cause a second time."""
+    import logging
+    f = Fakes([_esc("kindash", held=[_item("o/k#1")])])
+    d = _OwnerDigest(_VIEW)
+
+    async def boom():
+        raise RuntimeError("map read failed")
+    d.load = boom  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(_with_digest(f, d).tick())
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings == ["owner_digest.view_load_failed"]

@@ -338,10 +338,14 @@ targeting an issue the digest already lists stands in for that item). `POST /api
 re-derives each id's action from current state and runs it through the path that owns it —
 `escalation_approval.approve_escalation`, `pm_hygiene.apply_pending` (the recommendations
 executor), `triage_accept.apply_accept` — each with its own audit, plus one `pm.digest.apply`
-row per call; per-id `{id, ok, step, error}`. Once a day per product (when its digest is non-empty
-and its `needs_you_automation` is not `off`, never in quiet hours) the hygiene tick sends one
-`decision_needed` push — "N items need you — M have a recommendation" — linking to the product's
-Needs-you tab, deduped on its `pm.digest.sent` audit row. The **Today's digest** card leads the
+row per call; per-id `{id, ok, step, error}`. Once a day per product (when its `needs_you_automation`
+is not `off` **or** Decision Escalation is on, and it has something to say; never in quiet hours)
+one `decision_needed` push goes out — "N items need you — M have a recommendation", plus Decision
+Escalation's held/dispatchable line for the product — linking to the product's Needs-you tab,
+deduped on its `pm.digest.sent` audit row. Both loops send it through one
+`digest.send_due_owner_digests` and one shared seam set (automation-jobs spec §9.1), so whichever
+ticks first sends and the other finds it sent; Decision Escalation's threshold pushes (starving,
+aged, blocking) stay separate urgent alerts under its `repeat_hours`. The **Today's digest** card leads the
 product and portfolio Needs-you tabs: each item with its recommendation as a button, evidence links,
 and **Approve all recommendations (N)** behind a dialog that lists each action. The assistant reads
 it with `get_owner_digest` and, operator tier only, applies it with `apply_owner_digest`.
@@ -488,7 +492,9 @@ rather than act on a product that may have said off. The minimums are `ConfigFie
 `bad_policy`, not a browser courtesy) and published in the schema JSON so `ConfigInput` renders the
 same floor on the number input. `effective_policy`
 never raises: a `None` row (never opted in) and an unparseable one both read as the pure defaults,
-i.e. `dispatch: off` and `triage_auto_accept: off`.
+i.e. `dispatch: off` and `triage_auto_accept: off`. A product reaching onboarding `live` has
+`dispatch: auto` stored unless a value is already there (`seed_live_dispatch`, automation-jobs
+spec §7).
 
 It is edited from the product's **Automation** tab (`web/src/features/roadmap/detail/AutomationPolicyCard.tsx`,
 mounted by `ProductDetail.tsx` at `?tab=automation`), a card that renders every schema field through the same `ConfigInput` component the

@@ -3,6 +3,7 @@
 import type { Job } from '@/api/automations'
 import { Banner } from '@/ui/Banner'
 import { useJobsFirstVisitDismissed } from './jobsFirstVisit'
+import { actingNowLine } from './jobText'
 
 export interface JobsFirstVisitNoteProps {
   jobs: readonly Job[]
@@ -12,15 +13,12 @@ export function JobsFirstVisitNote({ jobs }: JobsFirstVisitNoteProps) {
   const [dismissed, dismiss] = useJobsFirstVisitDismissed()
   // "These jobs are on" is false while no job is: say nothing rather than lie.
   if (dismissed || !jobs.some((j) => j.rung !== 'Off')) return null
+  const now = actingNowLine(jobs)
   return (
-    <Banner tone="info" onDismiss={dismiss} title={
-      <>
-        {'These jobs are on. Act means ViberPit does routine work inside your gates; '
-          + 'anything that changes direction waits for you. Turn any job down here.'}
-        <span className="mt-1 block">
-          Right now that means: issues get picked up, red PRs get repaired, and stuck sessions get nudged.
-        </span>
-      </>
-    } />
+    <Banner tone="info" onDismiss={dismiss}
+      title={'These jobs are on. Act means ViberPit does routine work inside your gates; '
+        + 'anything that changes direction waits for you. Turn any job down here.'}>
+      {now && <span className="block">{now}</span>}
+    </Banner>
   )
 }

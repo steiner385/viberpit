@@ -16,6 +16,7 @@ from sqlalchemy import (
     Table, event, insert as sa_insert, inspect as sa_inspect,
     select as sa_select, text as sa_text, update as sa_update,
 )
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from server.aio import run_to_completion
@@ -34,6 +35,9 @@ class SchemaDriftError(RuntimeError):
 # Module-level singletons — replaced by init_db() at app startup.
 _engine = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
+#: The URL ``init_db`` was asked for — not the engine's, which the test harness
+#: may swap for a file stand-in (``conftest._install_durable_inmemory_db``).
+_requested_db_url: str | None = None
 
 # Budget for dispose_db()'s GRACEFUL engine.dispose() before it drops the pool
 # without awaiting the wedged connection (see dispose_db). Kept well under
@@ -371,9 +375,10 @@ def _assert_no_schema_drift(sync_conn) -> None:
 
 async def init_db(db_url: str | None = None) -> None:
     """Create/reconcile tables on any dialect and initialise the session factory."""
-    global _engine, _session_factory
+    global _engine, _session_factory, _requested_db_url
     settings = get_settings()
     url = db_url or settings.db_url
+    _requested_db_url = url
     # Dispose any prior engine before replacing it, so its pooled aiosqlite
     # connection (and worker thread) don't leak. This is the fallback for callers
     # that re-init without a clean shutdown (chiefly tests, which build a fresh
@@ -434,6 +439,17 @@ async def _repair_former_slugs() -> None:
         repaired = await backfill_former_slugs(db)
     if repaired:
         log.info("db.former_slugs_backfilled products=%s", sorted(repaired))
+
+
+def is_in_memory_db() -> bool:
+    """Whether the database ``init_db`` opened is an in-memory SQLite one — gone when
+    the process exits. The edge falls back to one when ``VIBERPIT_DB_URL`` is unset
+    (``server/app.py``), so a dev run or a branch screenshot server boots on it."""
+    if _requested_db_url is None:
+        return False
+    url = make_url(_requested_db_url)
+    return url.get_backend_name() == "sqlite" and (
+        url.database in (None, "", ":memory:") or url.query.get("mode") == "memory")
 
 
 async def dispose_db() -> None:

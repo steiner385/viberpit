@@ -5,12 +5,12 @@ rung map is a classification of its *existing* modes by their strongest effect t
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 from types import MappingProxyType
 
-from .base import retired_modes_of
+from .base import default_mode_of, retired_modes_of
 
 
 class Rung(IntEnum):
@@ -64,7 +64,8 @@ class Job(Enum):
 
 @dataclass(frozen=True)
 class Ladder:
-    job: Job
+    """One engine's modes classified onto the rungs. Which job the engine serves is
+    its ``AutomationOversight.job`` — declared there once, never here."""
     rungs: Mapping[str, Rung]  # ordered; mode -> rung, includes "off"
     recommended: str
     held_back: str | None = None
@@ -74,45 +75,33 @@ class Ladder:
 
 
 _O, _W, _S, _A = Rung.OFF, Rung.WATCH, Rung.SUGGEST, Rung.ACT
-_J = Job
 
 # Spec §5.1. Key order of each `rungs` map must equal the engine's `modes` order.
 LADDERS: Mapping[str, Ladder] = MappingProxyType({
-    'backlog-runner': Ladder(_J.KEEP_WORK_MOVING, {'off': _O, 'on': _A}, 'on'),
-    'capacity-governor': Ladder(
-        _J.KEEP_WORK_MOVING, {'off': _O, 'monitor': _W, 'act': _A}, 'act'),
-    'decision-escalation': Ladder(
-        _J.KEEP_WORK_MOVING, {'off': _O, 'notify': _W}, 'notify',
-        held_back='escalation only notifies'),
-    'pr-doctor': Ladder(_J.LAND_PRS, {'off': _O, 'auto': _A, 'propose': _S}, 'auto'),
-    'cicd-doctor': Ladder(
-        _J.LAND_PRS, {'off': _O, 'propose': _W, 'correct': _A}, 'propose',
-        held_back='CI auto-repair waits for you'),
-    'deploy-monitor': Ladder(_J.LAND_PRS, {'off': _O, 'watch': _W, 'file': _W}, 'file'),
-    'autopilot': Ladder(
-        _J.LOOK_AFTER_SESSIONS, {'off': _O, 'propose': _S, 'auto': _A}, 'auto'),
-    'archive-audit': Ladder(
-        _J.LOOK_AFTER_SESSIONS, {'off': _O, 'propose': _S, 'auto_reopen': _A}, 'propose',
-        held_back='reopening archived work waits for you'),
-    'pm-sync': Ladder(_J.BOARD_IN_SYNC, {'off': _O, 'on': _W}, 'on'),
-    'gh-reconcile': Ladder(
-        _J.BOARD_IN_SYNC, {'off': _O, 'dry_run': _W, 'apply': _A}, 'apply'),
-    'needs-you-hygiene': Ladder(
-        _J.BOARD_IN_SYNC, {'off': _O, 'dry_run': _W, 'on': _A}, 'on'),
-    'milestones-refresh': Ladder(
-        _J.BOARD_IN_SYNC, {'off': _O, 'dry_run': _W, 'on': _W}, 'on'),
-    'pm-triage': Ladder(
-        _J.BOARD_IN_SYNC, {'off': _O, 'propose': _S}, 'propose',
-        held_back='classifications wait for you'),
-    'sdlc-intake': Ladder(
-        _J.PLAN_AHEAD, {'off': _O, 'propose': _S, 'auto': _A}, 'propose',
-        held_back='new initiatives wait for you'),
-    'sdlc-synthesizer': Ladder(_J.PLAN_AHEAD, {'off': _O, 'on': _A}, 'on'),
-    'control-band-monitor': Ladder(
-        _J.PLAN_AHEAD, {'off': _O, 'monitor': _W, 'propose': _S}, 'monitor',
-        held_back='metric alerts only watch'),
-    'error-triage': Ladder(_J.REPORT_PROBLEMS, {'off': _O, 'file': _W}, 'file'),
-    'session-feedback': Ladder(_J.REPORT_PROBLEMS, {'off': _O, 'file': _W}, 'file'),
+    'backlog-runner': Ladder({'off': _O, 'on': _A}, 'on'),
+    'capacity-governor': Ladder({'off': _O, 'monitor': _W, 'act': _A}, 'act'),
+    'decision-escalation': Ladder({'off': _O, 'notify': _W}, 'notify',
+                       held_back='escalation only notifies'),
+    'pr-doctor': Ladder({'off': _O, 'auto': _A, 'propose': _S}, 'auto'),
+    'cicd-doctor': Ladder({'off': _O, 'propose': _W, 'correct': _A}, 'propose',
+                       held_back='CI auto-repair waits for you'),
+    'deploy-monitor': Ladder({'off': _O, 'watch': _W, 'file': _W}, 'file'),
+    'autopilot': Ladder({'off': _O, 'propose': _S, 'auto': _A}, 'auto'),
+    'archive-audit': Ladder({'off': _O, 'propose': _S, 'auto_reopen': _A}, 'propose',
+                       held_back='reopening archived work waits for you'),
+    'pm-sync': Ladder({'off': _O, 'on': _W}, 'on'),
+    'gh-reconcile': Ladder({'off': _O, 'dry_run': _W, 'apply': _A}, 'apply'),
+    'needs-you-hygiene': Ladder({'off': _O, 'dry_run': _W, 'on': _A}, 'on'),
+    'milestones-refresh': Ladder({'off': _O, 'dry_run': _W, 'on': _W}, 'on'),
+    'pm-triage': Ladder({'off': _O, 'propose': _S}, 'propose',
+                       held_back='classifications wait for you'),
+    'sdlc-intake': Ladder({'off': _O, 'propose': _S, 'auto': _A}, 'propose',
+                       held_back='new initiatives wait for you'),
+    'sdlc-synthesizer': Ladder({'off': _O, 'on': _A}, 'on'),
+    'control-band-monitor': Ladder({'off': _O, 'monitor': _W, 'propose': _S}, 'monitor',
+                       held_back='metric alerts only watch'),
+    'error-triage': Ladder({'off': _O, 'file': _W}, 'file'),
+    'session-feedback': Ladder({'off': _O, 'file': _W}, 'file'),
 })
 
 
@@ -184,21 +173,23 @@ def stored_mode(automation_id: str, row: EngineRow) -> str:
 
     Disabled reads as ``off``. A retired mode string reads as the mode it now means
     (before any rung lookup, so a stale ``act`` never claims its old authority). A
-    NULL mode on an engine whose only non-off mode is unambiguous reads as that mode;
-    anything else unknown reads as ``off``.
+    NULL mode reads as the engine's declared ``default_mode`` — the same value its
+    loop passes to ``read_automation_config`` — else ``off``. Any other unknown mode
+    reads ``off``, exactly as ``read_automation_config`` resolves it.
     """
     if not row.enabled:
         return 'off'
     from .registry import registry  # lazy: registry -> oversight -> jobs
 
-    ladder = LADDERS[automation_id]
+    automation = registry.get(automation_id)
     mode = row.mode
     if mode is not None:
-        mode = retired_modes_of(registry.get(automation_id)).get(mode, mode)
-    if mode is None:
-        active = [m for m in ladder.rungs if m != 'off']
-        return active[0] if len(active) == 1 else 'off'
-    return mode if mode in ladder.rungs else 'off'
+        mode = retired_modes_of(automation).get(mode, mode)
+    if mode is not None and mode in LADDERS[automation_id].rungs:
+        return mode
+    if row.mode is None:
+        return default_mode_of(automation) or 'off'
+    return 'off'
 
 
 def target_mode(automation_id: str, target: Rung) -> str:
@@ -239,7 +230,7 @@ def _job_state(job: Job, rows: Mapping[str, EngineRow], names: Mapping[str, str]
         available=sorted({Rung.OFF} | {r for i in ids for r in LADDERS[i].rungs.values()}),
         engines=engines,
         custom=[e.id for e in engines if e.custom],
-        held_back=held_back)
+                       held_back=held_back)
 
 
 def job_states(rows: Mapping[str, EngineRow]) -> list[JobState]:
@@ -270,3 +261,34 @@ def plan_recommended(rows: Mapping[str, EngineRow]) -> list[EngineChange]:
     """The writes that put every engine at its recommended mode, enabled."""
     changes = (_change(i, ladder.recommended, rows) for i, ladder in LADDERS.items())
     return [c for c in changes if c is not None]
+
+
+# --- What a product's risk tolerance holds back at a job's own rung -----------------
+
+#: Hygiene at ``on`` (Act) still only RECOMMENDS for a cautious product (``hygiene.applies``).
+CAUTIOUS_BOARD = 'cautious products: board tidying is recommended, not applied'
+#: The synthesizer at ``on`` (Act) resolves no gate for a cautious product (``auto_resolves``).
+CAUTIOUS_PLAN = 'cautious products: every spec and plan gate waits for you'
+
+
+def policy_caveats(rows: Mapping[str, EngineRow], live_policies: Iterable[Mapping],
+                   *, autoresolve_enabled: bool) -> dict[Job, list[str]]:
+    """Held-back lines a live product's ``risk_tolerance`` adds to a job whose engine
+    sits at the job's own rung — the engine-level ``held_back`` cannot say it, because
+    the engine itself is not below the dial. Pure: *live_policies* are the effective
+    policies of the live products, *autoresolve_enabled* the gate kill switch."""
+    from server.pm.hygiene import applies, effective_mode
+    from server.sdlc.gates import effective_tolerance
+
+    policies = list(live_policies)
+    hygiene = stored_mode('needs-you-hygiene', _row_for('needs-you-hygiene', rows))
+    synthesizer = stored_mode('sdlc-synthesizer', _row_for('sdlc-synthesizer', rows))
+    out: dict[Job, list[str]] = {}
+    if any(effective_mode(hygiene, str(p.get('needs_you_automation', 'off'))) == 'on'
+           and not applies(p) for p in policies):
+        out[Job.BOARD_IN_SYNC] = [CAUTIOUS_BOARD]
+    if synthesizer == 'on' and any(
+            effective_tolerance(p.get('risk_tolerance'), enabled=autoresolve_enabled)
+            == 'cautious' for p in policies):
+        out[Job.PLAN_AHEAD] = [CAUTIOUS_PLAN]
+    return out

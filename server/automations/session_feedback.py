@@ -68,6 +68,8 @@ class SessionFeedbackFiler:
     description = (f"Turns what coding sessions report about {brand.NAME} itself — via the "
                    "`report_feedback` session tool — into deduplicated backlog issues.")
     modes: tuple[str, ...] = ("off", "file")
+    #: An enabled row with no (or an unknown) mode runs this (``default_mode_of``).
+    default_mode = "file"
     # It files issues from its own loop and never spawns an agent session, so the
     # fail-closed default costs nothing; declared explicitly like its siblings.
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY

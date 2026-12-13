@@ -510,3 +510,48 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     })
   })
 }
+
+// ── The wizard's last step states the newly-live dispatch default ─────────────
+// automation-jobs spec §7: going live sets Keep work moving to Act unless the owner
+// already chose, and the step before says so — while the Backlog Runner is on, so
+// the promise holds. Set `AJ_SHOTS=<dir>` to write review shots there (off by
+// default, like ROADMAP_SHOTS).
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+  test.describe(`Onboarding wizard last step — ${viewport.width}×${viewport.height}`, () => {
+    test.use({ viewport })
+
+    test('says the product will start picking up Ready issues and where to change that', async ({ page }) => {
+      await interceptApi(page)
+      // Registered after the catch-all, so these win for their paths.
+      await page.route('**/api/pm/projects/kindash/onboarding', (route) => route.fulfill({
+        json: { ...ONBOARDING, state: 'classifying', action: { type: 'await_triage' } },
+      }))
+      await page.route('**/api/pm/projects/kindash', (route) => route.fulfill({
+        json: { ...PROJECT, onboardingState: 'classifying', automationPolicy: null },
+      }))
+      await page.route('**/api/automations', (route) => route.fulfill({
+        // Full row shape: the shell's own Delivery badge reads this list too.
+        json: [{
+          id: 'backlog-runner', name: 'Backlog Runner', description: 'Dispatches eligible issues.',
+          enabled: true, mode: 'on', modes: ['off', 'on'], status: { text: 'Idle', level: 'idle', counts: null },
+          enginePolicy: 'claude_only', operatorTriggered: false, configSchema: [], config: {}, schedule: null,
+          actionableCount: null, lastActiveAt: null, activeSessions: 0, workClass: 'development',
+        }],
+      }))
+      await page.goto('/roadmap/kindash')
+
+      const line = page.getByText(
+        "This product will start picking up Ready issues. You can change this on the product's Automation card once it's live.",
+      )
+      await expect(line).toBeVisible()
+      // No link: the card's controls stay locked until the product is live.
+      await expect(line.getByRole('link')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Go live', exact: true })).toBeVisible()
+      if (process.env.AJ_SHOTS) {
+        await line.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: `${process.env.AJ_SHOTS}/wizard-last-step-${viewport.width}.png` })
+      }
+    })
+  })
+}

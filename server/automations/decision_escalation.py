@@ -1,6 +1,12 @@
 """Decision Escalation (spec 2026-09-30 §5): one digest per product when its
 decisions are starving dispatch, ageing, or blocking a lot of work.
 
+Those threshold pushes are urgent alerts. The DAILY owner digest is one push per
+product shared with Needs-you Hygiene (automation-jobs spec §9.1,
+``server.pm.digest.send_due_owner_digests``): this engine contributes its
+``digest_line`` per product (computed live whenever a digest is due) and its loop
+sends the digest itself while it is on, so turning hygiene off never drops it.
+
 Pure half first — ``decide``/``fingerprint``/``should_send``/``digest_text`` take
 the read model (``server/pm/escalation.py``) and answer without I/O. A digest
 re-sends only when things got worse (or ``repeat_hours`` passed): the operator's
@@ -23,6 +29,7 @@ from server.automations.base import (
 )
 from server.automations.context import observation_failed, publish_observation
 from server.automations.engine_policy import EnginePolicy
+from server.pm import digest as dg
 from server.pm.escalation import HeldItem, ProductEscalation, rank_held
 from server.sessions.notify_rules import in_quiet_hours, localize_now
 
@@ -133,6 +140,25 @@ def digest_text(esc: ProductEscalation, verdict: Verdict, *, top: int = 3) -> tu
     return title, "\n".join(lines)
 
 
+def digest_line(esc: ProductEscalation, verdict: Verdict) -> str | None:
+    """This engine's line in the product's daily owner digest: what is held and,
+    when the thresholds trip, why it escalates. ``None`` when nothing is held."""
+    if not esc.held:
+        return None
+    title = digest_text(esc, verdict)[0].removeprefix(f"{esc.slug}: ")
+    return f"{title} — why: {', '.join(verdict.reasons)}" if verdict.reasons else title
+
+
+def digest_lines(escs: list[ProductEscalation], t: Thresholds) -> dict[str, str]:
+    """slug -> ``digest_line`` for every product with something held."""
+    out: dict[str, str] = {}
+    for esc in escs:
+        line = digest_line(esc, decide(esc, t))
+        if line:
+            out[esc.slug] = line
+    return out
+
+
 class DecisionEscalation:
     id = AUTOMATION_ID
     name = "Decision Escalation"
@@ -142,6 +168,8 @@ class DecisionEscalation:
                    "through the notification rules — never a ping per item, never in quiet "
                    "hours. Never resolves a decision itself.")
     modes: tuple[str, ...] = ("off", "notify")
+    #: An enabled row with no (or an unknown) mode runs this (``default_mode_of``).
+    default_mode = "notify"
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY
     config_schema = [
         ConfigField(key="tick_min", label="Check every (minutes)", type="int", default=30, min=5),
@@ -208,7 +236,8 @@ def actionable_from(held: list[HeldItem], *, limit: int = 50) -> list[Actionable
 
 class DecisionEscalationLoop:
     def __init__(self, ctx: Any, *, read_config, load_escalations, quiet_window, last_digests,
-                 record_digest, notify, now=None) -> None:
+                 record_digest, notify, owner_digest: "dg.OwnerDigestSeams | None" = None,
+                 now=None) -> None:
         self._ctx = ctx
         self._read_config = read_config
         self._load_escalations = load_escalations
@@ -216,6 +245,8 @@ class DecisionEscalationLoop:
         self._last_digests = last_digests
         self._record_digest = record_digest
         self._notify = notify
+        #: The daily owner digest's shared seams (spec §9.1). ``None``: no digest.
+        self._owner_digest = owner_digest
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._lock = asyncio.Lock()
         self._held: list[HeldItem] = []
@@ -269,6 +300,7 @@ class DecisionEscalationLoop:
                 log.warning("decision_escalation.product_failed slug=%s", esc.slug,
                             exc_info=True)
         self._held = rank_held(held_all)
+        await self._send_owner_digests({esc.slug for esc in escs}, digest_lines(escs, t), now)
         publish_observation(self._ctx, "decision_escalation_counts", {
             "held": len(held_all),
             "decisions": sum(1 for i in held_all if i.hold_kind == "decision"),
@@ -276,8 +308,30 @@ class DecisionEscalationLoop:
             "dispatchable": sum(int(p["dispatchable"]) for p in products)})
         setattr(self._ctx, "decision_escalation_products", products)
 
+    async def _send_owner_digests(self, slugs: set[str], lines: dict[str, str],
+                                  now: datetime) -> None:
+        """The daily owner digest for the products this engine watches, through the
+        seams shared with hygiene (one send per product per day, whichever loop is
+        first). A failure here never costs the tick's counts."""
+        d = self._owner_digest
+        if d is None:
+            return
+        try:
+            await dg.send_due_owner_digests(
+                now=now, products_on=slugs, escalations=lambda: _ready(lines),
+                view_loader=d.load,
+                notify=d.notify, last_sent=d.last_sent, record_sent=d.record_sent,
+                in_quiet_hours=d.in_quiet_hours, ctx=self._ctx, lock=d.lock)
+        except Exception:
+            log.warning("decision_escalation.owner_digest_failed", exc_info=True)
+
     async def actionable_items(self, limit: int = 50) -> list[ActionableItem]:
         return actionable_from(self._held, limit=limit)
+
+
+async def _ready(lines: dict[str, str]) -> dict[str, str]:
+    """This tick's lines as the sender's lazy ``escalations`` (already computed)."""
+    return lines
 
 
 async def _pending_proposal(db, work_item_id: str):

@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from server.automations.base import AutomationStatus
+from server.automations.base import AutomationStatus, default_mode_of
 from server.automations.context import observation_failed, publish_observation
 from server.automations.engine_policy import EnginePolicy
 from server.github.host_failures import log_gh_failure
@@ -40,6 +40,8 @@ class MilestonesRefresh:
                    "issue and PR states, epic sub-issues, workflow streaks and CI-published "
                    "metrics the ladder names, and records each reading with its time.")
     modes: tuple[str, ...] = MODES
+    #: An enabled row with no (or an unknown) mode runs this (``default_mode_of``).
+    default_mode = "on"
     engine_policy: EnginePolicy = EnginePolicy.CLAUDE_ONLY
     config_schema: list = []
 
@@ -60,11 +62,12 @@ class MilestonesRefresh:
 
 async def read_config() -> tuple[str, dict]:
     """The automation row's ``(effective mode, config)``: ``off`` unless the row is
-    enabled; an enabled row with no explicit mode runs ``on``."""
+    enabled; an enabled row with no explicit mode runs its declared default, ``on``."""
     from server.automations import config_store
     active = tuple(m for m in MilestonesRefresh.modes if m != "off")
     return await config_store.read_automation_config(
-        MilestonesRefresh, modes=active, default_mode="on", log_key="milestones_refresh")
+        MilestonesRefresh, modes=active, default_mode=default_mode_of(MilestonesRefresh),
+        log_key="milestones_refresh")
 
 
 class MilestonesRefreshLoop:

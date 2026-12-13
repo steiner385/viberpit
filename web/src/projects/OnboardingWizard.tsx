@@ -7,7 +7,7 @@
 import { Link } from 'react-router-dom'
 
 import {
-  useAdvanceLive, useAdvanceMap, useClassify, useOnboarding, useProposeConstitution, useProposeMap,
+  useAdvanceLive, useAdvanceMap, useAutomations, useClassify, useOnboarding, useProject, useProposeConstitution, useProposeMap,
 } from '@/api/hooks'
 import type { OnboardingAction, OnboardingCounts, OnboardingMapPr } from '@/api/pm'
 import { extractMutationErrorMessage } from '@/api/queryClient'
@@ -55,7 +55,18 @@ function AwaitMapPr({ slug, mapPr }: { slug: string; mapPr: OnboardingMapPr | nu
 
 function AwaitTriage({ slug, counts }: { slug: string; counts: OnboardingCounts }) {
   const advance = useAdvanceLive()
+  // Same query (and cache entry) as the product page around the wizard.
+  const { data: project } = useProject(slug)
+  const { data: automations } = useAutomations()
   const n = counts.pendingProposalCount
+  // Going live sets Keep work moving to Act only when the owner never chose a
+  // level (automation-jobs spec §7), and the Backlog Runner picks issues up only
+  // while it is itself on. The line is shown only when both hold — a stored
+  // choice (even Off) is kept, and announcing pickup by a stopped runner is false.
+  // "On" is the server's published `paused`; unknown says nothing.
+  const runner = automations?.find((a) => a.id === 'backlog-runner')
+  const startsDispatching = project !== undefined && project.automationPolicy?.dispatch === undefined
+    && runner?.paused === false
   return (
     <>
       <span className="text-sm text-ink-muted">Drain the triage queue, then go live.</span>
@@ -72,6 +83,13 @@ function AwaitTriage({ slug, counts }: { slug: string; counts: OnboardingCounts 
           {advance.isPending ? 'Going live…' : 'Go live'}
         </Button>
       </div>
+      {startsDispatching && (
+        // No link: until the product is live its Automation card is locked.
+        <p className="text-sm text-ink-muted">
+          This product will start picking up Ready issues. You can change this on the
+          product&apos;s Automation card once it&apos;s live.
+        </p>
+      )}
       {advance.isError && <InlineError error={advance.error} fallback="Could not go live" />}
     </>
   )

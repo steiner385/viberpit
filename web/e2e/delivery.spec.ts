@@ -17,6 +17,8 @@
 
 import { test, expect, type Page, type Route } from '@playwright/test'
 
+import { RECOMMENDED_JOBS } from './fixtures/jobs'
+
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
 /** Mirrors `web/src/features/delivery/__fixtures__/automations.ts`. */
@@ -187,16 +189,12 @@ test.describe('Delivery — phone', () => {
     // F5: exercise the real Back link (page-migration §2.2), not the browser's
     // own history button — they are not the same affordance, and only one of
     // them is what a reader without a hardware Back button actually has.
-    // Back lands on the scope's front list, which is the Jobs view (#3738); the
-    // segment keeps All engines one tap away.
     await page.getByRole('link', { name: 'Back to Automations' }).click()
     await expect.poll(() => pathOf(page)).toBe('/delivery')
-    const views = page.getByRole('navigation', { name: 'Automations view' })
-    await expect(views.getByRole('link', { name: 'Jobs' })).toHaveAttribute('aria-current', 'page')
-    await expect(page.locator('[data-page-variant]')).toBeHidden()
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Delivery')
-    await views.getByRole('link', { name: 'All engines' }).click()
+    // Back returns to the view the engine was opened from: All engines.
+    await expect(page).toHaveURL(/\/delivery\?view=engines$/)
     await expect(list).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Delivery')
   })
 })
 
@@ -223,3 +221,37 @@ test('registry mode effects and relationships explain the workflow', async ({ pa
   await expect(page.getByText('Actionable count unknown', { exact: true })).toBeVisible()
   await expect(page.getByText('Unassigned workload unknown.')).toBeVisible()
 })
+
+// ── A fresh install: every job on at its recommendation, the note says so ────
+// automation-jobs spec §8. `RECOMMENDED_JOBS` is what a fresh install's
+// `/api/automations/jobs` answers. Set `AJ_SHOTS=<dir>` to write review shots.
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+  test.describe(`Delivery Jobs on a fresh install — ${viewport.width}×${viewport.height}`, () => {
+    test.use({ viewport })
+
+    test('shows the six jobs and the one-time note, which stays gone once dismissed', async ({ page }) => {
+      await interceptApi(page)
+      await page.route('**/api/automations/jobs', (route) => route.fulfill({ json: RECOMMENDED_JOBS }))
+      await page.goto('/delivery')
+
+      const jobs = page.getByRole('list', { name: 'Jobs' })
+      await expect(jobs.getByRole('listitem')).toHaveCount(6)
+      const note = page.getByText(/^These jobs are on\. Act means ViberPit does routine work inside your gates;/)
+      await expect(note).toBeVisible()
+      // Every engine is at its recommendation already: nothing for it to do.
+      await expect(page.getByRole('button', { name: 'Use recommended' })).toHaveCount(0)
+      // Each row names its job in text, beside its dial.
+      await expect(jobs.getByText('Keep work moving', { exact: true })).toBeVisible()
+      if (process.env.AJ_SHOTS) {
+        await page.screenshot({ path: `${process.env.AJ_SHOTS}/delivery-jobs-first-visit-${viewport.width}.png` })
+      }
+
+      await page.getByRole('button', { name: 'Dismiss', exact: true }).click()
+      await expect(note).toHaveCount(0)
+      await page.reload()
+      await expect(jobs.getByRole('listitem')).toHaveCount(6)
+      await expect(note).toHaveCount(0)
+    })
+  })
+}

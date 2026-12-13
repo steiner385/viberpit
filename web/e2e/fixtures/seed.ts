@@ -98,6 +98,7 @@ export const SEED_JOBS = [{
   }],
   lastAction: null,
   needsYou: null,
+  autoDispatchProducts: null,
 }] as const
 
 type Json = unknown

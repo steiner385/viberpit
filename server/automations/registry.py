@@ -4,16 +4,23 @@ from __future__ import annotations
 from sqlalchemy import select
 
 from viberpit import brand
-from server.db import db_session
+from server.db import db_session, is_in_memory_db
 from server.db.models import Automation as AutomationRow
 
-from .base import DEFAULT_WORK_CLASS, Automation, ConfigSchema, work_class_of
+from .base import (
+    DEFAULT_WORK_CLASS, Automation, ConfigSchema, default_mode_of, operator_triggered, work_class_of)
 from .context import AutomationContext
 from .jobs import LADDERS, Job, Rung
 from .oversight import AutomationOversight, Relationship
 
 
 class AutomationRegistry:
+    #: Whether ``ensure_rows`` gives a fresh install its recommended modes. Always on in
+    #: production; the server test suite turns it off (``server/tests/conftest.py``) so a
+    #: throwaway test DB — "fresh" by definition — does not start every engine loop in
+    #: every TestClient test. A test of the fresh-install defaults turns it back on.
+    seed_recommended_on_fresh_install: bool = True
+
     def __init__(self) -> None:
         self._by_id: dict[str, Automation] = {}
         self._oversight: dict[str, AutomationOversight] = {}
@@ -46,15 +53,18 @@ class AutomationRegistry:
                 continue
             if set(metadata.mode_descriptions) != set(automation.modes):
                 raise ValueError(f"{automation.id!r}: oversight mode descriptions have drifted")
+            default = default_mode_of(automation)
+            if default is not None and (default == "off" or default not in automation.modes):
+                raise ValueError(f"{automation.id!r}: default mode {default!r} is not an active mode")
             if automation.modes:
-                self._validate_ladder(automation, metadata)
+                self._validate_ladder(automation)
             for relationship in metadata.relationships:
                 if relationship.target_id not in self._by_id:
                     raise ValueError(
                         f"{automation.id!r}: unknown relationship target {relationship.target_id!r}")
 
     @staticmethod
-    def _validate_ladder(automation: Automation, metadata: AutomationOversight) -> None:
+    def _validate_ladder(automation: Automation) -> None:
         """Every moded engine declares a rung for each mode, in mode order, with a recommended mode."""
         ladder = LADDERS.get(automation.id)
         if ladder is None:
@@ -65,8 +75,6 @@ class AutomationRegistry:
             raise ValueError(f"{automation.id!r}: ladder must map 'off' to Off")
         if ladder.recommended not in ladder.rungs:
             raise ValueError(f"{automation.id!r}: recommended mode is not a known mode")
-        if ladder.job is not metadata.job:
-            raise ValueError(f"{automation.id!r}: ladder job disagrees with oversight job")
 
     def all(self) -> list[Automation]:
         return list(self._by_id.values())
@@ -87,13 +95,32 @@ class AutomationRegistry:
         return AutomationContext(automation_id, create_session=create_session)
 
     async def ensure_rows(self) -> None:
-        """Upsert one row per registered automation. Creates absent rows with
-        enabled=False; NEVER overwrites existing state (idempotent across restarts)."""
+        """Upsert one row per registered automation; NEVER overwrites an existing row
+        (idempotent across restarts).
+
+        On a fresh install — the ``automation`` table empty at startup — every engine
+        with a ladder starts enabled at its recommended mode (automation-jobs spec §8).
+        On an existing install an absent row (an engine added since) is created
+        disabled, so an upgrade never switches anything on. Operator-triggered
+        origins have no control loop and are always created disabled.
+
+        An in-memory database is never a fresh install: it is the edge's fallback
+        when no ``VIBERPIT_DB_URL`` is set (a dev run, a branch screenshot server),
+        is empty on every boot, and must not start every engine at Act there with
+        the shell's real GitHub credentials."""
         async with db_session() as db:
             existing = set((await db.execute(select(AutomationRow.id))).scalars().all())
+            fresh = (not existing and self.seed_recommended_on_fresh_install
+                     and not is_in_memory_db())
             for a in self._by_id.values():
-                if a.id not in existing:
+                if a.id in existing:
+                    continue
+                ladder = LADDERS.get(a.id) if fresh and not operator_triggered(a) else None
+                if ladder is None:
                     db.add(AutomationRow(id=a.id, enabled=False))
+                else:
+                    db.add(AutomationRow(id=a.id, mode=ladder.recommended,
+                                         enabled=ladder.rungs[ladder.recommended] > Rung.OFF))
             await db.flush()
 
 

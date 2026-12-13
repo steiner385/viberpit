@@ -1,13 +1,16 @@
 // The product Overview's Automation card (product automation policy phase 1
-// design §9): every editable `PRODUCT_POLICY_SCHEMA` field rendered through the
-// SAME `ConfigInput` the automations Config tab uses, reading
-// `project.automationPolicy` (the raw stored blob, or null when the product
-// never opted in) against the server's defaults (Capacity-owned dials appear
-// as one read-only line, deprecated ones not at all — spec 2026-09-20 D5/D6).
-// Disabled — with an explanatory note — until the product is live: the
-// onboarding wizard above it is what gets it there. The one exception is Trust
-// (#3449): who is trusted gates PR Doctor and triage from the moment a product is
-// registered, so a product mid-onboarding must not be stuck refusing its own PRs.
+// design §9, reshaped by automation-jobs spec §7): it leads with the product's
+// job caps and risk tolerance, then the fleet-only jobs as read-only lines, then
+// every other editable `PRODUCT_POLICY_SCHEMA` field inside one collapsed
+// Advanced, rendered through the SAME `ConfigInput` the automations Config tab
+// uses. It reads `project.automationPolicy` (the raw stored blob, or null when
+// the product never opted in) against the server's defaults (Capacity-owned
+// dials appear as one read-only line, deprecated ones not at all — spec
+// 2026-09-20 D5/D6). Disabled — with an explanatory note — until the product is
+// live: the onboarding wizard above it is what gets it there. The one exception
+// is Trust (#3449): who is trusted gates PR Doctor and triage from the moment a
+// product is registered, so a product mid-onboarding must not be stuck refusing
+// its own PRs.
 import { Link } from 'react-router-dom'
 import { productPath } from '../roadmapNavState'
 import type { ConfigField } from '@/api/automations'
@@ -26,25 +29,17 @@ import { Select } from '@/ui/Select'
 import { SectionHeading } from '@/ui/SectionHeading'
 import { Skeleton } from '@/ui/Skeleton'
 
-/** `dispatch` first — the issue-dispatch setting is the first
- *  thing a human should see, not buried among the other dials. */
-function orderedFields(schema: ConfigField[]): ConfigField[] {
-  const dispatch = schema.filter((f) => f.key === 'dispatch')
-  const rest = schema.filter((f) => f.key !== 'dispatch')
-  return [...dispatch, ...rest]
-}
-
 // The card leads with four job caps (automation-jobs spec §7): the three stored
-// policy keys that have a ladder (`productJobCaps.ts` owns the words) plus risk
-// tolerance. A field renders ONCE: those keys leave the Advanced groups below.
-// Findability (spec 2026-09-12 D9, reshaped by 2026-09-20 D5): the remaining
-// dials group under four legends, all inside one collapsed Advanced. *Queue* holds what this card OWNS (dispatch, reach,
-// eligibility) — not "Dispatch", which read "Dispatch / Dispatch" above the
-// Dispatch field (#3449); rank, cap mode and pin are owned by Delivery → Capacity
-// (`surface: 'capacity'`) and appear here as one read-only line; a deprecated
-// field (D6) appears nowhere. A key this schema does not yet know about falls
-// into Queue rather than vanishing. *Trust* comes first and is editable before
-// the product is live (#3449).
+// policy keys that have a ladder (`productJobCaps.ts` owns the words; `dispatch`
+// is one) plus risk tolerance. A field renders ONCE: those keys leave the
+// Advanced groups below. Findability (spec 2026-09-12 D9, reshaped by 2026-09-20
+// D5): the remaining dials group under four legends, all inside one collapsed
+// Advanced. *Queue* holds the rest of what this card OWNS (reach, eligibility);
+// rank, cap mode and pin are owned by Delivery → Capacity (`surface: 'capacity'`)
+// and appear here as one read-only line; a deprecated field (D6) appears nowhere.
+// A key this schema does not yet know about falls into Queue rather than
+// vanishing. *Trust* comes first and is editable before the product is live
+// (#3449).
 // The two auto-escalation dials (#2679) belong beside the ladder top they climb past.
 const MODELS_FIELD_KEYS = new Set([
   'default_model', 'ladder_top', 'unattended_model_floor', 'auto_escalate_match',
@@ -63,7 +58,7 @@ const TRUST_FIELD_KEYS = new Set(['trusted_authors'])
 
 interface FieldGroups {
   trust: ConfigField[]
-  dispatch: ConfigField[]
+  queue: ConfigField[]
   models: ConfigField[]
   gates: ConfigField[]
 }
@@ -72,13 +67,13 @@ interface FieldGroups {
 const JOB_FIELD_KEYS = new Set<string>([...JOB_CAPS.map((c) => c.key), 'risk_tolerance'])
 
 function groupFields(fields: ConfigField[]): FieldGroups {
-  const groups: FieldGroups = { trust: [], dispatch: [], models: [], gates: [] }
+  const groups: FieldGroups = { trust: [], queue: [], models: [], gates: [] }
   for (const field of fields) {
     if (field.deprecated || field.surface === 'capacity' || JOB_FIELD_KEYS.has(field.key)) continue
     if (TRUST_FIELD_KEYS.has(field.key)) groups.trust.push(field)
     else if (MODELS_FIELD_KEYS.has(field.key)) groups.models.push(field)
     else if (GATES_FIELD_KEYS.has(field.key)) groups.gates.push(field)
-    else groups.dispatch.push(field)
+    else groups.queue.push(field)
   }
   return groups
 }
@@ -150,10 +145,9 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
     )
   }
 
-  const fields = orderedFields(schema)
   // Defaults are for display only; never persist absent keys as explicit choices.
   const effective: Record<string, unknown> = {}
-  for (const f of fields) effective[f.key] = policy[f.key] ?? f.default
+  for (const f of schema) effective[f.key] = policy[f.key] ?? f.default
 
   // The tolerance the loop ACTS under: the configured value only while the
   // process kill switch is on (server `effective_tolerance`); otherwise cautious.
@@ -183,8 +177,8 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
       )
   }
 
-  const groups = groupFields(fields)
-  const fieldByKey = new Map(fields.map((f) => [f.key, f]))
+  const groups = groupFields(schema)
+  const fieldByKey = new Map(schema.map((f) => [f.key, f]))
   const riskField = fieldByKey.get('risk_tolerance')
 
   function renderCap(cap: (typeof JOB_CAPS)[number]) {
@@ -283,7 +277,7 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
           <fieldset disabled={!live || update.isPending} className="flex flex-col gap-4 disabled:opacity-60">
             <fieldset className="flex flex-col gap-3">
               <legend className="text-sm font-medium">Queue</legend>
-              {groups.dispatch.map(renderField)}
+              {groups.queue.map(renderField)}
             </fieldset>
             {groups.models.length > 0 && (
               <fieldset className="flex flex-col gap-3">

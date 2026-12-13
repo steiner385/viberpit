@@ -118,7 +118,10 @@ def notification_tag(event_class: str, session_id: str | None,
         if fields.get("proposalId"):
             return f"decision:{fields['proposalId']}"
         if fields.get("product"):
-            return f"decision:product:{fields['product']}"
+            # The daily owner digest is its own notification: a same-tick digest
+            # must never replace decision escalation's urgent per-product alert.
+            suffix = ":digest" if fields.get("digest") else ""
+            return f"decision:product:{fields['product']}{suffix}"
         return None
     if not session_id:
         return None

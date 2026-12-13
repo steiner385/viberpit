@@ -413,6 +413,18 @@ def _no_ambient_automation_host_routing(request, monkeypatch):
     monkeypatch.setenv("VIBERPIT_AUTOMATION_HOST_ROUTING_ENABLED", "false")
 
 
+# Every test DB starts with an empty `automation` table, which is exactly what a
+# fresh install looks like — so ensure_rows (run by every app lifespan) would give
+# each one the recommended modes, enabled, and every TestClient test would run the
+# backlog runner, pm-sync, PR Doctor ... against fakes that never expected them.
+# Tests run as an existing install by default: rows start disabled, as they always
+# have. A test of the fresh-install defaults sets the flag back to True itself.
+@pytest.fixture(autouse=True)
+def _automation_rows_start_disabled(monkeypatch):
+    from server.automations.registry import registry
+    monkeypatch.setattr(registry, "seed_recommended_on_fresh_install", False)
+
+
 @pytest.fixture(autouse=True)
 def _reset_helper_call_breakers():
     # The background-helper backoff/circuit-breaker (server.sessions.helper_call)

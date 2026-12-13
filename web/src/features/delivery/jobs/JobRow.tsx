@@ -40,7 +40,9 @@ export function JobRow({ job, statusText, selected, focusable, idScope, onOpen }
         swipeEnabled={false}
         onOpen={onOpen}
         identity={<span className="truncate text-sm font-medium text-ink">{job.label}</span>}
-        trailing={<JobLevelControl job={job} />}
+        // A fixed narrow dial: a full-width select squeezed the job's name out of
+        // the row entirely, at phone width and in the desktop list column alike.
+        trailing={<JobLevelControl job={job} className="w-24 shrink-0" />}
       >
         {statusText && <span className="block truncate text-xs text-ink-muted" title={statusText}>{statusText}</span>}
         {/* The anti-lie line (spec §3, §10): its own line, body contrast. */}

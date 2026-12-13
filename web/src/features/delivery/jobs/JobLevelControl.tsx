@@ -12,9 +12,11 @@ import { changeLine, failureNames, UNDO_LINE } from './jobText'
 export interface JobLevelControlProps {
   job: Job
   size?: 'sm' | 'md'
+  /** Sizing for the select, e.g. the list row's fixed narrow width. */
+  className?: string
 }
 
-export function JobLevelControl({ job, size = 'sm' }: JobLevelControlProps) {
+export function JobLevelControl({ job, size = 'sm', className }: JobLevelControlProps) {
   const setLevel = useSetJobLevel()
   const [plan, setPlan] = useState<{ level: Rung; changes: JobChanges['changes'] } | null>(null)
 
@@ -47,6 +49,7 @@ export function JobLevelControl({ job, size = 'sm' }: JobLevelControlProps) {
         <Select
           aria-label={`${job.label} level`}
           size={size}
+          className={className}
           value={plan?.level ?? job.rung}
           onChange={(e) => { void preview(e.target.value as Rung) }}
         >
