@@ -1282,6 +1282,11 @@ settling, the first sshfs attempt for `.claude-accounts` died with
    host still fails loudly. `TimeoutStartSec=300` on the unit must stay above the worst-case
    retry budget, or systemd SIGKILLs the script mid-retry and reopens the race.
 2. **`viberpit-daemon-ensure.timer`** re-starts a daemon left dead by a cancelled job (#765).
+   When the mount unit is not active it **starts it first**, and starts the daemon only once
+   the mounts are up. On 2026-12-12 rocky rebooted with both units *disabled*, and the
+   timer, which then only waited for the mount unit, waited ten hours for a start that
+   never came. The timer is now also the reboot safety net when boot enablement drifts,
+   so to keep a worker's daemon down on purpose, stop `viberpit-daemon-ensure.timer` first.
 
 Behaviour is pinned by `server/tests/test_mounts_unit.py`, which executes the real script
 against stubbed `sshfs`/`mountpoint` (a retry loop that does not retry passes a grep).

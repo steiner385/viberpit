@@ -22,12 +22,23 @@ Type=oneshot
 SyslogIdentifier=viberpit-daemon-ensure
 # Guard on the mount unit, not just on the daemon being down. Starting the daemon
 # into a dead sshfs mount is what killed it in the first place (OSError EIO on
-# ~/.claude-accounts), so a down daemon plus down mounts is a state to leave alone
-# and let the mount unit fix.
+# ~/.claude-accounts), so the daemon is started only once the mount unit is active.
+#
+# But do NOT merely wait for the mount unit: START it. On 2026-12-12 rocky rebooted
+# with both units disabled (left so by the 2026-12-03 primary migration), nothing
+# started the mounts, and this unit logged that it was deferring to the mount unit
+# once a minute for ten hours while its sessions were stranded on the primary.
+# Starting the mount unit is safe: bin-viberpit-mounts.sh skips healthy mounts and
+# clears stale ones, and a failed attempt leaves the daemon down until the next tick.
+# This also makes the timer the reboot safety net when the units' boot enablement
+# has drifted. To keep a host's daemon down on purpose, stop this timer first.
 ExecStart=/bin/sh -c '\
   if systemctl is-active --quiet viberpit-daemon.service; then exit 0; fi; \
   if ! systemctl is-active --quiet viberpit-mounts.service; then \
-    echo "daemon down but mounts not ready — leaving it to viberpit-mounts.service"; exit 0; \
+    echo "daemon down and mounts not active — starting viberpit-mounts.service"; \
+    if ! systemctl start viberpit-mounts.service; then \
+      echo "mounts failed to start — leaving the daemon down, retrying next tick"; exit 0; \
+    fi; \
   fi; \
   echo "daemon inactive with mounts healthy — starting (see #765)"; \
   systemctl start viberpit-daemon.service'
