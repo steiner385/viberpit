@@ -8,7 +8,7 @@ import type { Automation, Job } from '@/api/automations'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/ui/Badge'
 import { SectionHeading } from '@/ui/SectionHeading'
-import { automationPath } from '../deliveryNavState'
+import { automationFromJobPath } from '../deliveryNavState'
 import { ProblemsInbox } from '../automation/FeedbackInbox'
 import { JobLevelControl } from './JobLevelControl'
 import { customLine, engineMayDoLines, heldBackLine } from './jobText'
@@ -77,7 +77,7 @@ export function JobDetail({ job, automations }: JobDetailProps) {
                     <td className="px-2 py-1.5 text-ink-muted">{status}</td>
                     <td className="px-2 py-1.5 text-right">
                       <Link
-                        to={automationPath(e.id)}
+                        to={automationFromJobPath(e.id, job.id)}
                         className="whitespace-nowrap text-accent hover:underline"
                         aria-label={`Advanced settings for ${e.name}`}
                       >

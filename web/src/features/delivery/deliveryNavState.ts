@@ -76,8 +76,14 @@ export const automationsViewPath = (view: AutomationsView) =>
  *  view the list column shows beside the item (`automationsView`) — so an engine
  *  opened from All engines goes back to All engines, a job back to Jobs. */
 export function deliveryBackPath(scope: DeliveryScope, pathname: string, search: string): string {
+  // An engine opened through a job's "Advanced ›" (`?from=<job>`) goes back to that job.
+  const from = new URLSearchParams(search).get('from')
+  if (from) return jobPath(from)
   return scope === 'automations' ? automationsViewPath(automationsView(pathname, search)) : deliveryPath(scope)
 }
+/** An engine's page, opened from job `jobId`'s Advanced link: Back returns to that job. */
+export const automationFromJobPath = (id: string, jobId: string) =>
+  `${automationPath(id)}?from=${encodeURIComponent(jobId)}`
 /** A job opens from the search (`?job=`), the way Roadmap's inbox proposal
  *  does: a job is not an engine, so it takes no `automationId`-shaped route. */
 export const jobPath = (id: string) => `${DELIVERY_PATH}?job=${encodeURIComponent(id)}`

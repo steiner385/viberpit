@@ -273,8 +273,10 @@ async def _product_policies(db) -> tuple[list[dict], int]:
     policies = await load_policies(db)
     live = set((await db.execute(
         select(Project.slug).where(Project.onboarding_state == "live"))).scalars().all())
-    auto = sum(1 for p in policies.values() if p.get("dispatch") == "auto")
-    return [p for slug, p in policies.items() if slug in live], auto
+    # Only live products dispatch: a stored ``auto`` on a product still onboarding
+    # does nothing, so it must not make "issues get picked up" true.
+    on = [p for slug, p in policies.items() if slug in live]
+    return on, sum(1 for p in on if p.get("dispatch") == "auto")
 
 
 @router.get("/jobs")

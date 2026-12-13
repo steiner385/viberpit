@@ -67,6 +67,8 @@ describe('deliveryNavState', () => {
     // A job goes back to Jobs; an explicit view in the address wins.
     expect(deliveryBackPath('automations', '/delivery', '?job=prs')).toBe('/delivery')
     expect(deliveryBackPath('automations', '/delivery', '?job=prs&view=engines')).toBe('/delivery?view=engines')
+    // An engine opened through a job's Advanced link goes back to that job.
+    expect(deliveryBackPath('automations', '/delivery/automations/pr-doctor', '?from=prs')).toBe('/delivery?job=prs')
     expect(deliveryBackPath('ci', '/delivery/ci/o/r', '')).toBe('/delivery?scope=ci')
     expect(automationsView('/delivery/automations/pr-doctor', '?view=jobs')).toBe('jobs')
   })
