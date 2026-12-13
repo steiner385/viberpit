@@ -32,6 +32,8 @@ export function JobLevelControl({ job, size = 'sm', className }: JobLevelControl
 
   async function apply() {
     if (!plan) return
+    // An empty diff has nothing to write; the confirm just closes.
+    if (plan.changes.length === 0) { setPlan(null); return }
     try {
       const r = await setLevel.mutateAsync({ jobId: job.id, level: plan.level })
       if (r.failures.length) notify.error(`${job.label}: could not change ${failureNames(job.engines, r.failures)}`)
@@ -51,6 +53,7 @@ export function JobLevelControl({ job, size = 'sm', className }: JobLevelControl
           size={size}
           className={className}
           value={plan?.level ?? job.rung}
+          disabled={setLevel.isPending}
           onChange={(e) => { void preview(e.target.value as Rung) }}
         >
           {job.available.map((r) => <option key={r} value={r}>{r}</option>)}
@@ -70,7 +73,7 @@ export function JobLevelControl({ job, size = 'sm', className }: JobLevelControl
             </>
           )
           : 'Nothing to change.'}
-        confirmLabel={`Set to ${plan?.level ?? ''}`}
+        confirmLabel={plan && plan.changes.length === 0 ? 'OK' : `Set to ${plan?.level ?? ''}`}
       />
     </>
   )

@@ -39,7 +39,7 @@ export function jobStatusText(job: Job, automations: readonly Automation[]): str
     if (t && !texts.includes(t)) texts.push(t)
   }
   const engines = texts.length ? texts.join(' · ') : job.rung === 'Off' ? 'Off' : ''
-  const needs = (job.needsYou ?? 0) > 0 ? `${job.needsYou} needs you` : ''
+  const needs = (job.needsYou ?? 0) > 0 ? `${job.needsYou} ${job.needsYou === 1 ? 'needs' : 'need'} you` : ''
   return [needs, engines].filter(Boolean).join(' · ')
 }
 

@@ -40,7 +40,8 @@ export function DeliveryPage() {
   const automations = useAutomations()
   const repos = useStageModels({ poll: false })
   // The Jobs list owns the poll; this reads the same cache entry.
-  const jobs = useJobs()
+  // Only the automations scope shows jobs (list or detail); CI and Capacity skip the fetch.
+  const jobs = useJobs({ enabled: scope === 'automations' })
 
   const automationId = item?.kind === 'automation' ? item.automationId : null
   const automation = automationId
