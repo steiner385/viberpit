@@ -172,6 +172,20 @@ def _remote_default_ref(repo_top: str) -> str | None:
     return r.stdout.strip()
 
 
+def _add_detached_worktree(repo_top: str, dest: Path, *,
+                           use_remote: bool) -> subprocess.CompletedProcess[str]:
+    """``git worktree add --detach`` at *dest*: THE base a detached session is built on,
+    at creation (``create_worktree``) and at recreation (``recreate_worktree``) alike.
+    With *use_remote* (origin configured AND just fetched) it detaches at the remote
+    default tip (origin/HEAD); otherwise, or when origin/HEAD is unresolvable, at the
+    clone's local HEAD."""
+    base = _remote_default_ref(repo_top) if use_remote else None
+    if base is not None:
+        return _run(["git", "-C", repo_top, "worktree", "add", "--detach",
+                     str(dest), "--", base])
+    return _run(["git", "-C", repo_top, "worktree", "add", "--detach", str(dest)])
+
+
 def _try_fetch_origin(repo_top: str) -> bool:
     """Fetch `origin`; return True on success.
 
@@ -708,12 +722,7 @@ def create_worktree(repo_path: str, branch: str | None, session_id: str, repo_ro
         # the remote default tip (origin/HEAD); otherwise (no origin, fetch failed, or
         # origin/HEAD unresolvable) off the local current HEAD.
         if branch is None:
-            base = _remote_default_ref(repo_top) if use_remote else None
-            if base is not None:
-                rd = _run(["git", "-C", repo_top, "worktree", "add", "--detach",
-                           str(dest), "--", base])
-            else:
-                rd = _run(["git", "-C", repo_top, "worktree", "add", "--detach", str(dest)])
+            rd = _add_detached_worktree(repo_top, dest, use_remote=use_remote)
             if rd.returncode == 0:
                 lock_worktree(repo_top, dest)
                 log.info("worktree.create_detached repo=%s path=%s", repo_name, dest)
@@ -1507,9 +1516,17 @@ def snapshot_before_discard(worktree: str, session_id: str, *,
         return None
 
 
-def recreate_worktree(repo_path: str, path: str, branch: str, *,
+def recreate_worktree(repo_path: str, path: str, branch: str | None, *,
                       person_initiated: bool = False) -> bool:
     """Re-add a missing (or EMPTY) managed worktree at *path* from its LOCAL *branch*.
+
+    *branch* None is a DETACHED session, rebuilt the way ``create_worktree`` built it:
+    detached at the fetched remote default tip, else the clone's local HEAD
+    (``_add_detached_worktree``). That fabricates nothing: a detached HEAD names no
+    branch to restore, and the only removals of a live session's tree that could hold
+    commits on no branch or remote write a recovery ref for them first (the Discard's
+    ``snapshot_before_discard``; the janitor removes a tree only when it is clean and
+    every HEAD commit is on a remote). The caller names those refs to the session.
 
     An empty directory is the leftover of the old unconditional ``mkdir`` (the
     literal #2913 state) and holds nothing to lose, so it is recreated in place.
@@ -1519,7 +1536,7 @@ def recreate_worktree(repo_path: str, path: str, branch: str, *,
     own stale admin record first (``clear_stale_registration``), never a
     repo-global prune.
     """
-    if not branch or branch.startswith("-"):
+    if branch is not None and (not branch or branch.startswith("-")):
         return False
     dest = Path(path)
     if dest.exists() and not (dest.is_dir() and not any(dest.iterdir())):
@@ -1528,10 +1545,14 @@ def recreate_worktree(repo_path: str, path: str, branch: str, *,
     if top.returncode != 0:
         return False
     repo_top = top.stdout.strip()
-    if _run(["git", "-C", repo_top, "rev-parse", "--verify", "--quiet",
-             f"refs/heads/{branch}"]).returncode != 0:
+    if branch is not None and _run(["git", "-C", repo_top, "rev-parse", "--verify",
+                                    "--quiet", f"refs/heads/{branch}"]).returncode != 0:
         return False
     with clone_lock(repo_top):
+        # Under the clone lock, as in create_worktree: best-effort, a failed fetch
+        # falls back to the local HEAD rather than refusing the rebuild.
+        use_remote = (branch is None and _has_origin(repo_top)
+                      and _try_fetch_origin(repo_top))
         if dest.exists():
             try:
                 os.rmdir(dest)   # raises rather than remove anything non-empty
@@ -1539,7 +1560,10 @@ def recreate_worktree(repo_path: str, path: str, branch: str, *,
                 return False
         dest.parent.mkdir(parents=True, exist_ok=True)
         clear_stale_registration(repo_top, dest)
-        r = _run(["git", "-C", repo_top, "worktree", "add", str(dest), "--", branch])
+        if branch is None:
+            r = _add_detached_worktree(repo_top, dest, use_remote=use_remote)
+        else:
+            r = _run(["git", "-C", repo_top, "worktree", "add", str(dest), "--", branch])
         if r.returncode != 0:
             # A person's Repair (D-19) gets the refusal back as a code: INFO, not an
             # auto-filed WARNING. Fields are structured, so the path never splits the

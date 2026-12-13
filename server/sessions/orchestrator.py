@@ -8250,7 +8250,9 @@ class SessionOrchestrator:
                 clone = gitrepos.clone_path(effective_root, repo)
             except ValueError:
                 clone = None
-        if clone is None or not branch or not clone.is_dir() or not await asyncio.to_thread(
+        # branch None is a DETACHED session: recreate_worktree rebuilds it detached the
+        # way create_worktree built it (see its docstring for why nothing is lost).
+        if clone is None or branch == "" or not clone.is_dir() or not await asyncio.to_thread(
                 functools.partial(worktrees.recreate_worktree, str(clone), cwd, branch,
                                   person_initiated=person_initiated)):
             self._note_worktree_missing(
@@ -8259,21 +8261,34 @@ class SessionOrchestrator:
                 clone=str(clone) if clone is not None else None)
             return False
         refs = await asyncio.to_thread(worktrees.recovery_refs, str(clone), session_id)
+        detached = branch is None
+        head = ((await asyncio.to_thread(worktrees.push_evidence, cwd))[1]
+                if detached else None)
         log_event(log, logging.INFO if person_initiated else logging.WARNING,
                   "worktree.recreated", session_id=session_id,
-                  path=cwd, branch=branch, recovery_refs=refs)
+                  path=cwd, branch=branch, detached=detached, head=head,
+                  recovery_refs=refs)
         try:
             async with db_session() as db:
                 await record_audit(db, "session.worktree_recreated", SYSTEM_IDENTITY,
                                    {"sessionId": session_id, "path": cwd,
-                                    "branch": branch, "recoveryRefs": refs})
+                                    "branch": branch, "detached": detached,
+                                    "head": head, "recoveryRefs": refs})
                 await db.commit()
         except Exception:
             log.warning("worktree.recreated audit write failed session=%s", session_id,
                         exc_info=True)
-        note = (f"[{brand.NAME} notice] Your working directory {cwd} was missing when "
-                f"this session resumed, so it was recreated from branch '{branch}'. "
-                "Anything that was never committed to that branch is NOT in it.")
+        if detached:
+            note = (f"[{brand.NAME} notice] Your working directory {cwd} was missing when "
+                    "this session resumed. It was a detached checkout (no branch), so it "
+                    "was recreated detached at the repository's default branch tip"
+                    f"{f' ({head[:12]})' if head else ''}. Anything that was never "
+                    "committed and pushed is NOT in it; any branch you created there "
+                    "still exists in the clone (`git branch` lists them).")
+        else:
+            note = (f"[{brand.NAME} notice] Your working directory {cwd} was missing when "
+                    f"this session resumed, so it was recreated from branch '{branch}'. "
+                    "Anything that was never committed to that branch is NOT in it.")
         if refs:
             note += (f" A recovery snapshot of the old working tree exists: {refs[0]}"
                      f" — restore it with `{worktrees.restore_command(refs[0])}`"
@@ -33514,18 +33529,23 @@ class SessionOrchestrator:
             except Exception:
                 log.exception("archive_limit: periodic sweep failed")
 
-    async def _fetch_archived_cwds(self) -> frozenset[str]:
-        """Return absolute cwd paths of all archived sessions from the DB (#921).
+    async def _fetch_protected_cwds(self) -> frozenset[str]:
+        """Absolute cwds of every session row that is not ``ended``, on ANY host.
 
-        Archived sessions are popped from ``_records`` on archive, so the janitor's
-        in-memory live_cwds set would not otherwise include them — leaving their
-        stay-in-place worktrees unprotected from the 24 h sweep.
+        ``_records`` cannot answer this alone. Archived sessions are popped from it on
+        archive, so their stay-in-place worktrees need the DB read (#921). And a worker
+        rehydrates only the rows stamped to itself, so a session adopted away from this
+        host (dead-host adoption restamps the row) is absent too, although its row is
+        live and its tree may be handed back or moved here again. rocky's startup sweep
+        on 2026-12-11 removed four adopted sessions' trees that way, and one of them
+        (detached, no branch) could never start again. Only an ``ended`` row releases
+        its tree to the sweep.
         """
         from sqlalchemy import select as sa_select
         async with db_session() as db:
             rows = (await db.execute(
                 sa_select(DbSession.cwd)
-                .where(DbSession.status == "archived")
+                .where(DbSession.status != "ended")
                 .where(DbSession.cwd.is_not(None))
             )).scalars().all()
         return frozenset(os.path.abspath(r) for r in rows if r)
@@ -33567,23 +33587,24 @@ class SessionOrchestrator:
 
     async def _janitor_tick(self) -> None:
         """One janitor pass: every DB read happens HERE, once per sweep, before the
-        sweep enters its thread — the archived cwds (#921) and the branch ownership
-        snapshot (D-22) — and the records of branches it deleted are forgotten after."""
-        archived_cwds = await self._fetch_archived_cwds()
+        sweep enters its thread — the cwds of every non-ended row on any host (#921) and
+        the branch ownership snapshot (D-22) — and the records of branches it deleted
+        are forgotten after."""
+        protected_cwds = await self._fetch_protected_cwds()
         ownership = await _branch_ownership.janitor_ownership(self_host_name())
-        await asyncio.to_thread(self._janitor_sweep_once, archived_cwds, ownership)
+        await asyncio.to_thread(self._janitor_sweep_once, protected_cwds, ownership)
         await ownership.settle()
 
     def _janitor_sweep_once(
-        self, archived_cwds: "frozenset[str] | None" = None,
+        self, protected_cwds: "frozenset[str] | None" = None,
         ownership: "_branch_ownership.JanitorOwnership | None" = None,
     ) -> None:
         """Synchronous sweep — called inside ``asyncio.to_thread``.
 
-        ``archived_cwds`` carries the absolute cwd paths of all archived sessions
-        fetched from the DB before entering the thread, so their stay-in-place
-        worktrees are protected even though archived sessions are absent from
-        ``_records`` (#921). *ownership* is the branch ownership snapshot read with
+        ``protected_cwds`` carries the absolute cwd paths of every non-ended session
+        row on any host, fetched from the DB before entering the thread, so archived
+        sessions (#921) and sessions adopted away from this host keep their worktrees
+        even though neither is in ``_records`` (see ``_fetch_protected_cwds``). *ownership* is the branch ownership snapshot read with
         them (D-22); without one (a direct call) no branch is owned, so none is deleted.
         """
         from viberpit.worktrees_janitor import sweep_orphaned_worktrees
@@ -33596,7 +33617,7 @@ class SessionOrchestrator:
             os.path.abspath(wt.path)
             for wt in self._worktrees.values()
             if wt.path
-        ) | (archived_cwds or frozenset())
+        ) | (protected_cwds or frozenset())
         if ownership is None:
             ownership = _branch_ownership.JanitorOwnership(self_host_name(), None, [])
         counts = sweep_orphaned_worktrees(self._repo_root, live_cwds,

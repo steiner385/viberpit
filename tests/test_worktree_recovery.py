@@ -289,6 +289,47 @@ def test_recreate_refuses_when_branch_absent(repo, tmp_path):
     assert not dest.exists()
 
 
+def _clone_with_origin(tmp_path: Path) -> tuple[Path, Path]:
+    """An origin repo plus a clone of it; origin then gains a commit the clone has
+    not fetched, so "detached at the fetched remote tip" is distinguishable from
+    "detached at the clone's stale local HEAD"."""
+    origin = tmp_path / "origin"
+    _make_repo(origin)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True,
+                   capture_output=True)
+    (origin / "new.txt").write_text("newer\n")
+    _git("add", "-A", cwd=origin)
+    _git("commit", "-m", "newer", cwd=origin)
+    return origin, clone
+
+
+def test_recreate_detached_session_at_the_fetched_remote_default(tmp_path):
+    """branch=None is a detached session (create_worktree(branch=None)). A missing
+    tree is rebuilt the way it was born: detached at the fetched origin default tip."""
+    origin, clone = _clone_with_origin(tmp_path)
+    dest = tmp_path / "wts" / "KinDash" / "ed4fe228"
+    assert worktrees.recreate_worktree(str(clone), str(dest), None)
+    assert worktrees.current_branch(str(dest)) is None
+    assert _git("rev-parse", "HEAD", cwd=dest) == _git("rev-parse", "HEAD", cwd=origin)
+    assert (dest / "new.txt").read_text() == "newer\n"
+
+
+def test_recreate_detached_without_origin_uses_local_head(repo, tmp_path):
+    dest = tmp_path / "wts" / "x" / "deadbeef"
+    assert worktrees.recreate_worktree(str(repo), str(dest), None)
+    assert worktrees.current_branch(str(dest)) is None
+    assert _git("rev-parse", "HEAD", cwd=dest) == _git("rev-parse", "HEAD", cwd=repo)
+
+
+def test_recreate_detached_never_touches_a_non_empty_path(repo, tmp_path):
+    dest = tmp_path / "wts" / "x" / "deadbeef"
+    dest.mkdir(parents=True)
+    (dest / "keep.txt").write_text("mine\n")
+    assert not worktrees.recreate_worktree(str(repo), str(dest), None)
+    assert (dest / "keep.txt").read_text() == "mine\n"
+
+
 def test_recreate_never_touches_a_non_empty_path(wt, repo):
     marker = Path(wt.path) / "keep.txt"
     marker.write_text("mine\n")
