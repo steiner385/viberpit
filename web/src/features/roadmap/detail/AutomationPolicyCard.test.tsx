@@ -194,6 +194,13 @@ describe('AutomationPolicyCard', () => {
     expect(screen.getByRole('link', { name: 'Adjust on Delivery → Capacity' })).toBeInTheDocument()
   })
 
+  it('opens Advanced before the product is live, the only way to reach Trust during onboarding', () => {
+    const { container } = renderCard(<AutomationPolicyCard product={product} project={makeProject({ onboardingState: 'map_merged' })} />)
+    const advanced = container.querySelector('details') as HTMLDetailsElement
+    expect(advanced.open).toBe(true)
+    expect(advanced.contains(screen.getByLabelText('Trusted issue authors'))).toBe(true)
+  })
+
   it('lists every gate with its verdict under the configured tolerance', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({ automationPolicy: { risk_tolerance: 'balanced' } })} />)
     expect(screen.getByRole('heading', { name: 'Gates under balanced' })).toBeInTheDocument()
