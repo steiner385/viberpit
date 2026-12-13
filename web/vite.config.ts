@@ -65,6 +65,14 @@ export default defineConfig({
               name: 'vendor-router',
               test: /[\\/]node_modules[\\/]react-router(?:-dom)?[\\/]/,
             },
+            // The form/overlay primitives the initial load already imports. Left to the
+            // splitter they fall out as a dozen sub-kB chunks, and each costs a gzip
+            // header plus a modulepreload tag; the lazy jobs list (#3758) tipped several
+            // of them into separate chunks (+1.1 kB gzip initial, #3768).
+            {
+              name: 'ui-primitives',
+              test: /[\\/]src[\\/]ui[\\/](?:Badge|Button|Dialog|Field|Input|Kbd|useFocusTrap|useOverlayState)\.tsx?$/,
+            },
           ],
         },
       },
