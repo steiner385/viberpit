@@ -210,6 +210,13 @@ export function fetchProductPolicyCoverage(slug: string): Promise<ProductPolicyC
   return api.get<ProductPolicyCoverage>(`/pm/projects/${encodeURIComponent(slug)}/policy/coverage`)
 }
 
+/** The newest thing the automation jobs did to this product (#3766); null when nothing yet. */
+export interface ProductLastAction { text: string; at: string; automationId: string }
+
+export function fetchProductLastAction(slug: string): Promise<{ lastAction: ProductLastAction | null }> {
+  return api.get(`/pm/projects/${encodeURIComponent(slug)}/automation/last-action`)
+}
+
 /** Current policy eligibility, never a cached authorization to launch a session. */
 export interface ProductImplementationDecision {
   state: 'permitted' | 'refused' | 'unknown'

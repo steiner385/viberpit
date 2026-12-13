@@ -50,7 +50,7 @@ import {
   fetchOnboarding, proposeMap, proposeConstitution, runClassify, advanceMap, advanceLive,
   removeDependency, createEdge, deleteEdge,
   editMapChanges, abandonMapChanges, rebaseMapChanges, retireCapability, mergeCapabilities,
-  fetchPolicySchema, updateProductPolicy, type ProductPolicyPatch, fetchProductPolicyCoverage, fetchProductImplementationPolicy,
+  fetchPolicySchema, updateProductPolicy, type ProductPolicyPatch, fetchProductPolicyCoverage, fetchProductImplementationPolicy, fetchProductLastAction,
   fetchProjectHealth,
   fetchOutcomes, fetchWorkItemIssue, dispositionIssue, releaseHold, approveEscalation,
   type WorkItemIssue, type IssueDispositionInput, type IssueDispositionResult, type HoldReleaseResult,
@@ -183,6 +183,7 @@ export const QK = {
   policySchema: ['pm', 'policy-schema'] as const,
   implementationPolicy: (slug: string) => ['pm', 'project', slug, 'implementation-policy'] as const,
   policyCoverage: (slug: string) => ['pm', 'project', slug, 'policy-coverage'] as const,
+  lastAction: (slug: string) => ['pm', 'project', slug, 'last-action'] as const,
   health: (slug: string) => ['pm', 'health', slug] as const,
   outcomes: (workItemId: string) => ['pm', 'outcomes', workItemId] as const,
   capacity: ['capacity'] as const,
@@ -2872,6 +2873,15 @@ export function useProductPolicyCoverage(slug: string) {
   return useQuery({
     queryKey: QK.policyCoverage(slug),
     queryFn: () => fetchProductPolicyCoverage(slug),
+    enabled: slug !== '',
+    staleTime: 30_000,
+  })
+}
+
+export function useProductLastAction(slug: string) {
+  return useQuery({
+    queryKey: QK.lastAction(slug),
+    queryFn: () => fetchProductLastAction(slug),
     enabled: slug !== '',
     staleTime: 30_000,
   })

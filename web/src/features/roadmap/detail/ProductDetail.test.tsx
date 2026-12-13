@@ -73,6 +73,7 @@ vi.mock('@/api/hooks', () => ({
   usePolicySchema: () => policySchemaQuery,
   useCapacity: () => ({ data: undefined, isPending: false, isError: false }),
   useJobs: () => ({ data: undefined, isPending: false, isError: false }),
+  useProductLastAction: () => ({ data: undefined }),
   useProductImplementationPolicy: () => ({ data: undefined, isPending: false, isError: false }),
   useProductPolicyCoverage: () => ({ data: undefined, isPending: false, isError: false }),
   useUpdateProductPolicy: () => ({ mutate: vi.fn(), isPending: false }),

@@ -772,6 +772,18 @@ async def suggest_moved_refs(
     return {"pairs": pairs}
 
 
+@router.get("/projects/{slug}/automation/last-action")
+async def project_last_action(
+    slug: str,
+    _identity: str = Depends(current_identity),
+    db=Depends(get_db),
+) -> dict:
+    """The newest thing the automation jobs did to this product, or ``lastAction: null``."""
+    from server.automations.product_last_action import product_last_action
+    p = await _load_project(db, slug)
+    return {"lastAction": await product_last_action(db, p.id)}
+
+
 @router.get("/projects/{slug}/policy/coverage")
 async def project_policy_coverage(
     slug: str,
