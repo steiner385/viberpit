@@ -601,6 +601,61 @@ it as one.
 | Rocky's daemon won't start, or is up but can't reach Postgres | Tailscale is down on rocky — the unit declares `Requires=tailscaled.service`, and the DB is only reachable over the tailnet (no LAN listener) | `ssh tony@rocky 'systemctl status tailscaled.service viberpit-daemon.service'`; fix tailscale first, the daemon unit will follow via its `Requires=` |
 | Rocky's daemon logs Postgres auth/connection failures specifically (not a tailnet-down symptom) | `pg_hba.conf` on the primary only allows `100.69.70.109/32` for role `ccswitch`/db `ccswitch` — a password change, IP change (if rocky's tailnet IP is ever reassigned), or role/db typo will be rejected | Confirm rocky's current tailnet IP (`tailscale ip -4` on rocky) matches the `pg_hba` entry on the primary; confirm `VIBERPIT_DB_URL` in the env file rocky's daemon actually loads names the primary and matches the role/password/db name the primary's Postgres actually has |
 | The mTLS no-cert curl (§3) unexpectedly returns JSON | mTLS is not enforced — `VIBERPIT_SESSIOND_TLS_CA` misconfigured, or the daemon isn't requiring client certs | Treat as a security incident (§3). Check rocky's `viberpit.env` TLS vars and `server/ipc/tls.py`'s `CERT_REQUIRED` wiring before touching anything else |
+| Rocky rebooted on its own, with nothing in the journal | A kernel panic or a hardware-watchdog reset | §9.1. Read the pstore records first. `/var/crash` holds only user-space crashes |
+
+### 9.1 Unexpected reboots: where the kernel trace is
+
+Rocky is set up to reboot rather than hang. The kernel cmdline has `softlockup_panic=1
+hardlockup_panic=1 hung_task_panic=1 panic=60`, and `watchdog.service` pets the `iTCO_wdt` hardware
+watchdog with a 60 s timeout. So a lockup shows up as a reboot, and the last journal line before it
+is usually ordinary RPC traffic.
+
+**The crash trace is in pstore, not `/var/crash`.** `efi_pstore` is loaded and registered as the
+pstore backend. The kernel writes an oops or panic to EFI variables. At the next boot
+`systemd-pstore.service` moves the records into `/var/lib/systemd/pstore/<id>/<n>/dmesg.txt`. Each
+`<id>` directory is one record, and its files carry the original oops timestamp. `/var/crash` only
+gets apport's user-space dumps. kdump is not installed (`/sys/kernel/kexec_crash_size` is `0`).
+
+```bash
+# 1. Every boot, and whether it ended cleanly (a clean one logs a shutdown target near its end)
+ssh tony@rocky 'journalctl --list-boots --no-pager | tail'
+ssh tony@rocky 'for b in -1 -2 -3; do echo "boot $b: $(sudo journalctl -b $b -n 400 --no-pager |
+  grep -cE "Reached target (shutdown|reboot|poweroff)|Journal stopped") shutdown markers"; done'
+
+# 2. The archived kernel records, newest last
+ssh tony@rocky 'sudo find /var/lib/systemd/pstore -name "dmesg*" -printf "%TY-%Tm-%Td %TH:%TM %p\n" | sort'
+ssh tony@rocky 'sudo grep -hE "BUG:|Oops|RIP: 0010|Kernel panic|lockup|blocked for more|Comm:" \
+  /var/lib/systemd/pstore/*/*/dmesg.txt | sort -u'
+
+# 3. The same oops in the previous boot's kernel journal, with the minutes that followed
+ssh tony@rocky 'sudo journalctl -b -1 -k --no-pager | grep -v "UFW BLOCK" | grep -B2 -A60 "Oops"'
+```
+
+A reboot with **no** new pstore record most likely came from the hardware watchdog. An `iTCO_wdt`
+reset never enters the kernel's panic path, so nothing is written. A lockup panic normally does
+leave a record. EFI variable space is small (tens of KB), and systemd only empties it at boot. If an
+earlier oops in the same boot already filled it, a later panic can also leave nothing.
+
+`session.memory_high` is not a useful signal here. Every boot since October logs tens to hundreds
+of them, including boots that lasted weeks. On 2026-12-12 the last one came about 10 h before the
+reset.
+
+#### 2026-12-12 incident (#3750)
+
+- **Last 6 boots all ended uncleanly.** Every boot from Oct 9 to Dec 12 ended without a shutdown
+  marker. This is a recurring fault, not a one-off. The deliberate reboots on Oct 7 do have
+  markers, which confirms the check in step 1 works.
+- **Oops on 2026-12-09 23:04, three days before the reboot.** Two `git` processes faulted in
+  `generic_permission` → `inode_permission` while reading the same inode, at addresses
+  `ffff96d6…3852` and the non-canonical `ffff14d6…3852`. Both died with IRQs disabled, which taints
+  the kernel `D`. The two addresses differ only in the high bits, so a pointer inside an in-memory
+  inode was corrupted. That points to RAM (rocky's 2 × 16 GB is non-ECC, so nothing reports bit
+  flips) or a kernel bug on `7.0.0-38-generic`.
+- **No record for the reboot itself.** The kernel journal shows no lockup, hung-task or MCE lines
+  between the oops and the reset at 22:06:50.
+- **Open:** run memtest86+ on rocky (a person at the console, several passes), and decide whether to
+  install kdump (`kdump-tools` plus a `crashkernel=` reservation, which needs a reboot) to get a
+  full vmcore.
 
 ## Reference: live config (as of the 2026-08-20 cutover)
 
