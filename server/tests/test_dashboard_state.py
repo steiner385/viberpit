@@ -199,7 +199,7 @@ def test_dashboard_state_assembly_sets_queue_ahead():
 
 
 def test_dashboard_state_injects_queue_substates():
-    prs = {"o/r": [PipelinePr(pr=_pr(number=12, in_merge_queue=True)),
+    prs = {"o/r": [PipelinePr(pr=_pr(number=12, in_merge_queue=True, merge_state_status="DIRTY")),
                    PipelinePr(pr=_pr(number=13, in_merge_queue=True))]}
     queues = {"o/r": [_entry(pr_number=12, position=1, state="UNMERGEABLE"),
                       _entry(pr_number=13, position=2, state="UNMERGEABLE")]}
@@ -272,7 +272,7 @@ def test_dashboard_state_failed_count_is_union_of_ci_and_queue_failures():
 
 def test_dashboard_state_failed_group_behind_unmergeable_is_group_failed():
     # A failing group behind a conflict still reads group-failed (its own red car).
-    prs = {"o/r": [PipelinePr(pr=_pr(number=n, in_merge_queue=True)) for n in (1, 2)]}
+    prs = {"o/r": [PipelinePr(pr=_pr(number=n, in_merge_queue=True, merge_state_status="DIRTY")) for n in (1, 2)]}
     queues = {"o/r": [
         _entry(pr_number=1, position=1, state="UNMERGEABLE"),
         _entry(pr_number=2, position=2, batch_head_oid="a", group_checks="failing"),
@@ -714,3 +714,10 @@ def test_pr_view_carries_the_fix_session():
                                "origin": "pr-doctor", "status": "working",
                                "startedAt": "2026-12-10T17:18:00+00:00"}
     assert pr_view(PipelinePr(pr=_pr()))["fixSession"] is None
+
+
+def test_presumed_unmergeable_head_with_unknown_state_is_not_needs_rebase():
+    from types import SimpleNamespace
+    from server.pipeline.dashboard_state import _presumed_unmergeable_substate as f
+    assert f(SimpleNamespace(merge_state_status="UNKNOWN", mergeable="UNKNOWN")) is None
+    assert f(SimpleNamespace(merge_state_status="DIRTY", mergeable="UNKNOWN")) == "unmergeable"

@@ -351,6 +351,19 @@ def _waiting_sim(
     return sim
 
 
+def _presumed_unmergeable_substate(pr) -> str | None:
+    """Substate for the front-most UNMERGEABLE queue entry.
+
+    Only a PR GitHub itself reports as conflicting is "unmergeable — needs
+    rebase". Inside a merge queue GitHub reports mergeable=UNKNOWN for an
+    entry that is simply mid-run (#3778), so absent a DIRTY/CONFLICTING signal
+    return None: the row renders as "testing in queue", not a false rebase call.
+    """
+    if pr.merge_state_status == "DIRTY" or pr.mergeable == "CONFLICTING":
+        return "unmergeable"
+    return None
+
+
 def queue_view(
     entries: Sequence[QueueEntry],
     train: MergeTrainState | None,
@@ -480,7 +493,8 @@ def dashboard_state(
                 # #3617: blamed on another PR — waiting behind it, not failed.
                 "queue-blocked" if innocent
                 else "group-failed" if own_group and own_group["failed"]
-                else "unmergeable" if p.pr.number in unmergeable_set
+                else _presumed_unmergeable_substate(p.pr)
+                if p.pr.number in unmergeable_set
                 else "queue-blocked" if p.pr.number in blocked_set
                 else None
             )
