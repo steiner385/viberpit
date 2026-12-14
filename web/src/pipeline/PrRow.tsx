@@ -51,6 +51,8 @@ export function subLine(pr: PrView, queueCulprit: number | null): string | null 
       return `queue blocked — conflict ahead${suffix}`;
     }
     const parts: string[] = [];
+    // mergeable=UNKNOWN is normal while an entry is mid-run in the queue (#3778)
+    if (s.substate == null && pr.mergeStateStatus === 'UNKNOWN') parts.push('testing in queue');
     if (s.substate === 'group-failed') parts.push(stageLabel(s.stage, s.substate)); // canonical label — no drift vs format.ts
     // queue percent always tracks the merge-group build, never head-commit checks —
     // label it so the sub line can't be misread against the PR-checks panel
