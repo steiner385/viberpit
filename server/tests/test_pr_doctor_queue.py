@@ -15,11 +15,12 @@ REPO = "o/r"
 
 
 def _e(number, position, *, group="g1", head=None, failed=(), pending=False, paths=(),
-       files=(), hold=False):
+       files=(), hold=False, transient=()):
     return q.GroupEntry(number=number, position=position, state="AWAITING_CHECKS",
                         group_sha=group, head_sha=head or f"h{number}",
                         head_ref=f"feat/{number}", node_id=f"PR_{number}",
-                        failed_jobs=tuple(failed), pending=pending,
+                        failed_jobs=tuple(failed), transient_jobs=tuple(transient),
+                        pending=pending,
                         failure_paths=tuple(paths), files=tuple(files), human_hold=hold)
 
 
@@ -97,9 +98,11 @@ def test_overlap_score_matches_stems():
 
 # --- plan_group ---------------------------------------------------------------
 
-def _culprit_snap(group="g2"):
-    return _snap(_e(1, 1, group="g1"), _e(2, 2, group=group, failed=["server"]),
-                 _e(3, 3, group="g3", failed=["server"]))
+def _culprit_snap(group="g2", *, transient=("server",)):
+    """#2 broke its group; by default only by timing out, so a retry could pass."""
+    return _snap(_e(1, 1, group="g1"),
+                 _e(2, 2, group=group, failed=["server"], transient=transient),
+                 _e(3, 3, group="g3", failed=["server"], transient=transient))
 
 
 def test_isolated_culprit_without_mutation_is_fixed_straight_away():
@@ -123,6 +126,39 @@ def test_isolated_culprit_is_requeued_once_then_fixed_and_dequeued():
     again = _culprit_snap(group="g2b")
     second = q.plan_group(q.attribute(again), again, mem.row, mutate=True)
     assert second.fix == 2 and second.dequeue == (2,) and second.report
+
+
+def test_hard_job_failure_skips_the_flake_probe_and_is_ejected():
+    # #3780: a job that ran and failed fails again deterministically — re-queueing
+    # it only locks its author out of pushing the fix.
+    snap = _culprit_snap(transient=())
+    plan = q.plan_group(q.attribute(snap), snap, {}, mutate=True)
+    assert plan.requeue == () and plan.probe is None
+    assert plan.fix == 2 and plan.dequeue == (2,)
+
+
+def test_a_job_with_a_recorded_flake_still_earns_the_retry():
+    snap = _culprit_snap(transient=())
+    memory = {"flakes": [{"pr": 9, "head": "h9", "jobs": ["server"], "at": "t"}]}
+    plan = q.plan_group(q.attribute(snap), snap, memory, mutate=True)
+    assert plan.requeue == (2,) and plan.probe == 2 and plan.fix is None
+
+
+def test_one_hard_failure_among_transient_ones_is_hard():
+    snap = _snap(_e(1, 1, group="g1"),
+                 _e(2, 2, group="g2", failed=["server", "web"], transient=["web"]))
+    assert not q.retry_may_pass(snap.entries[1], {})
+    plan = q.plan_group(q.attribute(snap), snap, {}, mutate=True)
+    assert plan.probe is None and plan.dequeue == (2,)
+
+
+def test_transient_group_jobs_only_counts_timeouts_and_startup_failures():
+    # A job reported twice (re-run) is hard if either attempt really failed.
+    checks = [("CI / server", "timed_out"), ("server", "failure"),
+              ("web", "startup_failure"), ("lint", "timed_out"), ("ci-gate", "failure"),
+              ("docs", "success")]
+    assert q.failed_group_jobs(checks) == ("server", "web", "lint")
+    assert q.transient_group_jobs(checks) == ("web", "lint")
 
 
 def test_file_evidence_skips_the_flake_probe():
@@ -234,7 +270,7 @@ def test_parse_queue_response():
     assert snap.main_sha == "m1" and snap.main_failed_jobs == frozenset({"lint"})
     first, second = snap.entries
     assert first.passed and first.files == ("a.py",) and first.node_id == "PR_a"
-    assert second.failed_jobs == ("test: server (1/2)",)
+    assert second.failed_jobs == ("test: server (1/2)",) and second.transient_jobs == ()
     assert second.failure_paths == ("server/tests/test_x.py",)
     assert second.pending and second.human_hold and not second.passed
 
@@ -372,6 +408,21 @@ async def test_culprit_with_evidence_is_dequeued_when_mutation_is_allowed():
     orch = _Orch([snap], [_info(1), _info(2)])
     await orch.tick({**CFG, "queue_group_mutate_queue": True})
     assert [f["target"] for f in orch.fixes] == ["o/r#2"]
+    assert orch.mutations == [("dequeue", 2)]
+
+
+@pytest.mark.asyncio
+async def test_hard_failure_is_ejected_not_requeued_even_without_a_fix_session():
+    # #3780: cairnea/KinDash#22952 failed its group deterministically and its own
+    # author's session already held the fix — PR Doctor re-queued it, so the push
+    # was rejected. No re-queue; dequeued once even though no fix session went out.
+    snap = _culprit_snap(transient=())
+    orch = _Orch([snap], [_info(1), _info(2), _info(3)])
+    orch._pr_doctor_ctx.states["o/r#2"] = {"total_attempts": 3}  # no fix will go out
+    cfg = {**CFG, "queue_group_mutate_queue": True}
+    await orch.tick(cfg)
+    assert orch.fixes == [] and orch.mutations == [("dequeue", 2)]
+    await orch.tick(cfg)  # the same failed group re-read: not dequeued again
     assert orch.mutations == [("dequeue", 2)]
 
 
