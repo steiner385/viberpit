@@ -21286,7 +21286,11 @@ class SessionOrchestrator:
         if plan.fix is None:
             return
         entry = by_number[plan.fix]
-        if await self._pr_doctor_queue_fix(repo, att, entry, mode, config):
+        # Eject a broken culprit even when no fix session goes out (its author's
+        # session already owns it, the budget is spent): left queued, it fails every
+        # group it reaches and GitHub rejects the push that would fix it (#3780).
+        # Once per failed group, so a re-read of the same group does not repeat it.
+        if await self._pr_doctor_queue_fix(repo, att, entry, mode, config) or plan.report:
             for n in plan.dequeue:
                 await self._pr_doctor_queue_mutation(repo, by_number[n], "dequeue")
 

@@ -124,7 +124,10 @@ queue); see `docs/runbooks/cicd-doctor-systemic-red.md`.
   re-queue**, on by default (owner decision, 2026-12-03), and never touch a `hold:human` PR. This
   departs from the CI/CD Doctor spec's no-queue-mutation rule for PR Doctor only; CI/CD Doctor
   still never mutates the queue. Turned off, the fix session's push takes the culprit out of the
-  queue instead. A retry that passes unchanged is
+  queue instead. The flake re-queue is spent only when a retry could pass: every failed job timed
+  out or never started, or has already passed an unchanged retry before. A job that ran and failed
+  is ejected straight away, even when no fix session goes out, because GitHub rejects pushes to a
+  queued PR's branch and its author could never land the fix (#3780). A retry that passes unchanged is
   recorded as a flake. Verdicts live in CI/CD Doctor's `queue-attribution:<repo>` target state,
   so its systemic-red loop reports a red it would call `unknown` as `poisoner` naming that PR.
 - Known open gaps: #838 (cicd ingest drops whole batches on `ci_job` PK collisions — needs a

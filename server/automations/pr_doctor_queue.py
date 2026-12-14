@@ -72,6 +72,7 @@ class GroupEntry:
     head_ref: str
     node_id: str = ""
     failed_jobs: tuple[str, ...] = ()     # normalized, rollups dropped
+    transient_jobs: tuple[str, ...] = ()  # the failed jobs that only timed out / never started
     pending: bool = False                 # some group check has no verdict yet
     failure_paths: tuple[str, ...] = ()   # annotation paths on the failing checks
     files: tuple[str, ...] = ()           # the PR's changed files (first page)
@@ -119,10 +120,22 @@ def failed_group_jobs(checks) -> tuple[str, ...]:
     out: list[str] = []
     for name, conclusion in checks:
         job = normalize_job(name)
-        if conclusion in ("failure", "timed_out", "startup_failure") \
-                and job not in ROLLUP_CHECKS and job not in out:
+        if conclusion in _RED and job not in ROLLUP_CHECKS and job not in out:
             out.append(job)
     return tuple(out)
+
+
+_RED = ("failure", "timed_out", "startup_failure")
+# Reds a plain retry can clear: the job ran out of time or never started, so it
+# says nothing about the code. A ``failure`` is a job that ran and failed (#3780).
+_TRANSIENT = ("timed_out", "startup_failure")
+
+
+def transient_group_jobs(checks) -> tuple[str, ...]:
+    """The ``failed_group_jobs`` whose every red was transient (timed out or never
+    started) — the only failures a flake-probe re-queue can be spent on (#3780)."""
+    hard = {normalize_job(n) for n, c in checks if c in _RED and c not in _TRANSIENT}
+    return tuple(j for j in failed_group_jobs(checks) if j not in hard)
 
 
 def _stem(path: str) -> str:
@@ -300,6 +313,17 @@ def _entry(snap: QueueSnapshot, number: int | None) -> GroupEntry | None:
     return next((e for e in snap.entries if e.number == number), None)
 
 
+def retry_may_pass(entry: GroupEntry, memory: dict) -> bool:
+    """A retry with no change could plausibly pass: every failed job either only
+    timed out / never started, or has passed an unchanged retry before (a recorded
+    flake). A job that ran and failed with no flake record fails again
+    deterministically, and a re-queue would keep its author from pushing the fix
+    — GitHub rejects pushes to a queued PR's branch (#3780)."""
+    flaky = {j for f in (memory.get("flakes") or []) if isinstance(f, dict)
+             for j in (f.get("jobs") or [])}
+    return all(j in entry.transient_jobs or j in flaky for j in entry.failed_jobs)
+
+
 def plan_group(att: Attribution, snap: QueueSnapshot, memory: dict, *,
                mutate: bool) -> GroupPlan:
     """Effects for *att*. Pure. *memory* is the persisted per-repo row
@@ -323,12 +347,15 @@ def plan_group(att: Attribution, snap: QueueSnapshot, memory: dict, *,
     may_move = mutate and not culprit.human_hold
     if att.evidence not in (FILES, RECURRENT) and may_move:
         if probe.get("head") != culprit.head_sha:
-            # First failure with no direct evidence: re-queue once. A pass on that
-            # retry with no change is a flake (recorded by ``flakes_from``); a
-            # second failure at the same head is a real break.
-            return GroupPlan(report=report, requeue=(culprit.number,), probe=culprit.number,
-                             note="re-queued once to rule out a flake")
-        if probe.get("group") == att.group_sha:
+            # First failure with no direct evidence: re-queue once — but only when a
+            # retry could pass (#3780). A pass on that retry with no change is a
+            # flake (recorded by ``flakes_from``); a second failure at the same head
+            # is a real break. A hard job failure skips the probe and is ejected.
+            if retry_may_pass(culprit, memory):
+                return GroupPlan(report=report, requeue=(culprit.number,),
+                                 probe=culprit.number,
+                                 note="re-queued once to rule out a flake")
+        elif probe.get("group") == att.group_sha:
             return GroupPlan(report=False, note="waiting on the retry")
     return GroupPlan(report=report, fix=culprit.number,
                      dequeue=(culprit.number,) if may_move else ())
@@ -492,7 +519,7 @@ def parse_queue_response(response: dict, repo: str) -> QueueSnapshot:
             state=n.get("state") or "", group_sha=head.get("oid"),
             head_sha=pr.get("headRefOid") or "", head_ref=pr.get("headRefName") or "",
             node_id=pr.get("id") or "", failed_jobs=failed_group_jobs(pairs),
-            pending=pending, failure_paths=paths,
+            transient_jobs=transient_group_jobs(pairs), pending=pending, failure_paths=paths,
             files=tuple(f["path"] for f in ((pr.get("files") or {}).get("nodes") or [])
                         if f and f.get("path")),
             human_hold=has_human_hold(
