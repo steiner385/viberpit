@@ -153,6 +153,82 @@ describe('useStickToBottom', () => {
     expect(button()).toBeInTheDocument()
   })
 
+  it('an upward wheel unsticks even when it lands in the same frame as a pin', () => {
+    render(<Harness />)
+    const el = screen.getByTestId('scroller')
+    const g = geometry(el)
+    // Content grows → the pin flags this frame's scroll events as its own…
+    grow(g, 500)
+    // …and the reader flicks up within that same frame. Its scroll event is
+    // swallowed by the guard; the wheel itself must still count as leaving.
+    fireEvent.wheel(el, { deltaY: -400 })
+    userScrollTo(el, 200)
+    expect(button()).toBeInTheDocument()
+    grow(g, 300) // the next remeasure must not drag them back down
+    expect(el.scrollTop).toBe(200)
+  })
+
+  it('scroll events still near the bottom after an upward wheel do not re-stick until the reader comes back', async () => {
+    render(<Harness />)
+    const el = screen.getByTestId('scroller')
+    const g = geometry(el)
+    await nextFrame()
+    fireEvent.wheel(el, { deltaY: -400 })
+    // A stale pin event, or the first frames of an animated wheel scroll, land
+    // within the near-bottom threshold — they must not read as "back at the bottom".
+    userScrollTo(el, 580)
+    grow(g, 300)
+    expect(el.scrollTop).toBe(580)
+    expect(button()).toBeInTheDocument()
+    // Once the reader has left the zone, coming back down re-sticks as usual.
+    userScrollTo(el, 300)
+    userScrollTo(el, 880)
+    expect(button()).toBeNull()
+    grow(g, 100)
+    expect(el.scrollTop).toBe(1000)
+  })
+
+  it('a downward wheel after an upward one hands re-sticking back to the scroll position', async () => {
+    render(<Harness />)
+    const el = screen.getByTestId('scroller')
+    const g = geometry(el)
+    await nextFrame()
+    fireEvent.wheel(el, { deltaY: -40 })
+    userScrollTo(el, 570)
+    fireEvent.wheel(el, { deltaY: 40 })
+    userScrollTo(el, 600)
+    expect(button()).toBeNull()
+    grow(g, 100)
+    expect(el.scrollTop).toBe(700)
+  })
+
+  it('an upward wheel with nowhere to go up (a short transcript) keeps following', () => {
+    render(<Harness />)
+    const el = screen.getByTestId('scroller')
+    const g = geometry(el, 300) // fits the 400px viewport…
+    el.scrollTop = 0 // …so it rests at the top
+    fireEvent.wheel(el, { deltaY: -400 })
+    expect(button()).toBeNull()
+    grow(g, 500)
+    expect(el.scrollTop).toBe(400)
+  })
+
+  it('a downward wheel, or an upward one a nested scroller consumes, leaves the pin alone', () => {
+    render(<Harness />)
+    const el = screen.getByTestId('scroller')
+    const g = geometry(el)
+    fireEvent.wheel(el, { deltaY: 400 })
+    const nested = document.createElement('pre')
+    el.firstElementChild!.appendChild(nested)
+    Object.defineProperty(nested, 'scrollHeight', { value: 500 })
+    Object.defineProperty(nested, 'clientHeight', { value: 100 })
+    nested.scrollTop = 50 // a code block scrolled partway: it takes the wheel
+    fireEvent.wheel(nested, { deltaY: -400 })
+    expect(button()).toBeNull()
+    grow(g, 300)
+    expect(el.scrollTop).toBe(900)
+  })
+
   it('a send (followSignal change) re-sticks even when scrolled up; the initial value does not', async () => {
     const { rerender } = render(<Harness followSignal={0} />)
     const el = screen.getByTestId('scroller')

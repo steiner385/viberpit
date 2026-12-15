@@ -124,7 +124,18 @@ test.describe('Transcript virtualization (#37)', () => {
     const scroller = page.getByTestId('transcript-scroll')
     await expect(page.getByText(`Assistant reply number ${EXCHANGES - 1}`)).toBeVisible()
 
-    // Jump to the very top; the model-switch divider and the first reply live here.
+    // Leave the bottom with a real gesture first. A bare `scrollTop = 0` alone
+    // races the entry's remeasure pins: a scroll landing in one of their frames
+    // is read as the view's own, so the view stays pinned and the next
+    // remeasure drags it back down (WebKit hit that window on every retry,
+    // #3783). ONE wheel, never retried: the reader's first flick up is exactly
+    // what must escape the pin — the Scroll-to-bottom button is the proof.
+    await scroller.hover()
+    await page.mouse.wheel(0, -400)
+    await expect(page.getByRole('button', { name: 'Scroll to bottom' })).toBeVisible()
+
+    // Then jump to the very top; the model-switch divider and the first reply
+    // live here. (One wheel event moves a few hundred px at most in WebKit.)
     await scroller.evaluate((el) => { el.scrollTop = 0 })
 
     await expect(page.getByText('Assistant reply number 0')).toBeVisible()
