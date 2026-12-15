@@ -700,7 +700,7 @@ def test_advance_map_transitions_state():
     409 when state is wrong; classify becomes available after."""
     from server.db import db_session
     from sqlalchemy import select
-    from server.db.models import Project, ProjectRepo
+    from server.db.models import Feature, Project, ProjectRepo
 
     with _client_with_stubbed_seams() as c:
         _register(c, "Viberpit", repo="o/r")
@@ -710,7 +710,8 @@ def test_advance_map_transitions_state():
         assert r.status_code == 409
         assert r.json()["detail"]["error"] == "not_map_proposed"
 
-        # Force state to map_proposed + backfill_done
+        # Force state to map_proposed + backfill_done, with one feature indexed
+        # from the default branch (the merged map).
         async def _set_proposed():
             async with db_session() as db:
                 p = (await db.execute(select(Project).where(
@@ -718,6 +719,8 @@ def test_advance_map_transitions_state():
                 p.onboarding_state = "map_proposed"
                 (await db.execute(select(ProjectRepo).where(
                     ProjectRepo.project_id == p.id))).scalar_one().backfill_done = True
+                db.add(Feature(project_id=p.id, slug="sessions", title="Sessions",
+                               state="live", commit_sha="abc123"))
         c.portal.call(_set_proposed)
 
         # advance succeeds
@@ -761,6 +764,45 @@ def test_advance_map_409_when_unindexed_docs_exist():
         detail = r.json()["detail"]
         assert detail["error"] == "unindexed_docs"
         assert "docs/product/features/bad.md" in detail["message"]
+
+        async def _check_still_proposed():
+            async with db_session() as db:
+                p = (await db.execute(select(Project).where(
+                    Project.slug == "viberpit"))).scalar_one()
+                assert p.onboarding_state == "map_proposed"
+        c.portal.call(_check_still_proposed)
+
+
+def test_advance_map_409_when_no_feature_indexed_from_default_branch():
+    """Tapping "Map merged → continue" before the map PR is merged (hedgerow,
+    2026-12-15: advance-map 12 s after propose-map, while the synthesis
+    session had not even opened its PR) must not strand the product in
+    map_merged with zero features. A feature that exists only on an open
+    PR (no commit_sha) does not count either — the same rule pm-sync's own
+    map_merged auto-advance applies."""
+    from server.db import db_session
+    from sqlalchemy import select
+    from server.db.models import Feature, Project, ProjectRepo
+
+    with _client_with_stubbed_seams() as c:
+        _register(c, "Viberpit", repo="o/r")
+
+        async def _set_proposed_unmerged():
+            async with db_session() as db:
+                p = (await db.execute(select(Project).where(
+                    Project.slug == "viberpit"))).scalar_one()
+                p.onboarding_state = "map_proposed"
+                (await db.execute(select(ProjectRepo).where(
+                    ProjectRepo.project_id == p.id))).scalar_one().backfill_done = True
+                db.add(Feature(project_id=p.id, slug="proposed-only", title="P",
+                               state="proposed", commit_sha=None))
+        c.portal.call(_set_proposed_unmerged)
+
+        r = c.post("/api/pm/projects/viberpit/advance-map", headers=IDENTITY_HEADERS)
+        assert r.status_code == 409
+        detail = r.json()["detail"]
+        assert detail["error"] == "map_not_indexed"
+        assert "merge" in detail["message"]
 
         async def _check_still_proposed():
             async with db_session() as db:

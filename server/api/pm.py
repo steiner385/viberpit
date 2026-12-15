@@ -52,6 +52,7 @@ from server.db.models import (
     WorkItemDep,
 )
 from server.pm.explain import triage_guidance
+from server.pm.feature_sync_seams import merged_map_feature_count
 from server.pm.featuredoc import FeatureLinkRef
 from server.pm.health import roadmap_health
 from server.pm.issue_disposition import CloseReason, IssueDecision
@@ -1809,6 +1810,16 @@ async def advance_map(
                         + ("; …" if len(paths) > 5 else "") + " — fix them, wait for the "
                         "next sync pass, and try again"),
             "unindexedDocs": unindexed})
+    # A tap before the map PR merges (or before pm-sync indexes it) would park
+    # the product in map_merged with no features — a NeedsHuman dead end, since
+    # pm-sync's own auto-advance only runs from map_proposed. Once the merged
+    # docs index, pm-sync advances the state itself; this tap is the fallback.
+    if await merged_map_feature_count(db, p.id) < 1:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+            "error": "map_not_indexed",
+            "message": ("no feature docs are indexed from the default branch yet — "
+                        "merge the capability-map PR, wait for the next sync pass, "
+                        "and try again")})
     orch = request.app.state.sessions
     await orch.pm_advance_map_merged(slug)
     await record_audit(db=db, type="pm.onboard.advance_map", identity=identity,
