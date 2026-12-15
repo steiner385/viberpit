@@ -101,38 +101,41 @@ _EVENTS: dict[str, tuple[str, dict[str, Any]]] = {
 #: two levels" trap does not apply.
 _HOST_THROTTLE = LogThrottle()
 
-#: How long the host must keep failing to reach GitHub before the record is a
-#: WARNING (= an auto-error issue). A blip of seconds recovers on its own and is
-#: not actionable; only an outage that outlasts this is (#2742).
-_UNREACHABLE_WARN_AFTER_ENV = "VIBERPIT_GH_UNREACHABLE_WARN_AFTER_S"
-_UNREACHABLE_WARN_AFTER_DEFAULT_S = 300.0
+#: How long a host condition must keep failing before the record is a WARNING
+#: (= an auto-error issue). A blip of seconds recovers on its own and is not
+#: actionable; only an episode that outlasts its window is (#2742 for
+#: UNREACHABLE, #3789 for RATE_LIMITED — a secondary-limit blip clears in
+#: seconds to minutes, while a budget exhausted for the window stays exhausted).
+#: Conditions without an entry here warn on first sighting (UNAUTHENTICATED: a
+#: locked keyring never heals by waiting, so there is nothing to wait out).
+_EPISODE_WINDOWS: dict[str, tuple[str, float]] = {
+    gh_credential.UNREACHABLE: ("VIBERPIT_GH_UNREACHABLE_WARN_AFTER_S", 300.0),
+    gh_credential.RATE_LIMITED: ("VIBERPIT_GH_RATE_LIMITED_WARN_AFTER_S", 600.0),
+}
 
 #: Injectable for tests.
 _clock = time.monotonic
 
-_unreachable_lock = threading.Lock()
-_unreachable_since: float | None = None
+#: condition -> monotonic time its current failing episode began. An episode
+#: starts at the first failure after a success (see :func:`_note_reachable`).
+_episode_lock = threading.Lock()
+_episode_since: dict[str, float] = {}
 
 
-def _unreachable_outlasted_blip() -> bool:
-    """Note one UNREACHABLE failure; True once the episode has lasted long enough
-    to be worth a WARNING. The episode starts at the first failure after a
-    success (see :func:`_note_reachable`)."""
-    global _unreachable_since
+def _episode_outlasted_blip(condition: str) -> bool:
+    """Note one failure of *condition*; True once its episode has lasted longer
+    than that condition's window, i.e. the record is worth a WARNING."""
+    env, default_s = _EPISODE_WINDOWS[condition]
     now = _clock()
-    with _unreachable_lock:
-        if _unreachable_since is None:
-            _unreachable_since = now
-        since = _unreachable_since
-    return now - since >= env_float(
-        _UNREACHABLE_WARN_AFTER_ENV, _UNREACHABLE_WARN_AFTER_DEFAULT_S, minimum=0.0
-    )
+    with _episode_lock:
+        since = _episode_since.setdefault(condition, now)
+    return now - since >= env_float(env, default_s, minimum=0.0)
 
 
 def _note_reachable() -> None:
-    global _unreachable_since
-    with _unreachable_lock:
-        _unreachable_since = None
+    """A success means the host is talking to GitHub again: every episode ends."""
+    with _episode_lock:
+        _episode_since.clear()
 
 
 gh_credential.on_success(_note_reachable)
@@ -283,9 +286,9 @@ def log_gh_failure(
         return
     event, fields = entry
     caller_log.debug(msg, *args, exc_info=exc_info)
-    if condition == gh_credential.UNREACHABLE and not _unreachable_outlasted_blip():
+    if condition in _EPISODE_WINDOWS and not _episode_outlasted_blip(condition):
         # Same event, logger and frame — only the level differs, so the
-        # fingerprint is unchanged once the outage does outlast the blip window.
+        # fingerprint is unchanged once the episode does outlast its window.
         emit_event(log, logging.INFO, event, fields)
         return
     log_event_throttled(

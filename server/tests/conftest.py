@@ -505,11 +505,12 @@ def _reset_untrusted_identity_header_throttle():
 
 @pytest.fixture(autouse=True)
 def _gh_unreachable_blip_gate_off(monkeypatch):
-    # host_failures demotes a sub-N-minute "unreachable" blip to INFO (#2742). Tests
-    # that assert the collapsed WARNING want first-sighting behaviour, so the window
-    # is 0 by default; the gate's own tests set it back.
+    # host_failures demotes a sub-N-minute "unreachable" (#2742) or "rate-limited"
+    # (#3789) blip to INFO. Tests that assert the collapsed WARNING want first-sighting
+    # behaviour, so both windows are 0 by default; the gate's own tests set them back.
     from server.github import host_failures
     monkeypatch.setenv("VIBERPIT_GH_UNREACHABLE_WARN_AFTER_S", "0")
+    monkeypatch.setenv("VIBERPIT_GH_RATE_LIMITED_WARN_AFTER_S", "0")
     host_failures._note_reachable()
     yield
     host_failures._note_reachable()
