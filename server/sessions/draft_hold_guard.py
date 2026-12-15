@@ -408,12 +408,18 @@ def resolve_pr(call: ReadyCall, cwd: str | None) -> TargetPr | None:
 
 
 def _run_lookup(args: list[str], env: dict[str, str], run_in: str | None) -> TargetPr | None:
-    try:
-        proc = subprocess.run(args, capture_output=True, text=True, env=env,
-                              cwd=run_in, timeout=30)
-        data = json.loads(proc.stdout) if proc.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+    # One retry: a lone transient `gh` failure (rate limit, network blip) must not make an
+    # explicit `gh pr merge N --repo R` look like an unidentifiable target (#3792).
+    data = None
+    for _ in range(2):
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, env=env,
+                                  cwd=run_in, timeout=30)
+            data = json.loads(proc.stdout) if proc.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            break
     if not isinstance(data, dict):
         return None
     ref = github_pr_ref(data.get("url") or "")

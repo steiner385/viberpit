@@ -84,6 +84,12 @@ UNRESOLVED_REASON = (
     + _HAND_BACK + " " + _PROSE_ADVICE)
 
 
+LOOKUP_FAILED_REASON = (
+    "Blocked: the command names its PR explicitly, but looking that PR up with `gh` failed "
+    "(a transient API or network error — flag order is not the cause). Retry the same command. "
+    + _HAND_BACK)
+
+
 def held_reason(repo: str, number: int) -> str:
     """The refusal for merging or arming a ``hold:human`` PR."""
     return f"Blocked: {repo}#{number} carries `{HUMAN_HOLD_LABEL}`. {_HAND_BACK}"
@@ -274,7 +280,8 @@ def merge_hold_guard(resolve: Callable[[ReadyCall, str | None], TargetPr | None]
             cwd = os.path.join(base, call.cwd) if base and call.cwd else (call.cwd or base)
             pr = await asyncio.to_thread(resolve or _draft.resolve_pr, call, cwd)
             if pr is None:
-                return _draft._deny(UNRESOLVED_REASON)
+                named = call.selector and call.repo and call.node_id is None
+                return _draft._deny(LOOKUP_FAILED_REASON if named else UNRESOLVED_REASON)
             if pr.human_hold:
                 return _draft._deny(held_reason(pr.repo, pr.number))
         return {}
