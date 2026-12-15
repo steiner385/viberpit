@@ -371,3 +371,38 @@ def test_resolve_pr_maps_a_node_id_to_its_pr(monkeypatch, payload, expected):
     assert pr == expected
     assert seen["args"][:3] == ["gh", "api", "graphql"]
     assert "id=PR_kwDOabc" in seen["args"] and seen["cwd"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "gh pr merge 23069 --repo o/r --auto",
+    "gh pr merge 23069 --auto --repo o/r",
+    "gh pr merge 23069 --repo o/r --auto; gh pr view 23069",
+])
+async def test_flag_order_does_not_change_the_identified_target(command):
+    seen = []
+
+    def resolve(call, cwd):
+        seen.append((call.selector, call.repo))
+        return TargetPr("o/r", 23069, "b", False, False)
+    assert await merge_hold_guard(resolve)(_call(command), "tu", None) == {}
+    assert seen == [("23069", "o/r")]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_lookup_of_an_explicit_target_is_not_blamed_on_naming():
+    from server.sessions.merge_hold_guard import LOOKUP_FAILED_REASON
+    hook = merge_hold_guard(lambda call, cwd: None)
+    out = await hook(_call("gh pr merge 23069 --repo o/r --auto"), "tu", None)
+    assert _denied(out) == LOOKUP_FAILED_REASON
+
+
+def test_a_transient_gh_failure_is_retried_once(monkeypatch):
+    import subprocess
+    from server.sessions import draft_hold_guard as guard
+    outs = iter([subprocess.CompletedProcess([], 1, "", "boom"),
+                 subprocess.CompletedProcess([], 0, '{"url":"https://github.com/o/r/pull/5",'
+                                             '"number":5,"headRefName":"b","isDraft":false,"labels":[]}', "")])
+    monkeypatch.setattr(guard.subprocess, "run", lambda *a, **k: next(outs))
+    pr = guard._run_lookup(["gh"], {}, None)
+    assert pr is not None and pr.number == 5
