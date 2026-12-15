@@ -54,41 +54,60 @@ To relay the CloudWatch alarms from cairnea/infra#78 as `ci_spend_alarm` pushes,
 profile is not account 854209349783. The Doctor polls
 `aws cloudwatch describe-alarms --state-value ALARM` (read-only) every 5 minutes.
 
-## Red default branch (repos without a merge queue)
+## Red default branch
 
 The systemic rule only sees a red `main` through merge-queue candidates, so a repo that merges
-by auto-merge with no queue (e.g. steiner385/viberpit) never trips it. The same 120 s loop also
-judges each managed repo's **default-branch tip** directly (#3667, `server/automations/cicd/main_red.py`):
+by auto-merge with no queue (e.g. steiner385/viberpit) never trips it, and a queue repo whose push
+CI is red can still read "owned" by incidents nobody fixes. The same 120 s loop also judges each
+managed repo's **default-branch push CI** directly (#3667, `server/automations/cicd/main_red.py`):
 
 1. **Detect.** The tip is the head SHA of the newest push run on the repo's default branch (read
    from the repo, not assumed to be `main`). The latest run of each workflow on that SHA is
-   read; a completed failed job is red when it is a required status check. If branch protection
-   is unreadable, every non-rollup job counts. A tip still in flight waits.
+   read; a completed failed job is red when it is a required status check. When no required
+   check runs on push (KinDash requires `ci-gate`, which runs only on PRs and merge groups,
+   while its push workflow rolls up into `ci`), the rollup jobs (`systemic_rollup_jobs`) on the
+   tip stand in. If neither exists, every non-rollup job counts. A tip still in flight, or whose
+   run was cancelled (superseded by a newer push), waits: it is never read as green.
 2. **Rule out a flake.** In `correct` mode the Doctor re-runs the failed jobs once
    (`rerun-failed-jobs`) and waits for the new attempt. In `propose` mode it never re-runs (it
    never mutates CI) and relies on the grace period. Either way the red must also persist for
    `main_red_grace_min`. A tip that goes green first (the flake passed, or a fix landed) is
    dropped without a finding.
 3. **Confirm.** One episode per **first red SHA**: commits that land while the tip is still red
-   join it. The Doctor records one `main_red` finding (the CI/CD Doctor findings list, with the
-   failing jobs, first red SHA as the suspected culprit, and any open `flaky_test` findings),
-   files one issue labeled `ci-doctor` + `ci-main-red` (when `file_issues` is on), and sends one
-   `ci_systemic_red` push.
-4. **Fix (`correct` only).** With `main_red_dispatch_fix` on, one fix-forward session per episode:
-   read the failed logs, fix forward (revert only if a fix-forward is not feasible), open a PR and
-   arm auto-merge. It counts toward `systemic_max_fix_sessions_per_day`, which systemic incidents
-   and main-red episodes share per repo.
-5. **Resolve.** When the tip goes green the finding resolves, the issue gets a "Recovered" comment
-   and closes, and a clear push is sent. A failed close is retried by the Doctor's issue sweep.
+   join it. The Doctor builds the brief: the **bisect window** (the last commit whose push CI was
+   green through the first red commit, each with the PR it landed from), the **suspected culprit
+   PR** (a merge-queue poisoner that landed in the window, else the first red commit's PR), the
+   repo's live **systemic incidents** (same job or not, with their class and poisoner) and the
+   **merge-queue failure rate**. It records one `main_red` finding, files one issue labeled
+   `ci-doctor` + `ci-main-red` (when `file_issues` is on), and sends one `ci_systemic_red` push.
+4. **Fix.** In `correct` mode with `main_red_dispatch_fix` on, one fix session per episode
+   (deduped on the episode, so never two at once), briefed to **revert the culprit first** to
+   restore green fast, then file a follow-up issue to re-land the change; it fixes forward only
+   when no commit in the window explains the red or the revert does not apply. In `propose` mode
+   the CI/CD Doctor card lists the red branch with **Dispatch fix**: the tap is the approval. Both
+   count toward `systemic_max_fix_sessions_per_day`, shared per repo with systemic incidents.
+5. **Escalate.** Still red `main_red_escalate_after_min` after the first red, or
+   `main_red_grace_min` after its fix session ended: once per episode, a
+   `ci_main_red_escalated` push, an "Escalated" comment and the `ci-escalated` label on the issue
+   (the Pipeline main lane shows "escalated"), and the finding is marked escalated, which lists it
+   in the owner digest (kind `ci_red`). The card offers **Dispatch fix** again once the session
+   has ended.
+6. **Resolve.** When the tip goes green the finding resolves (dropping its digest item), the
+   issue gets a "Recovered" comment and closes, and a clear push is sent. A failed close is
+   retried by the Doctor's issue sweep.
 
-No double-up: when a live merge-queue systemic incident (or one cleared within
-`systemic_window_min`) covers every failing job, the main-red episode stands aside.
+No double-up: when a live merge-queue systemic incident in a **braking** class (the only ones that
+dispatch a fix) or one cleared within `systemic_window_min` covers every failing job, the
+main-red episode stands aside. A poisoner, infra or unknown incident never suppresses it.
+
+Per repo: the Doctor's `enabled_repos` limits every check, main-red included.
 
 | Setting | Default | Effect |
 |---|---|---|
-| `main_red_detect` | `true` | Watch the default-branch tip. Off: no new episodes; an open finding still resolves when the tip goes green. |
-| `main_red_dispatch_fix` | `true` | `correct` mode: dispatch one fix-forward session per red episode. |
-| `main_red_grace_min` | `15` | Minimum minutes the tip must stay red (and past its re-run) before it becomes a finding. |
+| `main_red_detect` | `true` | Watch the default branch. Off: no new episodes; an open finding still resolves when the tip goes green. |
+| `main_red_dispatch_fix` | `true` | `correct` mode: dispatch one revert-first fix session per red episode. |
+| `main_red_grace_min` | `30` | Minimum minutes the tip must stay red (and past its re-run) before it becomes a finding; also the time an ended fix session's PR gets to land before escalation. |
+| `main_red_escalate_after_min` | `180` | Escalate when still red this long after the first red (0 = only when the fix session ends). |
 
 ## Red scheduled and other non-PR workflows
 

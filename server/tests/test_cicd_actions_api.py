@@ -420,3 +420,25 @@ def test_rerun_failed_jobs_posts_and_reports_failure():
     def boom(args):
         raise gitrepos.GhError("nope")
     assert rerun_failed_jobs("o/r", 42, run=boom) is False
+
+
+def test_window_commits_lists_the_bisect_window_newest_first_with_each_pr():
+    from server.github.actions_api import window_commits
+    calls: list[list[str]] = []
+
+    def run(args, *a, **k):
+        calls.append(args)
+        if "compare" in args[1]:
+            return _ok({"commits": [
+                {"sha": "a1", "commit": {"message": "feat: older (#41)\n\nbody"}},
+                {"sha": "b2", "commit": {"message": "fix: newest (#42)"}}]})
+        return _ok({"sha": "b2", "commit": {"message": "direct push"}})
+
+    assert window_commits("o/r", "g0", "b2", run=run) == [
+        {"sha": "b2", "title": "fix: newest (#42)", "pr": 42},
+        {"sha": "a1", "title": "feat: older (#41)", "pr": 41}]
+    assert calls[-1] == ["api", "repos/o/r/compare/g0...b2"]
+    # No green commit in reach: just the first red commit.
+    assert window_commits("o/r", "", "b2", run=run) == [
+        {"sha": "b2", "title": "direct push", "pr": None}]
+    assert calls[-1] == ["api", "repos/o/r/commits/b2"]

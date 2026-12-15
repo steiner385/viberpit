@@ -44,6 +44,8 @@ EVENT_CLASSES: frozenset[str] = frozenset(
         "deploy_failed",
         "decision_needed",
         "ci_systemic_red",
+        # A red default branch still red after its fix session or N hours (cicd main_red).
+        "ci_main_red_escalated",
         "ci_spend_alarm",
         "mcp_auth_needed",
         # A permission card is waiting (Android Plan 2): actionable Approve/Deny.

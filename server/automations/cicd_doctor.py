@@ -159,17 +159,26 @@ class CicdDoctor:
         # Red default branch (#3667). Defaults mirror cicd.systemic_loop.DEFAULTS.
         ConfigField(key="main_red_detect", label="Detect a red default branch", type="bool",
                     default=True,
-                    help="Watch each repo's default-branch tip; a required check that stays "
-                         "red after one re-run becomes a main_red finding (no merge queue "
-                         "needed)."),
+                    help="Watch each repo's default-branch push CI; a required check (or, "
+                         "when no required check runs on push, the push rollup job) that "
+                         "stays red after one re-run becomes a main_red finding (no merge "
+                         "queue needed)."),
         ConfigField(key="main_red_dispatch_fix", label="Fix a red default branch",
                     type="bool", default=True,
-                    help="Correct mode: dispatch one fix-forward session per red episode "
-                         "(counts toward the daily fix-session cap)."),
+                    help="Correct mode: dispatch one fix session per red episode, briefed "
+                         "to revert the culprit first (counts toward the daily fix-session "
+                         "cap). Propose mode: the card's Dispatch fix starts it."),
         ConfigField(key="main_red_grace_min", label="Red default branch grace (min)",
-                    type="int", default=15, min=0,
-                    help="Minimum time the tip must stay red (and past its re-run) before "
-                         "it is a finding."),
+                    type="int", default=30, min=0,
+                    help="Minimum time the branch must stay red (and past its re-run) "
+                         "before it is a finding; also how long an ended fix session gets "
+                         "for its PR to land before escalation."),
+        ConfigField(key="main_red_escalate_after_min",
+                    label="Red default branch escalation (min)", type="int", default=180,
+                    min=0,
+                    help="Escalate to the owner (push + digest) when the branch is still red "
+                         "this long after it first went red, or after its fix session ends "
+                         "(0 = only on a session ending)."),
         # Red scheduled / non-PR workflow runs (#3745). Defaults mirror
         # cicd.systemic_loop.DEFAULTS.
         ConfigField(key="scheduled_red_detect", label="Detect red scheduled workflows",

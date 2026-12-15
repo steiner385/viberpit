@@ -59,6 +59,7 @@ class MainRedSeams(Seams):
     """Adds the main-red seams: branch meta, the re-run, and the finding store."""
 
     def __init__(self, mode: str = "correct", **config):
+        config.setdefault("main_red_grace_min", 15)  # the clocks below step past 15 min
         super().__init__(mode, **config)
         self.now = T0
         self.branch, self.required = "master", {REQUIRED}
@@ -68,6 +69,9 @@ class MainRedSeams(Seams):
         self.flaky = ["server/tests/test_x.py::test_flaky"]
         self.log_text = "2026-12-04T10:00:00Z ##[error]AssertionError: expected 3, got 4\n"
         self.branches: list[str | None] = []
+        self.window_calls: list[tuple[str, str]] = []
+        self.window: list[dict] = [{"sha": SHA_B, "title": "feat: break it (#42)", "pr": 42}]
+        self.live: dict[str, bool | None] = {}
 
     def loop(self, ctx: FakeCtx) -> SystemicRedLoop:
         return SystemicRedLoop(
@@ -81,7 +85,8 @@ class MainRedSeams(Seams):
             alarms_in_alarm=self.alarms_in_alarm, clock=lambda: self.now,
             fetch_repo_meta=self.fetch_repo_meta, rerun_failed=self.rerun_failed,
             upsert_finding=self.upsert_finding, resolve_finding=self.resolve_finding,
-            open_flaky_tests=self.open_flaky_tests)
+            open_flaky_tests=self.open_flaky_tests, window_commits=self.window_commits,
+            session_live=self.session_live)
 
     async def list_repos(self, config):
         return [REPO]
@@ -109,6 +114,13 @@ class MainRedSeams(Seams):
 
     async def open_flaky_tests(self, repo):
         return list(self.flaky)
+
+    async def window_commits(self, repo, good, bad):
+        self.window_calls.append((good, bad))
+        return list(self.window)
+
+    async def session_live(self, sid):
+        return self.live.get(sid, True)
 
     def replace(self, old: RunObs, new: RunObs) -> None:
         self.push = [new if r.run_id == old.run_id else r for r in self.push]
@@ -215,7 +227,7 @@ def test_red_tip_that_stays_red_after_rerun_gets_one_finding_and_one_fix_session
     assert len(s.spawns) == 1
     repo, origin, prompt = s.spawns[0]
     assert origin == f"{REPO}#main-red:{SHA_B[:12]}"
-    assert "fix forward" in prompt and "auto-merge" in prompt and "Revert" in prompt
+    assert "Prefer a REVERT" in prompt and "follow-up issue" in prompt and "auto-merge" in prompt
     assert ctx.states[KEY]["session_id"] == "sess-1"
     assert [n[0] for n in s.notes] == ["ci_systemic_red"]
     assert ctx.cicd_systemic_counts["main_red"] == 1
@@ -483,3 +495,230 @@ def _no_gh(args, *a, **k):
 def test_card_file_issue_query_excludes_loop_owned_kinds():
     from server.automations.cicd.findings import LOOP_OWNED_KINDS, NON_ACTIONABLE_KINDS
     assert mr.KIND in LOOP_OWNED_KINDS and not (LOOP_OWNED_KINDS & NON_ACTIONABLE_KINDS)
+
+
+# --- 2026-12-15: the red KinDash main nothing acted on --------------------------------
+#
+# KinDash requires only ``ci-gate`` (PR and merge-group runs); its push workflow rolls
+# up into ``ci``. The tip verdict counted only required checks, so every red push run
+# read green and no episode ever opened. Its merge-queue reds were poisoner/unknown
+# systemic incidents, which dispatch nothing, yet they suppressed main-red.
+
+ADVISORY = "mobile: tsc+jest (advisory)"
+
+
+def _kindash_red(sha: str, created: float) -> RunObs:
+    return _push(sha, created, job="ci", conclusion="failure",
+                 extra=(_job(ADVISORY, "failure", created + MIN),
+                        _job("build: production", "success", created + MIN)))
+
+
+def test_tip_verdict_falls_back_to_the_push_rollup_when_no_required_check_runs_on_push():
+    rollups = frozenset({"ci", "ci-gate"})
+    red = _kindash_red(SHA_B, T0 - 10 * MIN)
+    v = mr.tip_verdict([red], required={"ci-gate"}, rollups=rollups, now=T0)
+    assert (v.status, v.jobs) == ("red", (ADVISORY,))
+    # The same advisory failure under a green rollup is not a red branch.
+    ok = _push(SHA_C, T0 - 5 * MIN, job="ci", extra=(_job(ADVISORY, "failure", T0 - 4 * MIN),))
+    assert mr.tip_verdict([red, ok], required={"ci-gate"}, rollups=rollups,
+                          now=T0).status == "green"
+    # A required check that does run on push still wins over the rollup fallback.
+    gated = _push(SHA_C, T0 - 5 * MIN, job="ci-gate",
+                  extra=(_job("ci", "failure", T0 - 4 * MIN),))
+    assert mr.tip_verdict([gated], required={"ci-gate"}, rollups=rollups,
+                          now=T0).status == "green"
+
+
+def test_a_cancelled_tip_run_reads_pending_never_green():
+    rollups = frozenset({"ci"})
+    cancelled = _push(SHA_C, T0 - 5 * MIN, job="ci", conclusion="cancelled")
+    v = mr.tip_verdict([cancelled], required={"ci-gate"}, rollups=rollups, now=T0)
+    assert v.status == "pending"
+
+
+def test_kindash_shape_red_main_opens_a_finding_and_a_fix_session():
+    s, ctx = MainRedSeams(), FakeCtx()
+    s.required = {"ci-gate"}
+    s.push = [_push(SHA_A, T0 - 60 * MIN, job="ci")]
+    red = _kindash_red(SHA_B, T0 - 10 * MIN)
+    s.push.append(red)
+    loop = s.loop(ctx)
+    _confirm_after_rerun(s, loop, red)
+    fp = mr.finding_fingerprint(REPO, SHA_B)
+    assert s.findings[fp]["detail"]["jobs"] == [ADVISORY]
+    assert len(s.spawns) == 1 and len(s.main_red_files()) == 1
+    # A newer push whose CI is cancelled (superseded) keeps the episode open.
+    s.push.append(_push(SHA_C, s.now - MIN, job="ci", conclusion="cancelled"))
+    s.now += 2 * MIN
+    _tick(loop)
+    assert KEY in ctx.states and s.findings[fp]["status"] == "open"
+
+
+def test_a_non_braking_systemic_incident_does_not_suppress_main_red_and_is_correlated():
+    s, ctx = MainRedSeams(), FakeCtx()
+    ctx.states[f"systemic:{REPO}:abc123"] = {"job": REQUIRED, "class": "poisoner",
+                                              "poisoner_pr": 42, "issue_number": 9,
+                                              "opened_ts": T0 - 30 * MIN}
+    s.window = [{"sha": SHA_B, "title": "feat: newest (#43)", "pr": 43},
+                {"sha": "e" * 40, "title": "fix: older (#42)", "pr": 42}]
+    s.hourly = (5, [1] * 24, 0.5, 10)
+    loop = s.loop(ctx)
+    loop._open = _no_open  # type: ignore[method-assign]
+    loop._live = _no_live  # type: ignore[method-assign]
+    _confirm_after_rerun(s, loop, _red_tip(s))
+    fp = mr.finding_fingerprint(REPO, SHA_B)
+    detail = s.findings[fp]["detail"]
+    assert detail["correlated"] == [{"job": REQUIRED, "class": "poisoner", "poisoner_pr": 42,
+                                     "issue_number": 9, "same_job": True}]
+    assert detail["suspect_pr"] == 42  # the queue-named poisoner that landed in the window
+    assert detail["queue_failed_per_hour"] == 5
+    (_, _, prompt), = s.spawns
+    assert "Suspected culprit PR:** [#42]" in prompt and "poisoner #42" in prompt
+    assert "5 failed group run(s)" in prompt
+
+
+def test_the_brief_carries_the_bisect_window_and_the_first_red_commits_pr():
+    s, ctx = MainRedSeams(), FakeCtx()
+    loop = s.loop(ctx)
+    _confirm_after_rerun(s, loop, _red_tip(s))
+    assert s.window_calls == [(SHA_A, SHA_B)]  # last green -> first red
+    fp = mr.finding_fingerprint(REPO, SHA_B)
+    assert s.findings[fp]["detail"]["last_green_sha"] == SHA_A
+    assert s.findings[fp]["detail"]["suspect_pr"] == 42
+    (_, number, _), = s.main_red_files()
+    body = s.issues[number]["body"]
+    assert f"compare/{SHA_A}...{SHA_B}" in body and "Revert the culprit" in body
+    (_, _, prompt), = s.spawns
+    assert f"compare/{SHA_A}...{SHA_B}" in prompt and "pull/42" in prompt
+    assert [n[2] for n in s.notes if n[0] == "ci_systemic_red"][0].count("suspect #42") == 1
+    # Enrichment runs once per episode.
+    s.now += 2 * MIN
+    _tick(loop)
+    assert len(s.window_calls) == 1
+
+
+def test_pr_number_reads_the_squash_subject():
+    assert mr.pr_number("fix(x): thing (#123)\n\nbody (#9)") == 123
+    assert mr.pr_number("Merge branch main") is None
+
+
+# --- escalation -------------------------------------------------------------------------
+
+def _escalations(s: MainRedSeams) -> list[tuple]:
+    return [n for n in s.notes if n[0] == "ci_main_red_escalated"]
+
+
+def test_still_red_past_the_threshold_escalates_once():
+    s, ctx = MainRedSeams(main_red_escalate_after_min=60), FakeCtx()
+    loop = s.loop(ctx)
+    _confirm_after_rerun(s, loop, _red_tip(s))
+    assert _escalations(s) == []
+    s.now += 45 * MIN  # 65 min since the first red tick
+    _tick(loop)
+    (_, title, body), = _escalations(s)
+    assert "needs you" in title and "still red after 1.1 h" in body
+    fp = mr.finding_fingerprint(REPO, SHA_B)
+    detail = s.findings[fp]["detail"]
+    assert detail["escalated"] is True and detail["escalation_reason"].startswith("still red")
+    (_, number, _), = s.main_red_files()
+    assert mr.ESCALATED_LABEL in s.issues[number]["labels"]
+    assert any(c[0] == "comment" and "Escalated" in c[2] for c in s.calls)
+    assert "main_red_escalated" in _kinds(ctx)
+    for _ in range(3):
+        s.now += 30 * MIN
+        _tick(loop)
+    assert len(_escalations(s)) == 1
+
+
+def test_a_fix_session_that_ends_with_the_branch_still_red_escalates_after_the_grace():
+    s, ctx = MainRedSeams(main_red_escalate_after_min=0), FakeCtx()
+    loop = s.loop(ctx)
+    _confirm_after_rerun(s, loop, _red_tip(s))
+    s.live["sess-1"] = False
+    s.now += 2 * MIN
+    _tick(loop)
+    assert ctx.states[KEY]["session_ended_ts"] == s.now and _escalations(s) == []
+    s.now += 16 * MIN  # past the 15 min grace for its PR to land
+    _tick(loop)
+    (_, _, body), = _escalations(s)
+    assert "fix session ended" in body
+
+
+def test_escalation_then_green_resolves_the_finding_and_closes_the_issue():
+    s, ctx = MainRedSeams(main_red_escalate_after_min=30), FakeCtx()
+    loop = s.loop(ctx)
+    _confirm_after_rerun(s, loop, _red_tip(s))
+    s.now += 15 * MIN
+    _tick(loop)
+    assert len(_escalations(s)) == 1
+    s.push += [_push(SHA_C, s.now - MIN), _push(SHA_C, s.now - MIN, wf=WF_WEB, job="frontend")]
+    s.now += 6 * MIN
+    _tick(loop)
+    fp = mr.finding_fingerprint(REPO, SHA_B)
+    assert KEY not in ctx.states and s.findings[fp]["status"] == "resolved"
+
+
+def test_escalation_reason_pure_rules():
+    base = {"confirmed": True, "first_red_ts": T0, "session_id": "s"}
+    assert mr.escalation_reason(base, now=T0 + 59 * MIN, escalate_after_s=3600,
+                                session_grace_s=900) is None
+    assert mr.escalation_reason(base, now=T0 + 61 * MIN, escalate_after_s=3600,
+                                session_grace_s=900) == "still red after 1.0 h"
+    ended = {**base, "session_ended_ts": T0 + 10 * MIN}
+    assert mr.escalation_reason(ended, now=T0 + 20 * MIN, escalate_after_s=0,
+                                session_grace_s=900) is None
+    assert "fix session ended" in mr.escalation_reason(
+        ended, now=T0 + 26 * MIN, escalate_after_s=0, session_grace_s=900)
+    assert mr.escalation_reason({**base, "escalated": True}, now=T0 + 9e6,
+                                escalate_after_s=60, session_grace_s=0) is None
+    assert mr.escalation_reason({**base, "confirmed": False}, now=T0 + 9e6,
+                                escalate_after_s=60, session_grace_s=0) is None
+
+
+# --- the card: Dispatch fix -----------------------------------------------------------
+
+def test_propose_mode_card_offers_dispatch_fix_and_the_tap_dispatches_once():
+    s, ctx = MainRedSeams(mode="propose"), FakeCtx()
+    loop = s.loop(ctx)
+    _red_tip(s)
+    _tick(loop)
+    s.now += 16 * MIN
+    _tick(loop)
+    assert s.spawns == []
+    (item,) = asyncio.run(loop.actionable_items())
+    assert item.id == KEY and [a.kind for a in item.actions] == ["dispatch_fix"]
+    assert item.status == "No fix session" and item.title.startswith("master red since")
+    assert asyncio.run(loop.action_result(KEY, "dispatch_fix")) == "dispatched"
+    assert len(s.spawns) == 1 and ctx.states[KEY]["session_id"] == "sess-1"
+    assert "Prefer a REVERT" in s.spawns[0][2]
+    (item,) = asyncio.run(loop.actionable_items())
+    assert item.actions == [] and item.status == "Fix session running"
+    assert asyncio.run(loop.action_result(KEY, "dispatch_fix")) == "already_running"
+    assert len(s.spawns) == 1
+
+
+def test_dispatch_fix_respects_the_daily_cap_and_keeps_the_state():
+    s, ctx = MainRedSeams(mode="propose", systemic_max_fix_sessions_per_day=0), FakeCtx()
+    loop = s.loop(ctx)
+    _red_tip(s)
+    _tick(loop)
+    s.now += 16 * MIN
+    _tick(loop)
+    assert asyncio.run(loop.action_result(KEY, "dispatch_fix")) == "capped"
+    assert ctx.states[KEY]["session_id"] is None and s.spawns == []
+    assert asyncio.run(loop.action_result("main-red:nope/nope", "dispatch_fix")) == "not_found"
+
+
+def test_an_ended_session_can_be_redispatched_from_the_card():
+    s, ctx = MainRedSeams(), FakeCtx()
+    loop = s.loop(ctx)
+    _confirm_after_rerun(s, loop, _red_tip(s))
+    s.live["sess-1"] = False
+    s.now += 2 * MIN
+    _tick(loop)
+    (item,) = asyncio.run(loop.actionable_items())
+    assert [a.kind for a in item.actions] == ["dispatch_fix"]
+    s.spawn_result = "sess-2"
+    assert asyncio.run(loop.action_result(KEY, "dispatch_fix")) == "dispatched"
+    assert ctx.states[KEY]["session_id"] == "sess-2"
+    assert ctx.states[KEY]["session_ended_ts"] is None

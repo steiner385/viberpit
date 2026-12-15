@@ -147,7 +147,8 @@ async def load_digest(db, product: str | None = None, *, now: datetime | None = 
       (the badge's own tiers, ``issues_out``);
     * pending decisions not already held on a board, pending triage proposals;
     * pending owner recommendations (they stand in for the item they target);
-    * open production delivery-health asks (#3404)."""
+    * open production delivery-health asks (#3404);
+    * escalated red default branches (CI/CD Doctor ``main_red`` findings)."""
     from server.api.pm_tree import IssueAttention, product_nodes
     from server.pm.repo_project import owning_projects_by_repo
     from server.pm.triage_accept import awaiting_decision_clause
@@ -213,6 +214,7 @@ async def load_digest(db, product: str | None = None, *, now: datetime | None = 
     for slug, note in await _delivery_asks(db):
         items.append(dg.from_delivery_ask(product=slug, note_id=note.id, text=note.text,
                                           url=note.url))
+    items.extend(await _escalated_main_reds(db))
 
     known = {node["slug"] for node in nodes}
     if product is not None:
@@ -233,6 +235,23 @@ async def _delivery_asks(db) -> list[tuple[str, MilestoneNote]]:
     slug = dict((await db.execute(select(Project.id, Project.slug).where(
         Project.id.in_(pids)))).all())
     return [(slug[pid], n) for pid in pids if slug.get(pid) for n in mine[pid]]
+
+
+async def _escalated_main_reds(db) -> list[dg.DigestItem]:
+    """An item for every open, escalated ``main_red`` CI/CD Doctor finding whose repo
+    has one owning product. The finding row is the record: it resolves when the
+    branch goes green, which drops the item."""
+    from server.db.models import CiFinding
+    from server.pm.repo_project import owning_projects_by_repo
+    rows = [r for r in (await db.execute(select(CiFinding).where(
+        CiFinding.kind == "main_red", CiFinding.status == "open"))).scalars().all()
+        if isinstance(r.detail, dict) and r.detail.get("escalated")]
+    if not rows:
+        return []
+    owner = await owning_projects_by_repo(db, {r.repo for r in rows})
+    return [dg.from_ci_red(product=owner[r.repo].slug, finding_id=str(r.id), repo=r.repo,
+                           title=r.title, detail=r.detail, issue_number=r.issue_number)
+            for r in rows if r.repo in owner]
 
 
 @router.get("/digest")

@@ -156,7 +156,7 @@ def test_card_provider_offers_systemic_actions_and_maps_statuses():
     broken = SimpleNamespace(_cicd_systemic_loop=SimpleNamespace(actionable_items=_boom),
                              cicd_actionable_findings=findings, cicd_file_issue_now=file_now)
     assert [i.id for i in asyncio.run(CicdDoctorActionProvider(broken).actionable())] == ["f1"]
-    assert p.valid_kinds == frozenset({"file_issue", "clear_brake", "dismiss"})
+    assert p.valid_kinds == frozenset({"file_issue", "clear_brake", "dismiss", "dispatch_fix"})
     ids = [i.id for i in asyncio.run(p.actionable())]
     assert ids == ["systemic:o/r:abc", "f1"]
     r = asyncio.run(p.trigger("systemic:o/r:abc", "clear_brake"))

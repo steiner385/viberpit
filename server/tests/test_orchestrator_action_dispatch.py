@@ -22,7 +22,7 @@ async def test_dispatch_registers_pr_doctor_and_backlog():
     # cicd-doctor is the third registered provider (#465); systemic-red incidents
     # add Clear brake and Dismiss (spec 2026-10-31 §5a).
     assert orch._action_providers["cicd-doctor"].valid_kinds == frozenset(
-        {"file_issue", "clear_brake", "dismiss"})
+        {"file_issue", "clear_brake", "dismiss", "dispatch_fix"})
 
 
 @pytest.mark.asyncio

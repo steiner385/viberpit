@@ -426,3 +426,40 @@ def test_a_system_hold_the_policy_now_skips_recommends_and_applies_its_release()
         holds, rel = _call(c, _read)
         assert holds == {"#12": "tony@example.com", "#13": "tony@example.com", "#14": None}
         assert rel == [("policy_skip", "digest", "testuser@example.com")]
+
+
+def test_an_escalated_red_default_branch_is_a_digest_item_until_it_resolves():
+    """CI/CD Doctor main_red: only an open, escalated finding is listed, under the
+    product owning its repo, with no recommendation (a person's call)."""
+    from server.db import db_session
+    from server.db.models import CiFinding
+
+    async def _seed_findings() -> str:
+        async with db_session() as db:
+            esc = CiFinding(repo="o/r", kind="main_red", status="open",
+                            fingerprint="main_red:o/r:aaaa", title="CI red on main",
+                            issue_number=77,
+                            detail={"escalated": True, "suspect_pr": 42,
+                                    "escalation_reason": "still red after 3.0 h"})
+            db.add_all([esc,
+                        CiFinding(repo="o/r", kind="main_red", status="open",
+                                  fingerprint="main_red:o/r:bbbb", title="not escalated",
+                                  detail={"escalated": False}),
+                        CiFinding(repo="o/r", kind="main_red", status="resolved",
+                                  fingerprint="main_red:o/r:cccc", title="resolved",
+                                  detail={"escalated": True})])
+            await db.commit()
+            return esc.id
+
+    with _client() as c:
+        _seed(c)
+        fid = _call(c, _seed_findings)
+        body = c.get("/api/pm/digest", headers=IDENTITY_HEADERS).json()
+        reds = [i for p in body["products"] for i in p["items"] if i["kind"] == "ci_red"]
+        assert [(i["id"], i["product"], i["ref"], i["recommendation"]) for i in reds] == [
+            (f"cired:{fid}", "viberpit", "o/r#77", None)]
+        assert "still red after 3.0 h" in reds[0]["why"] and "#42" in reds[0]["why"]
+        assert reds[0]["url"] == "https://github.com/o/r/issues/77"
+        r = c.post("/api/pm/digest/apply", json={"ids": [f"cired:{fid}"], "confirm": True},
+                   headers=IDENTITY_HEADERS).json()
+        assert r["results"][0]["ok"] is False  # nothing to apply: no recommendation

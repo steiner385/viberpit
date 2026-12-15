@@ -1,6 +1,7 @@
 // Ported from plotroom@5166b52 frontend/src/spine/lanes/mainLane.ts; edits: ../../types → ../../types (path unchanged);
 // summary names the worst repo's tip + CI verdict (server laneHealth.tipSha/tipCi) in the deploy banner's words,
-// its open main-red issue when one holds the lane red, and the repo when more than one repo reports (#3733)
+// its open main-red issue when one holds the lane red (and whether the CI/CD Doctor escalated it), and the repo
+// when more than one repo reports (#3733)
 import type { DashboardState, LaneStatus } from '../../types';
 import { ciLabel } from '@/lib/ciVerdict';
 
@@ -11,7 +12,7 @@ const shortRepo = (repo: string): string => repo.slice(repo.lastIndexOf('/') + 1
 
 /** What the culprit repo's tip is doing: its main-red issue, else its sha + CI verdict. */
 function detail(h: LaneHealth): string | undefined {
-  if (h.mainRedIssue) return `#${h.mainRedIssue} main-red`;
+  if (h.mainRedIssue) return `#${h.mainRedIssue} main-red${h.mainRedEscalated ? ' · escalated' : ''}`;
   if (h.tipSha && h.tipCi) return `${h.tipSha.slice(0, 7)} CI ${ciLabel(h.tipCi)}`;
   return undefined;
 }

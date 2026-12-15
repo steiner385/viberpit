@@ -97,6 +97,8 @@ def tip_lane_health(tip: MainTip | None) -> dict | None:
                  "tipSha": tip.sha, "tipCi": verdict}
     if tip.red_issues:
         out["mainRedIssue"] = tip.red_issues[0]
+        if tip.escalated:
+            out["mainRedEscalated"] = True
     return out
 
 

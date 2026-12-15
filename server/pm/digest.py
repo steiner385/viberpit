@@ -68,7 +68,10 @@ KIND_RECOMMENDATION = "recommendation"
 #: ladder (``delivery_health_refresh``). Only a person can unblock it; it clears
 #: itself when the next verified promotion lands.
 KIND_DELIVERY = "delivery"
-KINDS: tuple[str, ...] = (KIND_DELIVERY, KIND_MODEL_APPROVAL, KIND_RECOMMENDATION, KIND_TRIAGE,
+#: An escalated red default branch (CI/CD Doctor ``main_red``): still red after its
+#: fix session ended or past the escalation threshold. Clears itself when it goes green.
+KIND_CI_RED = "ci_red"
+KINDS: tuple[str, ...] = (KIND_CI_RED, KIND_DELIVERY, KIND_MODEL_APPROVAL, KIND_RECOMMENDATION, KIND_TRIAGE,
                           KIND_DECISION, KIND_CHECKLIST, KIND_OWNER_ACTION, KIND_GATE,
                           KIND_ISSUE, KIND_EVIDENCE)
 
@@ -91,6 +94,7 @@ ID_DECISION = "decision"
 ID_GATE = "gate"
 ID_ISSUE = "issue"
 ID_DELIVERY = "delivery"
+ID_CI_RED = "cired"
 
 #: Ids one ``POST /api/pm/digest/apply`` may carry ("approve all" passes every id
 #: with a recommendation).
@@ -157,7 +161,7 @@ def parse_id(value: str) -> tuple[str, str] | None:
     """``(prefix, key)`` of a digest item id, or ``None`` for a malformed one."""
     prefix, sep, key = str(value).partition(":")
     if not sep or not key or prefix not in (ID_HOLD, ID_REC, ID_TRIAGE, ID_DECISION,
-                                             ID_GATE, ID_ISSUE, ID_DELIVERY):
+                                             ID_GATE, ID_ISSUE, ID_DELIVERY, ID_CI_RED):
         return None
     return prefix, key
 
@@ -325,6 +329,22 @@ def from_delivery_ask(*, product: str, note_id: str, text: str | None,
                       title="Production delivery needs you",
                       why=_why(text or "Production is not getting verified promotions."),
                       url=url, recommendation=None)
+
+
+def from_ci_red(*, product: str, finding_id: str, repo: str, title: str | None,
+                detail: Mapping | None, issue_number: int | None) -> DigestItem:
+    """An escalated red default branch (``KIND_CI_RED``): its escalation reason and
+    suspected culprit. No recommendation — a revert or a fix is a person's call once
+    the automated fix did not restore green."""
+    detail = detail or {}
+    bits = [str(detail.get("escalation_reason") or "Still red.")]
+    if detail.get("suspect_pr"):
+        bits.append(f"Suspected culprit: #{detail['suspect_pr']}.")
+    url = f"https://github.com/{repo}/issues/{issue_number}" if issue_number else None
+    ref = f"{repo}#{issue_number}" if issue_number else None
+    return DigestItem(id=item_id(ID_CI_RED, finding_id), kind=KIND_CI_RED, product=product,
+                      title=title or f"{repo} default branch is red", why=_why(" ".join(bits)),
+                      url=url, ref=ref, recommendation=None)
 
 
 def from_recommendation(rec: Mapping, *, url: str | None = None) -> DigestItem:

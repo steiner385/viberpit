@@ -302,13 +302,18 @@ _CICD_STATUS_MAP = {
     "dismissed": ("ok", "Incident dismissed and its issue closed"),
     "not_found": ("warn", "That incident no longer exists"),
     "failed": ("error", "Action failed — see the automation feed"),
+    # Red default branch (SystemicRedLoop._main_red_action).
+    "dispatched": ("ok", "Fix session dispatched"),
+    "already_running": ("warn", "A fix session is already working on it"),
+    "capped": ("warn", "Daily fix-session cap reached for this repo"),
 }
-_SYSTEMIC_KINDS = frozenset({"clear_brake", "dismiss"})
+_SYSTEMIC_KINDS = frozenset({"clear_brake", "dismiss", "dispatch_fix"})
 
 
 class CicdDoctorActionProvider:
-    """Surface open CI/CD Doctor findings that still need a GitHub issue filed, and
-    live systemic-red incidents (Clear brake · Dismiss).
+    """Surface open CI/CD Doctor findings that still need a GitHub issue filed,
+    live systemic-red incidents (Clear brake · Dismiss), and confirmed red default
+    branches (Dispatch fix).
 
     The loop auto-files *actionable* findings on its tick; this lets a human file
     one immediately (or file a graduation candidate the loop deliberately skips)

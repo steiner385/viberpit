@@ -70,6 +70,12 @@ describe('mainLane', () => {
     ];
     expect(mainLane(repos as unknown as DashboardState['repos']).summary).toBe('red · KinDash #22700 main-red');
   });
+  it('says when the CI/CD Doctor escalated the main-red issue to the owner', () => {
+    const repos = [
+      { repo: 'cairnea/KinDash', laneHealth: { main: 'red', tipSha: '1234567890', tipCi: 'red', mainRedIssue: 22700, mainRedEscalated: true } },
+    ];
+    expect(mainLane(repos as unknown as DashboardState['repos']).summary).toBe('red · #22700 main-red · escalated');
+  });
   it('names a blind repo with no tip detail when several repos report', () => {
     const repos = [
       { repo: 'o/a', laneHealth: { main: 'green' } },
