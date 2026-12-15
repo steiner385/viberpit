@@ -18,7 +18,7 @@ import type { CapacityProduct } from '@/api/capacity'
 import type { Project, ProductImplementationDecision } from '@/api/pm'
 import type { ProductNode } from '@/api/roadmap'
 import type { GateSpec } from '@/api/sdlc'
-import { usePolicySchema, useUpdateProductPolicy, useProductPolicyCoverage, useProductImplementationPolicy, useSdlcGates, useCapacity, useJobs, useProductLastAction } from '@/api/hooks'
+import { usePolicySchema, useUpdateProductPolicy, useProductPolicyCoverage, useProductImplementationPolicy, useSdlcGates, useCapacity, useJobs, useProductLastAction, useOnboarding } from '@/api/hooks'
 import { extractMutationErrorMessage } from '@/api/queryClient'
 import { ConfigInput } from '@/features/delivery/automation/ConfigInput'
 import { automationPath, deliveryPath, jobPath } from '@/features/delivery/deliveryNavState'
@@ -26,6 +26,7 @@ import { capOptions, consequenceFor, FLEET_ONLY_JOBS, JOB_CAPS, RISK_TOLERANCE_L
 import { useNow } from '@/hooks/useNow'
 import { isValidTimestamp, relTime } from '@/lib/relativeTime'
 import { NO_ACTIONS_YET } from '@/features/delivery/jobs/jobText'
+import { ONBOARDING_ANCHOR, currentStepLabel } from '@/projects/onboardingSteps'
 import { Banner } from '@/ui/Banner'
 import { Field } from '@/ui/Field'
 import { Select } from '@/ui/Select'
@@ -118,6 +119,11 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
   const coverage = useProductPolicyCoverage(product.slug)
   const implementation = useProductImplementationPolicy(product.slug)
   const live = project.onboardingState === 'live'
+  // Names the step that unlocks the card (#3797): a lock that says neither why
+  // nor what to do next left products parked in `registered`.
+  const onboarding = useOnboarding(product.slug, { enabled: !live })
+  const nextStep = onboarding.data ? currentStepLabel(onboarding.data.action, onboarding.data.state) : null
+  const productName = product.name ?? product.slug
   const policy = project.automationPolicy ?? {}
   const gates = useSdlcGates()
   // Unpolled: the roadmap card is not a live surface; `QK.capacity` is
@@ -229,10 +235,19 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
       {!live && (
         <Banner
           tone="info"
-          title="Trusted authors can be edited now; the other automation settings unlock once the product is live."
+          title={nextStep
+            ? `Available once ${productName} is live — next step: ${nextStep}.`
+            : `Available once ${productName} is live.`}
+          actions={(
+            <Link to={`${productPath(product.slug)}?tab=overview#${ONBOARDING_ANCHOR}`}
+                  className="text-sm text-accent hover:underline">
+              Go to onboarding →
+            </Link>
+          )}
           className="sticky top-0 z-raised"
         >
-          PR Doctor only works on PRs by trusted authors, so set them while the product onboards.
+          These settings unlock when onboarding finishes. Trusted authors can be edited now: PR Doctor
+          only works on PRs by trusted authors, so set them while the product onboards.
         </Banner>
       )}
       {/* A rejected save must say so: without it the control springs back to its

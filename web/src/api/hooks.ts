@@ -2648,11 +2648,11 @@ export function useSyncProject() {
 // ── PM product layer (phase 2) — onboarding + triage hooks ───────────────────
 
 /** Onboarding-wizard state for one project (a view over the engine). */
-export function useOnboarding(slug: string) {
+export function useOnboarding(slug: string, { enabled = true }: { enabled?: boolean } = {}) {
   return useQuery<OnboardingView>({
     queryKey: QK.onboarding(slug),
     queryFn: () => fetchOnboarding(slug),
-    enabled: !!slug,
+    enabled: enabled && !!slug,
     staleTime: 5_000,
     refetchInterval: 15_000,
   })

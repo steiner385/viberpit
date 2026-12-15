@@ -353,7 +353,7 @@ describe('ProductDetail', () => {
       isLoading: false,
     })
     mount()
-    expect(screen.getByText('Capability map proposed')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Onboarding · Capability map proposed' })).toBeInTheDocument()
   })
 
   it('Overview: the wizard owns the map-PR link while awaiting the PR, not the map-changes card', () => {

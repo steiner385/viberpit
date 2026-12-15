@@ -51,6 +51,7 @@ const h = vi.hoisted(() => ({
   capacity: { data: undefined as unknown, isPending: false, isError: false },
   jobs: { data: undefined as unknown, isError: false },
   lastAction: { data: undefined as unknown },
+  onboarding: { data: undefined as unknown },
   update: vi.fn(),
   updateState: { isPending: false, isError: false, error: null as unknown },
 }))
@@ -64,6 +65,7 @@ vi.mock('@/api/hooks', () => ({
   useCapacity: () => h.capacity,
   useJobs: () => h.jobs,
   useProductLastAction: () => h.lastAction,
+  useOnboarding: () => h.onboarding,
 }))
 
 const JOBS = [
@@ -91,6 +93,7 @@ function makeProject(over: Partial<Project> = {}): Project {
 
 beforeEach(() => {
   h.update.mockReset()
+  h.onboarding.data = undefined
   Object.assign(h.implementation, { data: undefined, isPending: false, isError: false })
   Object.assign(h.coverage, { data: undefined, isPending: false, isError: false })
   Object.assign(h.schema, { data: SCHEMA, isLoading: false, isError: false })
@@ -205,12 +208,28 @@ describe('AutomationPolicyCard', () => {
 
   it('disables every field but Trust and shows the not-live note until the product is live', () => {
     renderCard(<AutomationPolicyCard product={product} project={makeProject({ onboardingState: 'map_merged' })} />)
-    expect(screen.getByText('Trusted authors can be edited now; the other automation settings unlock once the product is live.')).toBeInTheDocument()
+    expect(screen.getByText('Available once KinDash is live.')).toBeInTheDocument()
+    expect(screen.getByText(/Trusted authors can be edited now/)).toBeInTheDocument()
     expect(screen.getByLabelText('Trusted issue authors')).toBeEnabled()
     expect(screen.getByLabelText('Keep work moving')).toBeDisabled()
     expect(screen.getByLabelText('Minimum board status')).toBeDisabled()
     expect(screen.getByLabelText('Respect issue dependencies')).toBeDisabled()
     expect(screen.getByRole('link', { name: 'Adjust on Delivery → Capacity' })).toBeInTheDocument()
+  })
+
+  // #3797: the lock has to say why and what to do next, and link there.
+  it('names the next onboarding step in the lock and links to the onboarding steps', () => {
+    h.onboarding.data = { state: 'registered', action: { type: 'propose_map' } }
+    renderCard(<AutomationPolicyCard product={product} project={makeProject({ onboardingState: 'registered' })} />)
+    expect(screen.getByText('Available once KinDash is live — next step: Propose capability map.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Go to onboarding →' }))
+      .toHaveAttribute('href', '/roadmap/kindash?tab=overview#onboarding')
+  })
+
+  it('shows no lock once the product is live', () => {
+    renderCard(<AutomationPolicyCard product={product} project={makeProject()} />)
+    expect(screen.queryByText(/Available once KinDash is live/)).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Go to onboarding →' })).toBeNull()
   })
 
   it('opens Advanced before the product is live, the only way to reach Trust during onboarding', () => {

@@ -8,12 +8,17 @@ import { Link } from 'react-router-dom'
 
 import {
   useAdvanceLive, useAdvanceMap, useAutomations, useClassify, useOnboarding, useProject, useProposeConstitution, useProposeMap,
+  useTriage,
 } from '@/api/hooks'
 import type { OnboardingAction, OnboardingCounts, OnboardingMapPr } from '@/api/pm'
 import { extractMutationErrorMessage } from '@/api/queryClient'
 import { ROADMAP, onboardingStateLabel } from '@/features/products/vocab'
+import { pendingProposals } from '@/features/roadmap/inbox/triageSelectors'
 import { inboxPath } from '@/features/roadmap/roadmapNavState'
+import { cn } from '@/lib/utils'
 import { Button } from '@/ui/Button'
+
+import { ONBOARDING_ANCHOR, ONBOARDING_STEPS, currentStepIndex } from './onboardingSteps'
 
 function InlineError({ error, fallback }: { error: unknown; fallback: string }) {
   return (
@@ -64,6 +69,10 @@ function AwaitTriage({ slug, counts }: { slug: string; counts: OnboardingCounts 
   // while it is itself on. The line is shown only when both hold — a stored
   // choice (even Off) is kept, and announcing pickup by a stopped runner is false.
   // "On" is the server's published `paused`; unknown says nothing.
+  // #3797 item 4: proposals classified before the map existed all come back
+  // "no fit". Unpolled — the Inbox column owns this key's interval.
+  const { data: proposals } = useTriage(slug, { poll: false })
+  const noFit = proposals ? pendingProposals(proposals).filter((p) => !p.proposedFeatureSlug).length : 0
   const runner = automations?.find((a) => a.id === 'backlog-runner')
   const startsDispatching = project !== undefined && project.automationPolicy?.dispatch === undefined
     && runner?.paused === false
@@ -77,6 +86,13 @@ function AwaitTriage({ slug, counts }: { slug: string; counts: OnboardingCounts 
           ? `Open the ${ROADMAP.inbox} →`
           : `Review ${n} proposal${n === 1 ? '' : 's'} in the ${ROADMAP.inbox} →`}
       </Link>
+      {noFit > 0 && (
+        <p className="text-sm text-warning" data-testid="onboarding-no-fit-nudge">
+          {noFit} proposal{noFit === 1 ? '' : 's'} came back with no capability fit. Any made before
+          the map was merged were judged against no map at all: re-check {noFit === 1 ? 'it' : 'them'} against
+          the merged map in the {ROADMAP.inbox} before going live.
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" size="sm" disabled={advance.isPending}
                 onClick={() => advance.mutate(slug)}>
@@ -103,9 +119,16 @@ function ActionButton(
   const classify = useClassify()
   switch (action.type) {
     case 'propose_map':
+      // The one step that waits on a person with nothing else to prompt them:
+      // products sat in `registered` for weeks because the map was assumed to
+      // come out of the backlog on its own (#3797). Hence the primary button.
       return (
         <>
-          <Button variant="secondary" size="sm" className="self-start" disabled={proposeMap.isPending}
+          <span className="text-sm text-ink-muted">
+            Backlog sync is done. The capability map is not made automatically: start the session
+            that drafts it from the backlog.
+          </span>
+          <Button variant="primary" size="sm" className="self-start" disabled={proposeMap.isPending}
                   onClick={() => proposeMap.mutate(slug)}>
             {proposeMap.isPending ? 'Proposing…' : 'Propose capability map'}
           </Button>
@@ -166,6 +189,34 @@ function ConstitutionOffer({ slug }: { slug: string }) {
   )
 }
 
+function StepChecklist({ current }: { current: number | null }) {
+  return (
+    <ol aria-label="Onboarding steps" className="flex flex-col gap-1.5">
+      {ONBOARDING_STEPS.map((step, i) => {
+        const done = current !== null && i < current
+        const isCurrent = i === current
+        return (
+          <li key={step.action} aria-current={isCurrent ? 'step' : undefined}
+              className={cn('flex gap-2 rounded px-2 py-1', isCurrent && 'bg-accent/10')}>
+            <span aria-hidden="true" className={cn('w-4 shrink-0 text-center',
+              done ? 'text-success' : isCurrent ? 'text-accent' : 'text-ink-muted')}>
+              {done ? '✓' : isCurrent ? '●' : '○'}
+            </span>
+            <span className="flex flex-col">
+              <span className={cn('text-sm', isCurrent ? 'font-medium text-ink' : done ? 'text-ink-muted' : 'text-ink')}>
+                {step.label}
+                {done && <span className="sr-only"> (done)</span>}
+                {isCurrent && <span className="sr-only"> (current step)</span>}
+              </span>
+              <span className="text-xs text-ink-muted">{step.detail}</span>
+            </span>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
 export function OnboardingWizard({ slug }: { slug: string }) {
   const { data, isLoading } = useOnboarding(slug)
   if (isLoading || !data) return null
@@ -177,17 +228,26 @@ export function OnboardingWizard({ slug }: { slug: string }) {
       </div>
     )
   }
+  const current = currentStepIndex(data.action, data.state)
+  const step = current !== null ? ONBOARDING_STEPS[current] : undefined
   return (
-    <div className="mt-2 flex flex-col gap-2 rounded-md border border-edge bg-surface p-3">
+    <section id={ONBOARDING_ANCHOR} aria-labelledby="onboarding-heading"
+             className="mt-2 flex flex-col gap-3 rounded-md border border-edge bg-surface p-3">
       <div className="flex flex-col gap-1">
-        <span className="font-medium text-ink">{onboardingStateLabel(data.state)}</span>
+        <h3 id="onboarding-heading" className="font-medium text-ink">
+          Onboarding · {onboardingStateLabel(data.state)}
+        </h3>
         <span className="text-sm text-ink-muted">
           {data.counts.featureCount} capabilities · {data.counts.openUnclassifiedCount} open items ·{' '}
           {data.counts.pendingProposalCount} awaiting triage
         </span>
       </div>
-      <ActionButton action={data.action} slug={slug} counts={data.counts} mapPr={data.mapPr} />
+      <StepChecklist current={current} />
+      <div className="flex flex-col gap-2 border-t border-edge pt-3">
+        {step && <span className="font-medium text-ink">Next: {step.label}</span>}
+        <ActionButton action={data.action} slug={slug} counts={data.counts} mapPr={data.mapPr} />
+      </div>
       {data.offerConstitution && <ConstitutionOffer slug={slug} />}
-    </div>
+    </section>
   )
 }
