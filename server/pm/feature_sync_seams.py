@@ -58,6 +58,21 @@ async def list_feature_rows(project_id: str) -> list[FeatureRowView]:
             for f in rows]
 
 
+async def merged_map_feature_count(db, project_id: str) -> int:
+    """Non-orphaned features indexed from the default branch (``commit_sha``
+    set) — the evidence that a map is merged. A feature that exists only on an
+    open map-changes PR has no ``commit_sha`` and does not count. Shared by
+    pm-sync's map_merged auto-advance and the wizard's manual advance-map gate,
+    so the two cannot disagree on what "merged" means."""
+    return int((await db.execute(
+        select(func.count(Feature.id)).where(
+            Feature.project_id == project_id,
+            Feature.orphaned.is_not(True),
+            Feature.commit_sha.isnot(None),
+        )
+    )).scalar_one())
+
+
 async def apply_feature_plan(project_id: str, plan: FeatureIndexPlan) -> None:
     """Write upserts/orphans from *plan* into the Feature table, then the
     capability tree (parent) and the project's outgoing feature links.
@@ -218,15 +233,7 @@ async def apply_feature_plan(project_id: str, plan: FeatureIndexPlan) -> None:
             select(Project).where(Project.id == project_id)
         )).scalar_one_or_none()
         if proj is not None and proj.onboarding_state in ("map_proposed", "registered", "syncing"):
-            # Only features indexed from the default branch (commit_sha set)
-            # count — a proposed feature (an open map-changes PR, not yet
-            # merged) must not itself flip onboarding to map_merged.
-            live_count = (await db.execute(
-                select(func.count(Feature.id)).where(
-                    Feature.project_id == project_id,
-                    Feature.orphaned.is_not(True),
-                    Feature.commit_sha.isnot(None),
-                )
-            )).scalar_one()
-            if live_count >= 1:
+            # A proposed feature (an open map-changes PR, not yet merged)
+            # must not itself flip onboarding to map_merged.
+            if await merged_map_feature_count(db, project_id) >= 1:
                 proj.onboarding_state = "map_merged"
