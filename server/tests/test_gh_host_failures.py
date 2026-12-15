@@ -627,3 +627,49 @@ def test_is_repo_not_found_matches_graphql_not_found():
     assert host_failures.is_repo_not_found("gh: HTTP 502") is False
     assert host_failures.is_repo_not_found(STDERR_UNREACHABLE) is False
     assert host_failures.is_repo_not_found("") is False
+
+
+# --------------------------------------------------------------------------
+# #3789: a short rate-limit blip is INFO, not an auto-error WARNING
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def rate_limit_gate(monkeypatch):
+    monkeypatch.setenv("VIBERPIT_GH_RATE_LIMITED_WARN_AFTER_S", "600")
+    clock = _Clock()
+    monkeypatch.setattr(host_failures, "_clock", clock)
+    return clock
+
+
+def _rate_limited_fail():
+    host_failures.log_gh_failure(logging.getLogger("t"), STDERR_RATE_LIMITED_USER, "x")
+
+
+def test_a_rate_limit_blip_followed_by_success_logs_info_only(rate_limit_gate, caplog):
+    from viberpit import gh_credential
+    with caplog.at_level(logging.DEBUG, logger=host_failures.log.name):
+        _rate_limited_fail()
+        gh_credential.GhCredentialHealth().record(0, "")
+    assert _unreachable_levels(caplog) == ["INFO"]
+
+
+def test_a_rate_limit_outage_that_outlasts_the_window_warns_once(rate_limit_gate, caplog):
+    with caplog.at_level(logging.DEBUG, logger=host_failures.log.name):
+        _rate_limited_fail()
+        rate_limit_gate.t += 599
+        _rate_limited_fail()
+        rate_limit_gate.t += 2
+        _rate_limited_fail()
+        _rate_limited_fail()
+    assert _unreachable_levels(caplog) == ["INFO", "INFO", "WARNING", "DEBUG"]
+
+
+def test_a_success_resets_the_rate_limit_episode(rate_limit_gate, caplog):
+    from viberpit import gh_credential
+    with caplog.at_level(logging.DEBUG, logger=host_failures.log.name):
+        _rate_limited_fail()
+        rate_limit_gate.t += 500
+        gh_credential.GhCredentialHealth().record(0, "")
+        rate_limit_gate.t += 500
+        _rate_limited_fail()
+    assert _unreachable_levels(caplog) == ["INFO", "INFO"]
