@@ -16,6 +16,7 @@ const advanceLive = vi.fn().mockResolvedValue({ onboardingState: 'live' })
 // Unanswered unless a test answers them: the wizard's other steps never read them.
 const fetchProject = vi.fn<(...a: unknown[]) => Promise<unknown>>(() => new Promise(() => {}))
 const fetchAutomations = vi.fn<(...a: unknown[]) => Promise<unknown>>(() => new Promise(() => {}))
+const fetchTriage = vi.fn<(...a: unknown[]) => Promise<unknown>>(() => new Promise(() => {}))
 
 vi.mock('@/api/pm', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/pm')>()),
@@ -30,6 +31,11 @@ vi.mock('@/api/pm', async (importOriginal) => ({
 vi.mock('@/api/automations', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/automations')>()),
   fetchAutomations: (...a: unknown[]) => fetchAutomations(...a),
+}))
+
+vi.mock('@/api/triage', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/triage')>()),
+  fetchTriage: (...a: unknown[]) => fetchTriage(...a),
 }))
 
 vi.mock('@/api/roadmap', async (importOriginal) => ({
@@ -271,5 +277,88 @@ describe('OnboardingWizard', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('already ratified')
     expect(alert).toHaveClass('text-danger')
+  })
+
+  // #3797: a product with backfill done sat in `registered` because nothing said
+  // the map step was manual, or where the product was on the ladder.
+  describe('step checklist and next-step call to action (#3797)', () => {
+    const steps = () => within(screen.getByRole('list', { name: 'Onboarding steps' })).getAllByRole('listitem')
+
+    it('lists every onboarding step and marks propose map as current after backfill', async () => {
+      fetchOnboarding.mockResolvedValueOnce({
+        state: 'registered', action: { type: 'propose_map' }, counts: BASE_COUNTS, mapPr: null,
+      })
+      renderWizard()
+      await screen.findByRole('list', { name: 'Onboarding steps' })
+      expect(steps().map((li) => li.querySelector('.text-sm')?.firstChild?.textContent)).toEqual([
+        'Register', 'Sync backlog', 'Propose capability map', 'Merge the map PR', 'Classify backlog', 'Triage and go live',
+      ])
+      const current = steps().filter((li) => li.getAttribute('aria-current') === 'step')
+      expect(current).toHaveLength(1)
+      expect(current[0]).toHaveTextContent('Propose capability map')
+      expect(current[0]).toHaveTextContent('(current step)')
+      expect(steps()[0]).toHaveTextContent('(done)')
+      expect(steps()[1]).toHaveTextContent('(done)')
+      expect(steps()[3]).not.toHaveTextContent('(done)')
+    })
+
+    it('labels the propose-map call to action and makes it the primary button', async () => {
+      fetchOnboarding.mockResolvedValueOnce({
+        state: 'registered', action: { type: 'propose_map' }, counts: BASE_COUNTS, mapPr: null,
+      })
+      renderWizard()
+      expect(await screen.findByText('Next: Propose capability map')).toBeInTheDocument()
+      expect(screen.getByText(/not made automatically/i)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /propose capability map/i })).toHaveClass('bg-accent')
+    })
+
+    it('renders under the anchor other surfaces link to', async () => {
+      fetchOnboarding.mockResolvedValueOnce({
+        state: 'registered', action: { type: 'await_backfill' }, counts: BASE_COUNTS, mapPr: null,
+      })
+      const { container } = renderWizard()
+      await screen.findByText('Next: Sync backlog')
+      expect(container.querySelector('section#onboarding')).not.toBeNull()
+    })
+
+    it('marks no step current for an unknown state', async () => {
+      fetchOnboarding.mockResolvedValueOnce({
+        state: 'mystery', action: { type: 'needs_human', reason: 'unknown onboarding state' },
+        counts: BASE_COUNTS, mapPr: null,
+      })
+      renderWizard()
+      await screen.findByText(/needs attention/i)
+      expect(steps().some((li) => li.hasAttribute('aria-current'))).toBe(false)
+      expect(screen.queryByText(/^Next:/)).toBeNull()
+    })
+  })
+
+  describe('no-fit re-triage nudge (#3797)', () => {
+    const proposal = (over: Record<string, unknown>) => ({
+      id: Math.random().toString(36), status: 'pending', proposedFeatureSlug: null, noFitSuggestion: null,
+      createdAt: null, itemState: 'open', ...over,
+    })
+
+    it('counts pending no-fit proposals and asks for a re-check against the merged map', async () => {
+      awaitTriage()
+      fetchTriage.mockResolvedValueOnce([
+        proposal({}), proposal({ noFitSuggestion: 'billing' }),
+        proposal({ proposedFeatureSlug: 'auth' }), proposal({ status: 'rejected' }),
+      ])
+      renderWizard()
+      const nudge = await screen.findByTestId('onboarding-no-fit-nudge')
+      expect(nudge).toHaveTextContent(/^2 proposals came back with no capability fit/)
+      expect(fetchTriage).toHaveBeenCalledWith('viberpit')
+    })
+
+    it('says nothing when every pending proposal has a capability', async () => {
+      awaitTriage()
+      fetchTriage.mockResolvedValueOnce([proposal({ proposedFeatureSlug: 'auth' })])
+      renderWizard()
+      await screen.findByRole('button', { name: /go live/i })
+      await waitFor(() => expect(fetchTriage).toHaveBeenCalled())
+      await new Promise((r) => setTimeout(r, 0))
+      expect(screen.queryByTestId('onboarding-no-fit-nudge')).toBeNull()
+    })
   })
 })
