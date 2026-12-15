@@ -418,9 +418,11 @@ def build_population_open_query(repo: str) -> str:
     )
 
 
-def build_population_merged_query(repo: str, merged_since: str) -> str:
+def build_population_merged_query(repo: str, merged_since: str, after: str | None = None) -> str:
     """One GraphQL doc: a search() for PRs merged on/after ``merged_since``
-    (ISO date), in its own request.
+    (ISO date or date-time), in its own request. ``after`` is a ``pageInfo``
+    cursor from a previous page; ``issueCount`` tells the caller whether one
+    page held every match.
 
     This used to be bundled into the same document as
     :func:`build_population_open_query` (open PRs + deploys). Both blocks
@@ -435,9 +437,11 @@ def build_population_merged_query(repo: str, merged_since: str) -> str:
     request comfortably under budget.
     """
     merged_q = f"repo:{repo} is:pr is:merged merged:>={merged_since}"
+    cursor = f", after: {json.dumps(after)}" if after else ""
     return (
         "query {\n"
-        f"  merged: search(query: {json.dumps(merged_q)}, type: ISSUE, first: 50) {{\n"
+        f"  merged: search(query: {json.dumps(merged_q)}, type: ISSUE, first: 50{cursor}) {{\n"
+        f"    issueCount pageInfo {{ hasNextPage endCursor }}\n"
         f"    nodes {{ ... on PullRequest {{ {_PR_NODE_FIELDS} }} }}\n"
         f"  }}\n"
         "}"
@@ -694,6 +698,25 @@ def _active_deploy_dates(node: dict) -> dict[str, str]:
         if cutoff:
             out[env] = cutoff
     return out
+
+
+def deploy_frontier(repo_node: dict) -> str | None:
+    """The merge time after which a PR is not yet live in every tracked deploy
+    category: the oldest of each category's newest cutoff.
+
+    A PR is live in a category when ANY env of it covers the PR (the
+    ``awaiting_categories`` rule), so each category counts its newest cutoff,
+    and the slowest category (usually prod) sets the frontier. Every PR merged
+    after it is still deploying; the PR merged AT it is the deployed one, so a
+    ``merged:>=`` search from here also returns a PR proving the category
+    present. None when no classified env has a SUCCESS deployment.
+    """
+    newest: dict[str, str] = {}
+    for env, cutoff in _active_deploy_dates(repo_node).items():
+        cat = classify_env(env)
+        if cat is not None and cutoff > newest.get(cat, ""):
+            newest[cat] = cutoff
+    return min(newest.values()) if newest else None
 
 
 def missing_active_envs(repo_node: dict) -> list[str]:

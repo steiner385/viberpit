@@ -300,3 +300,172 @@ def test_deleted_repo_relogs_after_it_comes_back(caplog):
     info = [r for r in caplog.records if r.levelno == logging.INFO
             and "pr_population.repo_not_found" in r.getMessage()]
     assert len(info) == 2
+
+
+# --- Merged PRs stay tracked until every deploy category has them -----------
+# cairnea/KinDash, 2026-12-15: the merged half came back empty (a host gh
+# condition, logged only at DEBUG) and every merged PR left the board — the
+# Deploying tile read 0 while 38 PRs waited on `kindash / production`.
+
+from datetime import datetime, timezone  # noqa: E402
+
+_NOW = datetime(2026, 12, 15, 17, 0, tzinfo=timezone.utc)
+
+
+def _merged_node(number: int, merged_at: str) -> dict:
+    return {"number": number, "url": f"u{number}", "title": "t", "state": "MERGED",
+            "isDraft": False, "updatedAt": merged_at, "mergedAt": merged_at,
+            "headRefOid": "x", "mergeCommit": {"oid": f"m{number}"}}
+
+
+def _prod_dep(cutoff: str) -> dict:
+    return {"latestEnvironment": "kindash / production", "commitOid": "c",
+            "latestStatus": {"state": "SUCCESS"}, "commit": {"committedDate": cutoff}}
+
+
+def _merged_resp(nodes, *, prod_cutoff="2026-12-15T02:00:00Z", complete=True):
+    merged = None if nodes is None else {"nodes": nodes, "complete": complete}
+    return {"data": {"repo": {"deployments": {"nodes": [_prod_dep(prod_cutoff)]},
+                              "pullRequests": {"nodes": []}},
+                     "merged": merged}}
+
+
+def _numbers(p, repo="o/r"):
+    return sorted(pr.number for pr in p.cached(repo))
+
+
+def test_failed_merged_half_keeps_last_merged_prs():
+    """The incident: a merged-half miss must not blank the Merged/Deploying lanes."""
+    live = [_merged_node(1, "2026-12-15T01:00:00Z"),   # on prod
+            _merged_node(2, "2026-12-15T10:00:00Z")]   # awaiting prod
+    responses = [_merged_resp(live), _merged_resp(None)]
+    p = PrPopulationPoller(query_fn=lambda r: responses.pop(0), now_fn=lambda: _NOW)
+
+    asyncio.run(p.refresh_once(["o/r"]))
+    assert _numbers(p) == [1, 2]
+    asyncio.run(p.refresh_once(["o/r"]))  # merged search failed this cycle
+    assert _numbers(p) == [1, 2]
+    by_num = {pr.number: pr for pr in p.cached("o/r")}
+    assert by_num[1].deployed and not by_num[2].deployed
+
+
+def test_partial_merged_half_unions_with_last_cycle():
+    """A capped/half-failed merged half (complete False) adds to, never replaces."""
+    responses = [_merged_resp([_merged_node(1, "2026-12-15T01:00:00Z"),
+                               _merged_node(2, "2026-12-15T10:00:00Z")]),
+                 _merged_resp([_merged_node(3, "2026-12-15T11:00:00Z")], complete=False)]
+    p = PrPopulationPoller(query_fn=lambda r: responses.pop(0), now_fn=lambda: _NOW)
+    asyncio.run(p.refresh_once(["o/r"]))
+    asyncio.run(p.refresh_once(["o/r"]))
+    assert _numbers(p) == [1, 2, 3]
+
+
+def test_undeployed_pr_held_until_prod_has_it():
+    """A merged PR the searches stop returning stays while prod lacks it, and
+    leaves once a prod deploy covers it — re-judged on each cycle's deploy dates."""
+    on_prod = _merged_node(1, "2026-12-15T01:00:00Z")
+    waiting = _merged_node(2, "2026-12-15T10:00:00Z")
+    responses = [
+        _merged_resp([on_prod, waiting]),
+        _merged_resp([on_prod]),                                    # #2 fell out of the page
+        _merged_resp([on_prod], prod_cutoff="2026-12-15T12:00:00Z"),  # prod caught up
+        _merged_resp([on_prod], prod_cutoff="2026-12-15T12:00:00Z"),
+    ]
+    p = PrPopulationPoller(query_fn=lambda r: responses.pop(0), now_fn=lambda: _NOW)
+
+    asyncio.run(p.refresh_once(["o/r"]))
+    asyncio.run(p.refresh_once(["o/r"]))
+    assert _numbers(p) == [1, 2]
+    assert not {pr.number: pr for pr in p.cached("o/r")}[2].deployed
+    asyncio.run(p.refresh_once(["o/r"]))  # deployed now: no longer held
+    assert _numbers(p) == [1]
+    asyncio.run(p.refresh_once(["o/r"]))
+    assert _numbers(p) == [1]
+
+
+def test_deployed_pr_absent_from_complete_search_ages_out():
+    """Only deploying PRs are held: a complete search that drops a PR already
+    live everywhere drops it from the board too."""
+    responses = [_merged_resp([_merged_node(1, "2026-12-15T01:00:00Z"),
+                               _merged_node(9, "2026-12-14T01:00:00Z")]),
+                 _merged_resp([_merged_node(1, "2026-12-15T01:00:00Z")])]
+    p = PrPopulationPoller(query_fn=lambda r: responses.pop(0), now_fn=lambda: _NOW)
+    asyncio.run(p.refresh_once(["o/r"]))
+    asyncio.run(p.refresh_once(["o/r"]))
+    assert _numbers(p) == [1]
+
+
+def _search_page(numbers, *, count, next_cursor=None):
+    return {"data": {"merged": {
+        "issueCount": count,
+        "pageInfo": {"hasNextPage": next_cursor is not None, "endCursor": next_cursor},
+        "nodes": [_merged_node(n, "2026-12-15T10:00:00Z") for n in numbers]}}}
+
+
+def test_merged_block_paginates_the_deploy_backlog(monkeypatch):
+    """The 50-PR history page is in search order, so on a busy repo (KinDash:
+    245 merged in 7 days) it missed most still-deploying PRs. Every PR merged
+    from the deploy frontier on is fetched, page by page."""
+    import json
+    queries = []
+    pages = {None: _search_page([1, 2], count=245),            # history: partial page
+             "frontier-1": _search_page([2, 3], count=4, next_cursor="c1"),
+             "c1": _search_page([4], count=4)}
+
+    def fake_run_gh(args, **kwargs):
+        q = args[-1]
+        queries.append(q)
+        if "merged:>=2026-12-15T02:00:00Z" in q:
+            key = "c1" if 'after: "c1"' in q else "frontier-1"
+        else:
+            key = None
+        return subprocess.CompletedProcess(args, 0, json.dumps(pages[key]), "")
+
+    monkeypatch.setattr(pop.gitrepos, "_run_gh", fake_run_gh)
+    block = pop._merged_block("o/r", 7, "2026-12-15T02:00:00Z", token=None)
+    assert [n["number"] for n in block["nodes"]] == [1, 2, 2, 3, 4]
+    assert block["complete"] is True
+    assert len(queries) == 3
+
+
+def test_merged_block_skips_backlog_when_history_page_is_whole(monkeypatch):
+    import json
+    calls = []
+
+    def fake_run_gh(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, json.dumps(_search_page([1], count=1)), "")
+
+    monkeypatch.setattr(pop.gitrepos, "_run_gh", fake_run_gh)
+    frontier = datetime.now(timezone.utc).date().isoformat() + "T00:00:00Z"
+    block = pop._merged_block("o/r", 7, frontier, token=None)
+    assert len(calls) == 1 and block["complete"] is True
+
+
+def test_merged_block_failed_search_is_incomplete(monkeypatch):
+    def fake_run_gh(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, "", "gh: HTTP 502")
+
+    monkeypatch.setattr(pop.gitrepos, "_run_gh", fake_run_gh)
+    block = pop._merged_block("o/r", 7, "2026-12-15T02:00:00Z", token=None)
+    assert block == {"nodes": [], "complete": False}
+
+
+def test_merged_block_backlog_page_cap_is_incomplete(monkeypatch):
+    import json
+
+    def fake_run_gh(args, **kwargs):
+        return subprocess.CompletedProcess(
+            args, 0, json.dumps(_search_page([1], count=999, next_cursor="more")), "")
+
+    monkeypatch.setattr(pop.gitrepos, "_run_gh", fake_run_gh)
+    block = pop._merged_block("o/r", 7, "2026-12-15T02:00:00Z", token=None)
+    assert block["complete"] is False
+
+
+def test_fetch_merged_exit_zero_without_body_is_a_miss(monkeypatch):
+    def fake_run_gh(args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(pop.gitrepos, "_run_gh", fake_run_gh)
+    assert pop._fetch_merged("o/r", 7, token=None) is None

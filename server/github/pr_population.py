@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable, Union
 from viberpit import gitrepos
 from server.aio import cancel_and_reap
 from server.db.transient import is_transient_db_failure
+from server.time_iso import parse_iso_utc
 from server.github import app_auth
 from server.pm.gh_mutations import partial_not_found_reply
 from .api_budget import PriorityGate
@@ -37,6 +38,7 @@ from .pr_status import (
     build_eta_checks_query,
     build_population_merged_query,
     build_population_open_query,
+    deploy_frontier,
     merge_env_deployments,
     missing_active_envs,
     parse_eta_checks_response,
@@ -65,6 +67,11 @@ _ETA_STALE_FIELDS = (
     "eta_seconds", "eta_low_seconds", "eta_high_seconds",
     "eta_percent", "eta_overdue", "eta_updated_at",
 )
+
+
+# How long a merged PR that is still deploying stays tracked past the search
+# windows. Bounds the carry for an env that stopped deploying for good.
+_CARRY_MAX_DAYS = 30
 
 
 def _merged_since(retention_days: int) -> str:
@@ -131,21 +138,89 @@ def _default_query(repo: str, retention_days: int) -> dict:
 
     if not isinstance(response.get("data"), dict):
         response["data"] = {}
-    response["data"]["merged"] = _fetch_merged(repo, retention_days, token)
+    frontier = deploy_frontier(response["data"].get("repo") or {})
+    response["data"]["merged"] = _merged_block(repo, retention_days, frontier, token)
     return response
 
 
+# Page cap for the deploy-backlog search (50 PRs a page). Each page selects the
+# full _PR_NODE_FIELDS, so this bounds a stalled prod's cost per poll; a backlog
+# beyond it reads ``complete: False`` and the poller carries what it already had.
+_BACKLOG_MAX_PAGES = 4
+
+
+def _merged_block(
+    repo: str, retention_days: int, frontier: str | None, token: str | None,
+) -> dict:
+    """``data.merged`` for ``repo``: ``{"nodes": [...], "complete": bool}``.
+
+    Two searches. History: PRs merged within ``retention_days`` (one page — the
+    Merged lane). Backlog: EVERY PR merged at/after the deploy ``frontier``,
+    paginated, because those are the PRs still deploying: KinDash merges ~245
+    PRs a week, so the one 50-PR history page (in search order, not merge
+    order) dropped most of them and the Deploying tile under-counted. The
+    backlog search is skipped when the history page already held every match
+    from on/after the frontier.
+
+    ``complete`` is False when either search failed or the backlog overran its
+    page cap: the poller then keeps the previous cycle's merged rows instead
+    of reading "not here" as "gone" (a failed search used to blank every merged
+    PR off the board until the next good poll).
+    """
+    since = _merged_since(retention_days)
+    history = _fetch_merged(repo, retention_days, token)
+    nodes = list((history or {}).get("nodes") or [])
+    complete = history is not None
+    history_whole = history is not None and int(history.get("issueCount") or 0) <= len(nodes)
+    if frontier and not (history_whole and frontier[:10] >= since):
+        backlog, backlog_complete = _fetch_backlog(repo, frontier, token)
+        nodes.extend(backlog)
+        complete = complete and backlog_complete
+    return {"nodes": nodes, "complete": complete}
+
+
+def _fetch_backlog(repo: str, frontier: str, token: str | None) -> tuple[list, bool]:
+    """Every PR merged at/after ``frontier``, up to ``_BACKLOG_MAX_PAGES`` pages.
+    Returns ``(nodes, complete)``; a failed page stops with what was read."""
+    nodes: list = []
+    after: str | None = None
+    for _ in range(_BACKLOG_MAX_PAGES):
+        page = _search_merged(repo, frontier, token, after)
+        if page is None:
+            return nodes, False
+        nodes.extend(page.get("nodes") or [])
+        info = page.get("pageInfo") or {}
+        after = info.get("endCursor")
+        if not info.get("hasNextPage") or not after:
+            return nodes, True
+    log.info("pr_population.deploy_backlog_capped repo=%s pages=%d frontier=%s",
+             repo, _BACKLOG_MAX_PAGES, frontier)
+    return nodes, False
+
+
 def _fetch_merged(repo: str, retention_days: int, token: str | None) -> dict | None:
-    """The ``data.merged`` block for ``repo``, or ``None`` if the (best-effort)
-    merged-PR search failed — the caller then simply has no recently-merged PRs
-    this cycle and tries again on the next poll."""
-    query = build_population_merged_query(repo, _merged_since(retention_days))
+    """The retention-window merged-PR search page for ``repo``, or ``None`` if
+    the (best-effort) search failed."""
+    return _search_merged(repo, _merged_since(retention_days), token)
+
+
+def _search_merged(
+    repo: str, since: str, token: str | None, after: str | None = None,
+) -> dict | None:
+    """One page of ``build_population_merged_query``, or ``None`` on failure
+    (logged here, so callers only decide what a miss means)."""
+    query = build_population_merged_query(repo, since, after)
     try:
         response, proc = _run_population_graphql(query, token)
         data = response.get("data")
         merged = data.get("merged") if isinstance(data, dict) else None
         if proc.returncode != 0 and not merged:
             raise gitrepos.GhError(proc.stderr.strip() or "gh api graphql (merged) failed")
+        if not isinstance(merged, dict):
+            # gh exited 0 with no usable body: a miss like any other, and it used
+            # to pass silently as "no merged PRs".
+            log.info("pr_population.merged_fetch_empty_body repo=%s", repo)
+            return None
         return merged
     except Exception as exc:
         if isinstance(exc, gitrepos.GhError) and is_transient_github_edge_failure(str(exc)):
@@ -402,6 +477,11 @@ class PrPopulationPoller:
         self._fail_count = 0
         self._cooldown_until = 0.0
         self._cache: dict[str, tuple[PullRequestInfo, ...]] = {}
+        # repo -> {number: raw merged-PR GraphQL node} last cycle tracked. A miss
+        # on the merged half (failed/capped search) re-serves these instead of
+        # blanking the Merged and Deploying lanes, and a PR still deploying is
+        # held here until every tracked category has it (_with_carried_merged).
+        self._merged_nodes: dict[str, dict[int, dict]] = {}
         # repo -> the last refresh_failed reason, so a repo that never once
         # succeeds (e.g. every fetch 504s) still shows up as "sync failing:
         # <reason>" rather than being silently absent from `all()`/`cached()`
@@ -790,6 +870,62 @@ class PrPopulationPoller:
         # once a merged PR ages out of the population window it's safe to forget.
         self._merged_captured = {k for k in self._merged_captured if k in live_keys}
 
+    def _with_carried_merged(self, repo: str, response: dict) -> tuple[PullRequestInfo, ...]:
+        """Parse ``response`` with last cycle's merged PRs folded back in where
+        this cycle's merged half did not account for them.
+
+        A merged PR the fresh searches did not return is kept when:
+        - the merged half was incomplete (``complete`` False, or no block at
+          all — a failed search): absence is no evidence it aged out, so it
+          stays while inside the retention window; or
+        - it is still deploying (``awaiting_categories``, judged against THIS
+          cycle's deploy dates — the raw node is re-parsed, so a deploy that
+          landed since moves it on), for up to ``_CARRY_MAX_DAYS``.
+        Fresh nodes always win; a carried PR that is now open again is dropped
+        by the parser's open-wins dedupe.
+        """
+        from server.pipeline.deploy_status import awaiting_categories, env_categories_present
+
+        data = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(data, dict):
+            data = {}
+            if isinstance(response, dict):
+                response["data"] = data
+        block = data.get("merged")
+        fresh = [n for n in ((block or {}).get("nodes") or []) if isinstance(n, dict)]
+        complete = isinstance(block, dict) and block.get("complete", True) is not False
+        fresh_nums = {n.get("number") for n in fresh}
+        carried = {num: n for num, n in self._merged_nodes.get(repo, {}).items()
+                   if num not in fresh_nums}
+        if carried:
+            data["merged"] = {**(block or {}), "nodes": [*fresh, *carried.values()]}
+        prs = parse_population_response(response, repo)
+
+        now = self._now_fn()
+        window_start = now - timedelta(days=self._retention_days)
+        carry_start = now - timedelta(days=_CARRY_MAX_DAYS)
+        present = env_categories_present(prs)
+        drop: set[int] = set()
+        for pr in prs:
+            if pr.number not in carried or pr.state != "merged":
+                continue
+            merged_at = parse_iso_utc(pr.merged_at)
+            if merged_at is None:
+                drop.add(pr.number)
+                continue
+            keep = (
+                (not complete and merged_at >= window_start)
+                or (bool(awaiting_categories(pr, present)) and merged_at >= carry_start)
+            )
+            if not keep:
+                drop.add(pr.number)
+        kept = tuple(pr for pr in prs if pr.number not in drop)
+        merged_now = {pr.number for pr in kept if pr.state == "merged"}
+        tracked: dict[int, dict] = dict(carried)
+        tracked.update({n["number"]: n for n in fresh if isinstance(n.get("number"), int)})
+        self._merged_nodes[repo] = {num: n for num, n in tracked.items() if num in merged_now}
+        return kept
+
     async def refresh_once(self, repos: list[str]) -> bool:
         if not repos:
             return True
@@ -799,7 +935,7 @@ class PrPopulationPoller:
         for repo in repos:
             try:
                 response = await asyncio.to_thread(self._query_fn, repo)
-                new_cache[repo] = parse_population_response(response, repo)
+                new_cache[repo] = self._with_carried_merged(repo, response)
                 any_ok = True
                 self._last_error.pop(repo, None)
                 self._repo_gone.discard(repo)
@@ -868,6 +1004,7 @@ class PrPopulationPoller:
         # PR Doctor sweeps `all()` and would judge it from that frozen snapshot
         # (#3731). A watched repo whose fetch failed keeps its last list.
         self._cache = {r: prs for r, prs in self._cache.items() if r in repos}
+        self._merged_nodes = {r: n for r, n in self._merged_nodes.items() if r in repos}
         self._last_error = {r: e for r, e in self._last_error.items() if r in repos}
         self._repo_gone &= set(repos)
         self._main_tips = {r: v for r, v in self._main_tips.items() if r in repos}

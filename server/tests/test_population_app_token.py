@@ -67,8 +67,9 @@ def test_default_query_supplements_evicted_envs(monkeypatch):
 
     monkeypatch.setattr(P.gitrepos, "_run_gh", fake_run)
     resp = P._default_query("cairnea/KinDash", retention_days=7)
-    # open query, env-supplement re-fetch, merged-PR search: 3 separate gh calls.
-    assert len(calls) == 3
+    # open query, env-supplement re-fetch, merged-PR history search, deploy-backlog
+    # search (a prod deploy sets the frontier): 4 separate gh calls.
+    assert len(calls) == 4
     envs = [d["latestEnvironment"]
             for d in resp["data"]["repo"]["deployments"]["nodes"]]
     assert "kindash / production" in envs
@@ -87,8 +88,9 @@ def test_default_query_no_supplement_when_all_envs_active(monkeypatch):
 
     monkeypatch.setattr(P.gitrepos, "_run_gh", fake_run)
     P._default_query("cairnea/KinDash", retention_days=7)
-    # open query + merged-PR search; no env-supplement re-fetch needed.
-    assert len(calls) == 2
+    # open query + merged-PR history + deploy-backlog search; no env-supplement
+    # re-fetch needed.
+    assert len(calls) == 3
 
 
 def test_default_query_supplement_failure_keeps_main_response(monkeypatch):
@@ -109,9 +111,11 @@ def test_default_query_supplement_failure_keeps_main_response(monkeypatch):
 
     monkeypatch.setattr(P.gitrepos, "_run_gh", fake_run)
     resp = P._default_query("cairnea/KinDash", retention_days=7)
-    # open query, failed env-supplement re-fetch, failed merged-PR search — all
-    # three attempted; the two best-effort failures never take down the main response.
-    assert len(calls) == 3
+    # open query, failed env-supplement re-fetch, failed merged-PR history and
+    # deploy-backlog searches — all attempted; the best-effort failures never take
+    # down the main response, and the merged half reads incomplete.
+    assert len(calls) == 4
+    assert resp["data"]["merged"] == {"nodes": [], "complete": False}
     assert resp["data"]["repo"]["environments"]["nodes"]  # main intact
 
 
