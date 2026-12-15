@@ -24,6 +24,45 @@ def test_active_deploy_dates_groups_by_env_newest_success():
     assert dates == {"production": "2026-06-20T00:00:00Z", "staging": "2026-06-25T00:00:00Z"}
 
 
+def _kindash_dep(env: str, oid: str, committed: str, prs: list[dict]) -> dict:
+    return {"latestEnvironment": env, "commitOid": oid,
+            "latestStatus": {"state": "SUCCESS"},
+            "commit": {"committedDate": committed,
+                       "associatedPullRequests": {"nodes": prs}}}
+
+
+def test_active_deploy_dates_uses_merging_prs_merged_at_not_committed_date():
+    # Live KinDash 2026-12-14: the merge queue built 38fee662 (#22923) at 15:37Z
+    # but it merged at 22:19Z. Cutting off at committedDate marked every PR
+    # merged 15:37–22:19Z (22 of them) "awaiting QA" though QA ran 38fee662.
+    node = {"deployments": {"nodes": [_kindash_dep(
+        "kindash / qa", "38fee662", "2026-12-14T15:37:03Z",
+        [{"mergedAt": "2026-12-14T22:19:35Z", "mergeCommit": {"oid": "38fee662"}}],
+    )]}}
+    dates = _active_deploy_dates(node)
+    assert dates == {"kindash / qa": "2026-12-14T22:19:35Z"}
+    # #22876 merged 15:41Z, before #22923 — it IS on QA.
+    assert _is_deployed_envs({"mergedAt": "2026-12-14T15:41:36Z"}, "merged", dates) == (
+        "kindash / qa",)
+
+
+def test_active_deploy_dates_ignores_associated_pr_that_did_not_merge_the_commit():
+    # A commit can be associated with PRs that merely contain it (e.g. an open PR
+    # branched from it); only the PR whose merge commit IS the deployed commit
+    # dates the cutoff. Otherwise fall back to committedDate.
+    node = {"deployments": {"nodes": [_kindash_dep(
+        "qa", "abc", "2026-06-20T00:00:00Z",
+        [{"mergedAt": None, "mergeCommit": None},
+         {"mergedAt": "2026-06-29T00:00:00Z", "mergeCommit": {"oid": "other"}}],
+    )]}}
+    assert _active_deploy_dates(node) == {"qa": "2026-06-20T00:00:00Z"}
+
+
+def test_deploy_node_selection_fetches_the_merging_pr():
+    q = build_population_open_query("o/r")
+    assert "associatedPullRequests" in q and "mergedAt" in q
+
+
 def test_is_deployed_envs_membership_by_merged_at():
     pr = {"mergedAt": "2026-06-15T00:00:00Z"}
     dates = {"production": "2026-06-20T00:00:00Z", "staging": "2026-06-10T00:00:00Z"}

@@ -318,7 +318,9 @@ def _alias(i: int) -> str:
 # selection also carries identity, creator and the status's time/log URL.
 _DEPLOY_NODE_FIELDS = (
     "databaseId createdAt latestEnvironment commitOid ref { name } creator { login } "
-    "latestStatus { state createdAt logUrl environmentUrl } commit { committedDate }"
+    "latestStatus { state createdAt logUrl environmentUrl } "
+    "commit { committedDate associatedPullRequests(first: 5) "
+    "{ nodes { mergedAt mergeCommit { oid } } } }"
 )
 
 # Per-env supplement depth: an environments:-filtered window only holds that
@@ -658,8 +660,28 @@ def _rollup_state(pr: dict) -> str | None:
     return rollup.get("state") if rollup else None
 
 
+def _deploy_cutoff(dep: dict) -> str | None:
+    """The merge-time cutoff a deployment covers: every PR merged at or before
+    it is live in that env.
+
+    The ``mergedAt`` of the PR whose merge commit IS the deployed commit — not
+    the commit's ``committedDate``. A merge queue builds its squash commit long
+    before it lands (KinDash, 2026-12-14: built 15:37Z, merged 22:19Z), so a
+    committedDate cutoff marked every PR merged in that gap undeployed though
+    the deployed commit contains them. committedDate remains the fallback for a
+    commit no PR merged (a direct push).
+    """
+    commit = dep.get("commit") or {}
+    oid = dep.get("commitOid")
+    for pr in ((commit.get("associatedPullRequests") or {}).get("nodes")) or []:
+        if (pr or {}).get("mergedAt") and oid and ((pr.get("mergeCommit") or {}).get("oid")) == oid:
+            return str(pr["mergedAt"])
+    return commit.get("committedDate")
+
+
 def _active_deploy_dates(node: dict) -> dict[str, str]:
-    """Map env name → committedDate of that env's newest SUCCESS deployment."""
+    """Map env name → merge-time cutoff (``_deploy_cutoff``) of that env's
+    newest SUCCESS deployment."""
     nodes = ((node.get("deployments") or {}).get("nodes")) or []
     out: dict[str, str] = {}
     for dep in nodes:  # newest-first
@@ -668,9 +690,9 @@ def _active_deploy_dates(node: dict) -> dict[str, str]:
             continue
         if (dep.get("latestStatus") or {}).get("state") != "SUCCESS":
             continue
-        committed = (dep.get("commit") or {}).get("committedDate")
-        if committed:
-            out[env] = committed
+        cutoff = _deploy_cutoff(dep)
+        if cutoff:
+            out[env] = cutoff
     return out
 
 
