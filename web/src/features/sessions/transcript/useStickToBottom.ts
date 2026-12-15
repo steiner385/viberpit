@@ -77,6 +77,11 @@ export function useStickToBottom({ scrollRef, contentRef, followSignal }: Option
   // events are above the bottom by construction and must not unstick.
   const smoothRef = useRef(false)
   const smoothTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // True from an upward wheel's unpin until the view leaves the near-bottom
+  // zone (or a downward wheel / the button): the scroll events that follow such
+  // a wheel — a pin's late event, an animated wheel scroll's first frames —
+  // still sit within NEAR_BOTTOM_PX and must not read as "back at the bottom".
+  const wheelLeftRef = useRef(false)
 
   const endSmooth = useCallback(() => {
     smoothRef.current = false
@@ -104,6 +109,10 @@ export function useStickToBottom({ scrollRef, contentRef, followSignal }: Option
       if (!nearBottom) return false
       endSmooth()
     }
+    if (wheelLeftRef.current) {
+      if (nearBottom) return true
+      wheelLeftRef.current = false
+    }
     if (nearBottom !== pinnedRef.current) setShowScrollButton(!nearBottom)
     pinnedRef.current = nearBottom
     return true
@@ -113,6 +122,7 @@ export function useStickToBottom({ scrollRef, contentRef, followSignal }: Option
     const el = scrollRef.current
     if (!el) return
     pinnedRef.current = true
+    wheelLeftRef.current = false
     setShowScrollButton(false)
     endSmooth()
     if (opts?.smooth && !prefersReducedMotion() && typeof el.scrollTo === 'function') {
@@ -142,6 +152,32 @@ export function useStickToBottom({ scrollRef, contentRef, followSignal }: Option
       endSmooth()
     }
   }, [scrollRef, endSmooth])
+
+  // An upward wheel is unambiguous intent to leave the bottom, so it unsticks
+  // on its own rather than waiting for the scroll event — which the guard
+  // swallows when it lands in the same frame as one of our pins (the entry's
+  // remeasure pins run for a while). Left to the scroll event alone, a single
+  // flick up during that window stayed pinned and the next remeasure dragged
+  // the reader straight back down (the nightly WebKit e2e, #3783). A nested
+  // scroller that can still move up (a code block, tool output) takes the
+  // wheel itself, so it must not unstick the transcript. A downward wheel hands
+  // re-sticking back to the scroll position (`wheelLeftRef`).
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY > 0) wheelLeftRef.current = false
+      // scrollTop 0: nowhere to go up (a short transcript) — stay following.
+      if (e.deltaY >= 0 || !pinnedRef.current || el.scrollTop <= 0) return
+      for (let n = e.target as HTMLElement | null; n && n !== el; n = n.parentElement) {
+        if (n.scrollTop > 0 && n.scrollHeight > n.clientHeight) return
+      }
+      unpin()
+      wheelLeftRef.current = true
+    }
+    el.addEventListener('wheel', onWheel, { passive: true })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [scrollRef, unpin])
 
   // Follow content all the way down — but only while stuck. Fires post-layout,
   // before paint, on every height change of the content (including the initial
