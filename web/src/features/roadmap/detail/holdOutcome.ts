@@ -50,6 +50,7 @@ export const DIGEST_KIND_LABEL: Record<string, string> = {
   gate: 'Stage gate',
   issue: 'Needs you',
   delivery: 'Prod delivery',
+  ci_red: 'Main red',
 }
 
 /** The items of a checklist hold reason (`server/pm/closeout_assess.py:

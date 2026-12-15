@@ -41,6 +41,18 @@ def test_parse_reads_tip_rollup_and_open_main_red_issues():
     }
 
 
+def test_an_escalated_main_red_issue_is_read_off_its_label():
+    assert "labels(first: 20)" in build_main_tip_query(["a/x"])
+    node = _node(state="FAILURE")
+    node["issues"] = {"nodes": [{"number": 5, "labels": {"nodes": [{"name": "ci-main-red"},
+                                                                   {"name": "ci-escalated"}]}}]}
+    tip = parse_main_tip_response({"data": {"r0": node, "r1": _node(issues=(6,))}},
+                                  ["a/x", "a/y"])
+    assert tip["a/x"].escalated and not tip["a/y"].escalated
+    assert tip_lane_health(tip["a/x"])["mainRedEscalated"] is True
+    assert "mainRedEscalated" not in tip_lane_health(tip["a/y"])
+
+
 # --- lane mapping ----------------------------------------------------------------
 
 def test_tip_lane_health_maps_rollup_to_the_controller_vocabulary():

@@ -449,3 +449,27 @@ def rerun_failed_jobs(repo: str, run_id: int, *, run=None) -> bool:
     except Exception:
         log.debug("cicd.rerun_failed repo=%s run=%s", repo, run_id, exc_info=True)
         return False
+
+
+_WINDOW_MAX = 30
+
+
+def window_commits(repo: str, good_sha: str, bad_sha: str, *, run=None) -> list[dict]:
+    """The commits of the bisect window ``good_sha..bad_sha`` (``bad_sha`` included),
+    newest first, as ``{sha, title, pr}``: ``pr`` is the PR a squash or merge-queue
+    commit landed from (its subject's trailing ``(#N)``). With no ``good_sha`` it is
+    just ``bad_sha``. At most 30 commits. Raises on a failed read so the caller can
+    fail open."""
+    from server.automations.cicd.main_red import pr_number
+    run = run or _run_gh_for(repo)
+    if good_sha:
+        data = _json(run(["api", f"repos/{repo}/compare/{good_sha}...{bad_sha}"]))
+        commits = list(data.get("commits") or [])
+    else:
+        commits = [_json(run(["api", f"repos/{repo}/commits/{bad_sha}"]))]
+    out = []
+    for c in reversed(commits[-_WINDOW_MAX:]):  # the compare API lists oldest first
+        message = str((c.get("commit") or {}).get("message") or "")
+        out.append({"sha": str(c.get("sha") or ""), "title": message.split("\n", 1)[0][:200],
+                    "pr": pr_number(message)})
+    return out

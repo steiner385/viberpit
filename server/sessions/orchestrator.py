@@ -2261,6 +2261,11 @@ class SessionOrchestrator:
             upsert_finding=main_red.upsert_finding,
             resolve_finding=main_red.resolve_finding,
             open_flaky_tests=main_red.open_flaky_tests,
+            # The main-red brief's bisect window, and whether its fix session still
+            # works the red (escalation once it ends with the branch still red).
+            window_commits=lambda repo, good, bad: asyncio.to_thread(
+                actions_api.window_commits, repo, good, bad),
+            session_live=self._cicd_session_live,
         )
         self._cicd_systemic_task: asyncio.Task | None = None
         # Error Triage: WARNING+ log signatures → deduplicated backlog issues
@@ -18644,6 +18649,22 @@ class SessionOrchestrator:
                     "scheduled_red": scheduled_red, "engine": engine.value,
                     **choice.detail})
         return (str(rec.id), bool(created)) if rec is not None else None
+
+    async def _cicd_session_live(self, session_id: str) -> bool | None:
+        """Whether a CI/CD Doctor fix session is still working: not ended, archived or
+        complete. A missing row reads False (nothing is working the red); a failed
+        read is None (unknown: never escalates on its own)."""
+        from sqlalchemy import select
+
+        from server.db.models import INACTIVE_SESSION_STATUSES, Session
+        try:
+            async with db_session() as db:
+                status = (await db.execute(select(Session.status).where(
+                    Session.id == session_id))).scalar_one_or_none()
+        except Exception:  # noqa: BLE001 — unknown, not "ended"
+            log.info("cicd.session_live_read_failed id=%s", session_id, exc_info=True)
+            return None
+        return status is not None and status not in (INACTIVE_SESSION_STATUSES | {"complete"})
 
     async def _cicd_read_config(self) -> tuple[str, dict]:
         """(effective mode, validated config) for cicd-doctor; off + defaults on

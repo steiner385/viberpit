@@ -89,15 +89,17 @@ def test_status_reports_systemic_incidents():
 
 def test_main_red_config_fields_and_defaults():
     """#3667: the red-default-branch knobs, schema and loop fallback agreeing."""
+    knobs = ("main_red_detect", "main_red_dispatch_fix", "main_red_grace_min",
+             "main_red_escalate_after_min")
+    want = {"main_red_detect": True, "main_red_dispatch_fix": True, "main_red_grace_min": 30,
+            "main_red_escalate_after_min": 180}
     cfg = validate_config(CicdDoctor.config_schema, {})
-    assert (cfg["main_red_detect"], cfg["main_red_dispatch_fix"],
-            cfg["main_red_grace_min"]) == (True, True, 15)
+    assert {k: cfg[k] for k in knobs} == want
     keys = {f.key: f for f in CicdDoctor.config_schema}
     assert keys["main_red_detect"].type == "bool" and keys["main_red_grace_min"].type == "int"
+    assert keys["main_red_escalate_after_min"].type == "int"
     from server.automations.cicd.systemic_loop import DEFAULTS
-    assert {k: DEFAULTS[k] for k in ("main_red_detect", "main_red_dispatch_fix",
-                                     "main_red_grace_min")} == {
-        "main_red_detect": True, "main_red_dispatch_fix": True, "main_red_grace_min": 15}
+    assert {k: DEFAULTS[k] for k in knobs} == want
 
 
 def test_status_reports_a_red_default_branch():

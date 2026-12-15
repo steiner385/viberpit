@@ -215,9 +215,11 @@ export interface DashboardState {
      *  reading the deploy banner shows), GitHub's statusCheckRollup for every other repo
      *  (#3733) — with the tip sha + raw verdict (ci_verdict vocabulary) so the lane can
      *  name what it is watching. `mainRedIssue` is an open `main-red` issue holding the
-     *  lane red. Absent for a repo with no readable tip CI. */
+     *  lane red; `mainRedEscalated` that the CI/CD Doctor escalated it to the owner (still
+     *  red after its fix session, or past the escalation threshold). Absent for a repo with
+     *  no readable tip CI. */
     laneHealth?: { main: LaneStatus; tipSha?: string | null; tipCi?: string | null;
-      mainRedIssue?: number | null;
+      mainRedIssue?: number | null; mainRedEscalated?: boolean;
       lastGreenSha?: string | null; lastGreenAt?: string | null; mainSeries?: { ok: boolean | null }[] };
     /** Advisory Deploy-lane snapshot (Spec 2): per-env live commit sha (from
      *  /health) + awaiting-QA/awaiting-prod drift. Absent for repos with no

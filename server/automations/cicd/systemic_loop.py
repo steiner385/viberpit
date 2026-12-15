@@ -46,7 +46,8 @@ DEFAULTS: dict[str, Any] = {
     "systemic_brake_ttl_min": 240, "systemic_brake_max_min": 600,
     "systemic_dispatch_fix": True, "systemic_brake": True,
     "systemic_max_fix_sessions_per_day": 3, "thrash_min_failed_per_hour": 6,
-    "main_red_detect": True, "main_red_dispatch_fix": True, "main_red_grace_min": 15,
+    "main_red_detect": True, "main_red_dispatch_fix": True, "main_red_grace_min": 30,
+    "main_red_escalate_after_min": 180,
     "scheduled_red_detect": True, "scheduled_red_dispatch_fix": True,
     "scheduled_red_events": sr.DEFAULT_EVENTS, "scheduled_red_workflows": "",
     "scheduled_red_grace_min": 15,
@@ -105,6 +106,9 @@ class SystemicRedLoop:
                  upsert_finding: Callable[..., Awaitable[None]] | None = None,
                  resolve_finding: Callable[[str, str, bool], Awaitable[None]] | None = None,
                  open_flaky_tests: Callable[[str], Awaitable[list[str]]] | None = None,
+                 window_commits: Callable[[str, str, str], Awaitable[list[dict]]]
+                 | None = None,
+                 session_live: Callable[[str], Awaitable[bool | None]] | None = None,
                  ) -> None:
         self._ctx = ctx
         self._read_config = read_config
@@ -128,6 +132,8 @@ class SystemicRedLoop:
         self._upsert_finding = upsert_finding
         self._resolve_finding = resolve_finding
         self._open_flaky = open_flaky_tests
+        self._window_commits = window_commits  # (repo, good, bad) -> commits newest first
+        self._session_live = session_live  # session id -> live? (None: unknown)
         self._meta: dict[str, tuple[float, str, frozenset[str]]] = {}
         self._lock = asyncio.Lock()
         self._last_alarm_check: float | None = None
@@ -505,28 +511,30 @@ class SystemicRedLoop:
 
     async def _dispatch(self, repo: str, key: str, state: dict, config: dict, now: float, *,
                         origin_ref: str | None = None, prompt: str | None = None,
-                        kind: str = "systemic_dispatch") -> None:
+                        kind: str = "systemic_dispatch") -> str:
         """Spawn (or join) one fix session, under the per-repo daily cap that
-        systemic incidents and main-red episodes share."""
+        systemic incidents and main-red episodes share. Returns ``spawned``,
+        ``joined``, ``capped`` or ``failed`` (retried next tick)."""
         day_key = f"systemic-dispatch:{repo}:{time.strftime('%Y-%m-%d', time.gmtime(now))}"
         counter = await self._ctx.get_target_state(day_key) or {}
         count = int(counter.get("count", 0))
         if count >= int(_cfg(config, "systemic_max_fix_sessions_per_day")):
-            return
+            return "capped"
         spawned = await self._safe(self._spawn, repo,
                                    origin_ref or f"{repo}#systemic:{state['fingerprint']}",
                                    prompt or sy.fix_prompt(state, repo=repo))
         if not spawned or not spawned[0]:
-            return  # not spawned: retry next tick, counter untouched
+            return "failed"  # not spawned: retry next tick, counter untouched
         sid, created = str(spawned[0]), bool(spawned[1])
         state["session_id"] = sid
         await self._save(key, state)
         if not created:  # joined a live session for this incident: not a new spawn
-            return
+            return "joined"
         await self._ctx.set_target_state(day_key, {"count": count + 1})
         what = state.get("job") or ", ".join(state.get("jobs") or ())
         await self._ctx.emit("info", f"{repo}: fix session {sid} dispatched for {what}",
                              kind=kind, target=key, session_id=sid)
+        return "spawned"
 
     # --- red default branch (#3667) ------------------------------------------------
 
@@ -556,19 +564,27 @@ class SystemicRedLoop:
         if not state:
             state = {"first_red_sha": verdict.sha, "first_red_ts": now, "confirmed": False,
                      "rerun": {}, "rerun_requested": False, "issue_number": None,
-                     "session_id": None, "alerted_open": False}
+                     "session_id": None, "alerted_open": False, "branch": branch}
             await self._ctx.emit("info", f"{repo}: {branch} red at {verdict.sha[:8]} "
                                  f"({', '.join(verdict.jobs)}); checking for a flake",
                                  kind="main_red_suspect", target=key)
+        states = await self._ctx.list_target_states()
         state.update(tip_sha=verdict.sha, jobs=list(verdict.jobs), runs=list(verdict.runs),
-                     job_ids=list(verdict.job_ids))
+                     job_ids=list(verdict.job_ids), branch=branch,
+                     correlated=mr.correlate(states, repo, list(verdict.jobs)),
+                     queue_failed_per_hour=self._failed_hour.get(repo),
+                     queue_thrash=f"systemic-thrash:{repo}" in states)
         if state.get("confirmed"):
             await self._save(key, state)
+            await self._main_red_enrich(repo, key, state, pushes, required=required,
+                                        rollups=rollups, now=now)
             await self._main_red_act(repo, key, state, mode, config, now, branch=branch)
+            await self._main_red_escalate(repo, key, state, config, now, branch=branch)
             return
-        owned = self._systemic_jobs(await self._ctx.list_target_states(), repo)
+        owned = self._systemic_jobs(states, repo)
         if set(verdict.jobs) <= owned:
-            # The merge-queue path already owns this red; never double up on it.
+            # The merge-queue path already owns this red AND dispatches its fix
+            # (a braking class); never double up on it.
             if not state.get("systemic_skip"):
                 state["systemic_skip"] = True
                 await self._ctx.emit("info", f"{repo}: {branch} red is already a systemic "
@@ -594,16 +610,87 @@ class SystemicRedLoop:
         await self._ctx.emit("warn", f"{repo}: {branch} red since "
                              f"{state['first_red_sha'][:8]} ({', '.join(verdict.jobs)})",
                              kind="main_red_open", target=key)
+        await self._main_red_enrich(repo, key, state, pushes, required=required,
+                                    rollups=rollups, now=now)
         await self._main_red_act(repo, key, state, mode, config, now, branch=branch)
+
+    async def _main_red_enrich(self, repo: str, key: str, state: dict, pushes: list[RunObs],
+                               *, required: set[str], rollups: frozenset[str],
+                               now: float) -> None:
+        """Once per confirmed episode, before the finding, issue and brief are built:
+        the bisect window (last green commit -> first red commit, with the PR each
+        commit landed from) and the suspected culprit PR. A failed commit read leaves
+        the window with just the first red commit; it is never retried, so one bad
+        read cannot hold back the issue or the fix session."""
+        if "window" in state:
+            state["suspect_pr"] = mr.suspect_pr(state["window"], state.get("correlated") or [])
+            return
+        first = str(state["first_red_sha"])
+        good = mr.last_green_sha(pushes, first, required=required, rollups=rollups, now=now)
+        window: list[dict] = []
+        if self._window_commits is not None:
+            window = list(await self._safe(self._window_commits, repo, good, first,
+                                           default=[]) or [])
+        state.update(last_green_sha=good, window=window or [{"sha": first}])
+        state["suspect_pr"] = mr.suspect_pr(state["window"], state.get("correlated") or [])
+        await self._save(key, state)
+
+    async def _main_red_escalate(self, repo: str, key: str, state: dict, config: dict,
+                                 now: float, *, branch: str) -> None:
+        """Still red past ``main_red_escalate_after_min``, or after its fix session
+        ended: tell a person once (``ci_main_red_escalated`` push, an issue comment and
+        ``ci-escalated`` label, and the finding marked escalated, which puts it in the
+        owner digest). Each side effect is journaled before the next."""
+        if state.get("escalated"):
+            return
+        sid = state.get("session_id")
+        if sid and self._session_live is not None:
+            live = await self._safe(self._session_live, str(sid))
+            if live is False and state.get("session_ended_ts") is None:
+                state["session_ended_ts"] = now
+                await self._save(key, state)
+                await self._ctx.emit("info", f"{repo}: main-red fix session {sid} ended; "
+                                     f"{branch} still red", kind="main_red_session_ended",
+                                     target=key, session_id=str(sid))
+        reason = mr.escalation_reason(
+            state, now=now,
+            escalate_after_s=float(_cfg(config, "main_red_escalate_after_min")) * 60,
+            session_grace_s=float(_cfg(config, "main_red_grace_min")) * 60)
+        if reason is None:
+            return
+        state.update(escalated=True, escalated_ts=now, escalation_reason=reason)
+        await self._save(key, state)  # persisted first: a crash can't double-push
+        await self._ctx.emit("warn", f"{repo}: {branch} red since "
+                             f"{state['first_red_sha'][:8]}: {reason}; escalated",
+                             kind="main_red_escalated", target=key)
+        ep = self._main_red_episode(repo, state, branch=branch)
+        await self._safe(self._notify, "ci_main_red_escalated",
+                         f"{_short(repo)}: {branch} still red; needs you",
+                         f"{ep.alert_body(state)}; {reason}.", repo=repo,
+                         url=self._issue_url(repo, state))
+        number = state.get("issue_number")
+        if number is not None:
+            await self._safe(self._comment, repo, int(number),
+                             f"Escalated to the owner: {reason}.", default=False)
+            await self._safe(self._add_label, repo, int(number), mr.ESCALATED_LABEL,
+                             default=False)
+        if self._upsert_finding is not None:
+            await self._safe(self._upsert_finding, repo, ep.fingerprint, ep.title(state),
+                             ep.detail(state), number)
 
     @staticmethod
     def _systemic_jobs(states: dict[str, dict], repo: str) -> set[str]:
-        """Normalized jobs the merge-queue path owns: the repo's live incidents, and
+        """Normalized jobs the merge-queue path owns AND fixes: the repo's live
+        incidents in a braking class (the only ones it dispatches a session for), and
         any it cleared within the window (a green candidate carrying the fix is on
-        its way to the branch; ``systemic-cleared:`` rows expire with the window)."""
+        its way to the branch; ``systemic-cleared:`` rows expire with the window).
+        A poisoner, infra or unknown incident dispatches nothing, so it never
+        suppresses main-red: that is how a red KinDash main went 6.5 h unfixed while
+        its jobs read as "owned" (2026-12-15)."""
         live, cooled = f"systemic:{repo}:", f"systemic-cleared:{repo}:"
         jobs = {sy.normalize_job(str(s.get("job") or "")) for k, s in states.items()
-                if k.startswith(live) and not s.get("dismissed")}
+                if k.startswith(live) and not s.get("dismissed")
+                and s.get("class") in sy.BRAKE_CLASSES and not s.get("reclassified_out")}
         jobs |= {sy.normalize_job(k[len(cooled):]) for k in states if k.startswith(cooled)}
         return jobs
 
@@ -649,11 +736,21 @@ class SystemicRedLoop:
             detail=lambda st: {"branch": branch, "first_red_sha": st["first_red_sha"],
                                "tip_sha": st.get("tip_sha"), "jobs": st.get("jobs"),
                                "runs": st.get("runs"), "rerun": st.get("rerun_outcome"),
-                               "flaky_tests": st.get("flaky_tests") or []},
+                               "flaky_tests": st.get("flaky_tests") or [],
+                               "last_green_sha": st.get("last_green_sha") or None,
+                               "suspect_pr": st.get("suspect_pr"),
+                               "correlated": st.get("correlated") or [],
+                               "queue_failed_per_hour": st.get("queue_failed_per_hour"),
+                               "session_id": st.get("session_id"),
+                               "first_red_ts": st.get("first_red_ts"),
+                               "escalated": bool(st.get("escalated")),
+                               "escalation_reason": st.get("escalation_reason")},
             prompt=lambda st: mr.fix_prompt(st, repo=repo, branch=branch),
             alert_title=lambda st: f"{_short(repo)}: {branch} red ({', '.join(st['jobs'])})",
             alert_body=lambda st: (f"Red since {st['first_red_sha'][:8]} "
-                                   f"({mr.RERUN_TEXT.get(str(st.get('rerun_outcome')), 'red')})"),
+                                   f"({mr.RERUN_TEXT.get(str(st.get('rerun_outcome')), 'red')})"
+                                   + (f"; suspect #{st['suspect_pr']}"
+                                      if st.get("suspect_pr") else "")),
             flaky_xref=True)
 
     async def _main_red_act(self, repo: str, key: str, state: dict, mode: str, config: dict,
@@ -880,11 +977,36 @@ class SystemicRedLoop:
 
     # --- card actions (spec §5a) ---------------------------------------------------
 
+    @staticmethod
+    def _main_red_needs_session(st: dict) -> bool:
+        """No fix session is working the episode: none was dispatched (propose mode,
+        dispatch off, the daily cap) or the one dispatched has ended."""
+        return not st.get("session_id") or st.get("session_ended_ts") is not None
+
+    def _main_red_item(self, key: str, st: dict) -> ActionableItem:
+        """A confirmed red default branch. ``Dispatch fix`` while no session works it:
+        propose mode's approval, and the retry once an escalated session has ended."""
+        repo = key[len(mr.STATE_PREFIX):]
+        branch = str(st.get("branch") or "main")
+        status = ("Escalated" if st.get("escalated")
+                  else "Fix session running" if not self._main_red_needs_session(st)
+                  else "No fix session")
+        actions = ([ActionSpec(kind="dispatch_fix", label="Dispatch fix", style="default")]
+                   if self._main_red_needs_session(st) else [])
+        jobs = ", ".join(st.get("jobs") or ()) or "CI"
+        return ActionableItem(
+            id=key, subtitle=repo, url=self._issue_url(repo, st), actions=actions,
+            title=f"{branch} red since {str(st.get('first_red_sha') or '')[:8]} ({jobs})",
+            status=status)
+
     async def actionable_items(self) -> list[ActionableItem]:
         """One row per live incident: Clear brake while a brake is (or may be) on the
-        issue, Dismiss always."""
+        issue, Dismiss always. One row per confirmed red default branch."""
         items: list[ActionableItem] = []
         for key, st in sorted((await self._ctx.list_target_states()).items()):
+            if key.startswith(mr.STATE_PREFIX) and st.get("confirmed"):
+                items.append(self._main_red_item(key, st))
+                continue
             if not key.startswith("systemic:") or st.get("clearing") or st.get("dismissed"):
                 continue
             repo = key[len("systemic:"):].rsplit(":", 1)[0]
@@ -908,7 +1030,10 @@ class SystemicRedLoop:
         never re-braked. ``dismiss``: lift, close the issue with a dismiss comment and
         keep the state marked ``dismissed``, so a still-red job never re-opens; it takes
         no further side effects and is dropped silently when the job clears.
-        Returns brake_cleared | dismissed | not_found | failed."""
+        Returns brake_cleared | dismissed | not_found | failed. A main-red key goes to
+        ``_main_red_action``."""
+        if key.startswith(mr.STATE_PREFIX):
+            return await self._main_red_action(key, kind)
         async with self._lock:  # never interleave with a tick's writes
             state = await self._ctx.get_target_state(key) if key.startswith("systemic:") \
                 else None
@@ -940,6 +1065,36 @@ class SystemicRedLoop:
             await self._ctx.emit("info", f"{repo}: {state['job']} incident dismissed by the "
                                  "operator", kind="systemic_dismissed", target=key)
             return "dismissed"
+
+    async def _main_red_action(self, key: str, kind: str) -> str:
+        """``dispatch_fix``: dispatch the episode's fix session now, whatever the mode
+        (a person's tap is the approval propose mode waits for), still under the
+        shared daily cap. Returns dispatched | already_running | capped | not_found |
+        failed."""
+        async with self._lock:
+            state = await self._ctx.get_target_state(key)
+            if not state or not state.get("confirmed"):
+                return "not_found"
+            if kind != "dispatch_fix":
+                return "failed"
+            if not self._main_red_needs_session(state):
+                return "already_running"
+            _mode, config = await self._read_config()
+            repo, branch = key[len(mr.STATE_PREFIX):], str(state.get("branch") or "main")
+            ep = self._main_red_episode(repo, state, branch=branch)
+            prior = (state.get("session_id"), state.get("session_ended_ts"))
+            state.update(session_id=None, session_ended_ts=None)
+            outcome = await self._dispatch(repo, key, state, config, self._clock(),
+                                           origin_ref=ep.origin_ref, prompt=ep.prompt(state),
+                                           kind="main_red_dispatch")
+            if outcome in ("spawned", "joined"):
+                await self._ctx.emit("info", f"{repo}: main-red fix session dispatched by "
+                                     "the operator", kind="main_red_operator_dispatch",
+                                     target=key, session_id=state.get("session_id"))
+                return "dispatched"
+            state["session_id"], state["session_ended_ts"] = prior  # unchanged on refusal
+            await self._save(key, state)
+            return "capped" if outcome == "capped" else "failed"
 
     # --- clearing -----------------------------------------------------------------
 

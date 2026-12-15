@@ -21,17 +21,23 @@ from dataclasses import dataclass
 # outlive a single tip run (a re-run went pending/green before anyone fixed it), so
 # an open one keeps the lane red on its own.
 MAIN_RED_LABELS = ("main-red", "ci-main-red")
+# The CI/CD Doctor labels a main-red issue it escalated to the owner
+# (``server/automations/cicd/main_red.py:ESCALATED_LABEL``): still red after its fix
+# session, or past the escalation threshold.
+ESCALATED_LABEL = "ci-escalated"
 
 
 @dataclass(frozen=True)
 class MainTip:
     """``rollup``: the tip's ``statusCheckRollup.state`` (``SUCCESS`` / ``FAILURE`` /
     ``ERROR`` / ``PENDING`` / ``EXPECTED``), or ``None`` when no check reported on it.
-    ``red_issues``: open main-red issue numbers, newest first."""
+    ``red_issues``: open main-red issue numbers, newest first. ``escalated``: one of
+    them carries ``ESCALATED_LABEL``."""
     branch: str
     sha: str
     rollup: str | None
     red_issues: tuple[int, ...] = ()
+    escalated: bool = False
 
 
 def _alias(i: int) -> str:
@@ -51,7 +57,9 @@ def build_main_tip_query(repos: list[str]) -> str:
             f"    oid statusCheckRollup {{ state }}\n"
             f"  }} }} }}\n"
             f"  issues(labels: {labels}, states: OPEN, first: 5,\n"
-            f"         orderBy: {{field: CREATED_AT, direction: DESC}}) {{ nodes {{ number }} }}\n"
+            f"         orderBy: {{field: CREATED_AT, direction: DESC}}) {{\n"
+            f"    nodes {{ number labels(first: 20) {{ nodes {{ name }} }} }}\n"
+            f"  }}\n"
             f"}}"
         )
     return "query {\n" + "\n".join(blocks) + "\n}"
@@ -78,5 +86,8 @@ def parse_main_tip_response(response: dict, repos: list[str]) -> dict[str, MainT
             rollup=str(rollup) if rollup else None,
             red_issues=tuple(int(n["number"]) for n in issues
                              if n and isinstance(n.get("number"), int)),
+            escalated=any(ESCALATED_LABEL == (lab or {}).get("name")
+                          for n in issues if n
+                          for lab in ((n.get("labels") or {}).get("nodes") or [])),
         )
     return out

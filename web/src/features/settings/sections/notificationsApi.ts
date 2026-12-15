@@ -86,6 +86,7 @@ export const EVENT_CLASSES: { value: string; label: string }[] = [
   { value: 'account_limited', label: 'Account limited' },
   { value: 'decision_needed', label: 'Decision needed' },
   { value: 'ci_systemic_red', label: 'CI systemic red' },
+  { value: 'ci_main_red_escalated', label: 'CI main red escalated' },
   { value: 'ci_spend_alarm', label: 'CI spend alarm' },
   { value: 'mcp_auth_needed', label: 'MCP sign-in needed' },
   { value: 'permission_needed', label: 'Permission needed' },
