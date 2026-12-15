@@ -80,10 +80,23 @@ describe('OnboardingWizard', () => {
     })
     renderWizard()
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /propose capability map/i }))
+      expect(screen.getByRole('button', { name: /next: propose feature map/i }))
         .toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: /propose capability map/i }))
+    fireEvent.click(screen.getByRole('button', { name: /next: propose feature map/i }))
     await waitFor(() => expect(proposeMap).toHaveBeenCalledWith('viberpit'))
+  })
+
+  it('lists the onboarding steps with the current one highlighted (#3797)', async () => {
+    fetchOnboarding.mockResolvedValueOnce({
+      state: 'registered', action: { type: 'propose_map' },
+      counts: BASE_COUNTS,
+      mapPr: null,
+    })
+    renderWizard()
+    const list = await screen.findByRole('list', { name: /onboarding steps/i })
+    expect(list.querySelectorAll('li')).toHaveLength(6)
+    const current = list.querySelector('[aria-current="step"]')
+    expect(current?.textContent).toMatch(/Propose feature map/)
   })
 
   it('renders the server error inline under Propose capability map when it fails', async () => {
@@ -95,7 +108,7 @@ describe('OnboardingWizard', () => {
     proposeMap.mockRejectedValueOnce(
       new ApiRequestError(409, { detail: { message: 'nope' } }))
     renderWizard()
-    fireEvent.click(await screen.findByRole('button', { name: /propose capability map/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /next: propose feature map/i }))
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('nope')
     expect(alert).toHaveClass('text-danger')

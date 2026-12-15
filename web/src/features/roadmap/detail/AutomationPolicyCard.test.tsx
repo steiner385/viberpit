@@ -52,6 +52,7 @@ const h = vi.hoisted(() => ({
   jobs: { data: undefined as unknown, isError: false },
   lastAction: { data: undefined as unknown },
   update: vi.fn(),
+  onboarding: undefined as unknown,
   updateState: { isPending: false, isError: false, error: null as unknown },
 }))
 vi.mock('@/api/hooks', () => ({
@@ -64,6 +65,7 @@ vi.mock('@/api/hooks', () => ({
   useCapacity: () => h.capacity,
   useJobs: () => h.jobs,
   useProductLastAction: () => h.lastAction,
+  useOnboarding: () => ({ data: h.onboarding }),
 }))
 
 const JOBS = [
@@ -138,6 +140,16 @@ describe('AutomationPolicyCard', () => {
     expect(screen.getByLabelText('Ladder top tier')).toHaveValue('fable')
     expect(screen.getByLabelText('Session model')).toHaveValue('auto')
     expect(screen.getByLabelText('Respect issue dependencies')).toBeChecked()
+  })
+
+  it('explains the lock and links to the next onboarding step (#3797)', () => {
+    h.onboarding = { action: { type: 'propose_map' } }
+    renderCard(<AutomationPolicyCard product={product} project={makeProject({
+      onboardingState: 'registered', automationPolicy: null })} />)
+    const link = screen.getByRole('link', { name: /propose feature map/i })
+    expect(link).toHaveAttribute('href', '#onboarding-wizard')
+    expect(screen.getByText(/Available once KinDash is live/)).toBeInTheDocument()
+    h.onboarding = undefined
   })
 
   it('saves trusted authors while the product is still onboarding (#3449)', () => {

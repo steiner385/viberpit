@@ -18,7 +18,7 @@ import type { CapacityProduct } from '@/api/capacity'
 import type { Project, ProductImplementationDecision } from '@/api/pm'
 import type { ProductNode } from '@/api/roadmap'
 import type { GateSpec } from '@/api/sdlc'
-import { usePolicySchema, useUpdateProductPolicy, useProductPolicyCoverage, useProductImplementationPolicy, useSdlcGates, useCapacity, useJobs, useProductLastAction } from '@/api/hooks'
+import { usePolicySchema, useUpdateProductPolicy, useProductPolicyCoverage, useProductImplementationPolicy, useSdlcGates, useCapacity, useJobs, useProductLastAction, useOnboarding } from '@/api/hooks'
 import { extractMutationErrorMessage } from '@/api/queryClient'
 import { ConfigInput } from '@/features/delivery/automation/ConfigInput'
 import { automationPath, deliveryPath, jobPath } from '@/features/delivery/deliveryNavState'
@@ -26,6 +26,8 @@ import { capOptions, consequenceFor, FLEET_ONLY_JOBS, JOB_CAPS, RISK_TOLERANCE_L
 import { useNow } from '@/hooks/useNow'
 import { isValidTimestamp, relTime } from '@/lib/relativeTime'
 import { NO_ACTIONS_YET } from '@/features/delivery/jobs/jobText'
+import { ONBOARDING_STEPS, onboardingStepIndex } from '@/features/products/vocab'
+import { ONBOARDING_ANCHOR } from '@/projects/OnboardingWizard'
 import { Banner } from '@/ui/Banner'
 import { Field } from '@/ui/Field'
 import { Select } from '@/ui/Select'
@@ -118,6 +120,9 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
   const coverage = useProductPolicyCoverage(product.slug)
   const implementation = useProductImplementationPolicy(product.slug)
   const live = project.onboardingState === 'live'
+  const onboarding = useOnboarding(live ? '' : product.slug)
+  const stepIdx = onboardingStepIndex(onboarding.data?.action.type)
+  const nextStep = !live && stepIdx >= 0 ? ONBOARDING_STEPS[stepIdx].label.toLowerCase() : null
   const policy = project.automationPolicy ?? {}
   const gates = useSdlcGates()
   // Unpolled: the roadmap card is not a live surface; `QK.capacity` is
@@ -233,6 +238,12 @@ export function AutomationPolicyCard({ product, project }: { product: ProductNod
           className="sticky top-0 z-raised"
         >
           PR Doctor only works on PRs by trusted authors, so set them while the product onboards.
+          {nextStep && (
+            <>
+              {' '}Available once {product.name ?? product.slug} is live — next step:{' '}
+              <a href={`#${ONBOARDING_ANCHOR}`} className="text-accent underline">{nextStep}</a>.
+            </>
+          )}
         </Banner>
       )}
       {/* A rejected save must say so: without it the control springs back to its

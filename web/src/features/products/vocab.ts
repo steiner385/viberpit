@@ -61,6 +61,21 @@ export const ONBOARDING_STATE_LABEL: Record<OnboardingState, string> = {
   live: 'Live',
 }
 
+/** The onboarding ladder an operator walks (#3797). `actions` are the engine's
+ * next-action types that sit on that step; the backend stays authoritative. */
+export const ONBOARDING_STEPS = [
+  { key: 'register', label: 'Register', hint: 'Attach a repository to the product.', actions: ['register'] },
+  { key: 'backfill', label: 'Backfill', hint: 'Sync the existing backlog from GitHub.', actions: ['await_backfill'] },
+  { key: 'propose_map', label: 'Propose feature map', hint: 'Ask a session to draft the capability map from the backlog. This is a manual click.', actions: ['propose_map'] },
+  { key: 'merge_map', label: 'Merge map PR', hint: 'Review and merge the capability-map pull request.', actions: ['await_map_pr'] },
+  { key: 'classify', label: 'Classify', hint: 'File backlog items under the map and clear the triage queue.', actions: ['classify', 'await_triage'] },
+  { key: 'live', label: 'Live', hint: 'Automation settings unlock and the product is picked up.', actions: ['live'] },
+] as const
+
+/** Index into ONBOARDING_STEPS for an engine action type; -1 when it maps to none. */
+export const onboardingStepIndex = (actionType: string | null | undefined): number =>
+  ONBOARDING_STEPS.findIndex((s) => (s.actions as readonly string[]).includes(actionType ?? ''))
+
 function lookup(table: Record<string, string>, key: string | null | undefined): string {
   if (key == null || key === '') return '—'
   return table[key] ?? key

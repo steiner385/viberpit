@@ -11,9 +11,12 @@ import {
 } from '@/api/hooks'
 import type { OnboardingAction, OnboardingCounts, OnboardingMapPr } from '@/api/pm'
 import { extractMutationErrorMessage } from '@/api/queryClient'
-import { ROADMAP, onboardingStateLabel } from '@/features/products/vocab'
+import { ONBOARDING_STEPS, ROADMAP, onboardingStateLabel, onboardingStepIndex } from '@/features/products/vocab'
 import { inboxPath } from '@/features/roadmap/roadmapNavState'
 import { Button } from '@/ui/Button'
+
+/** In-page anchor the locked Automation card links to (#3797). */
+export const ONBOARDING_ANCHOR = 'onboarding-wizard'
 
 function InlineError({ error, fallback }: { error: unknown; fallback: string }) {
   return (
@@ -105,9 +108,12 @@ function ActionButton(
     case 'propose_map':
       return (
         <>
-          <Button variant="secondary" size="sm" className="self-start" disabled={proposeMap.isPending}
+          <span className="text-sm text-ink-muted">
+            Backfill is done. The feature map is not built automatically — click to start it.
+          </span>
+          <Button variant="primary" size="sm" className="self-start" disabled={proposeMap.isPending}
                   onClick={() => proposeMap.mutate(slug)}>
-            {proposeMap.isPending ? 'Proposing…' : 'Propose capability map'}
+            {proposeMap.isPending ? 'Proposing…' : 'Next: propose feature map'}
           </Button>
           {proposeMap.isError && (
             <InlineError error={proposeMap.error} fallback="Could not propose the map" />
@@ -166,6 +172,21 @@ function ConstitutionOffer({ slug }: { slug: string }) {
   )
 }
 
+function StepList({ actionType }: { actionType: string }) {
+  const current = onboardingStepIndex(actionType)
+  return (
+    <ol aria-label="Onboarding steps" className="flex flex-col gap-1">
+      {ONBOARDING_STEPS.map((step, i) => (
+        <li key={step.key} aria-current={i === current ? 'step' : undefined}
+            className={i === current ? 'text-sm font-medium text-ink' : 'text-sm text-ink-muted'}>
+          {i < current ? '✓' : `${i + 1}.`} {step.label}
+          <span className="font-normal text-ink-muted"> — {step.hint}</span>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
 export function OnboardingWizard({ slug }: { slug: string }) {
   const { data, isLoading } = useOnboarding(slug)
   if (isLoading || !data) return null
@@ -178,7 +199,7 @@ export function OnboardingWizard({ slug }: { slug: string }) {
     )
   }
   return (
-    <div className="mt-2 flex flex-col gap-2 rounded-md border border-edge bg-surface p-3">
+    <div id={ONBOARDING_ANCHOR} className="mt-2 flex flex-col gap-2 rounded-md border border-edge bg-surface p-3">
       <div className="flex flex-col gap-1">
         <span className="font-medium text-ink">{onboardingStateLabel(data.state)}</span>
         <span className="text-sm text-ink-muted">
@@ -186,6 +207,7 @@ export function OnboardingWizard({ slug }: { slug: string }) {
           {data.counts.pendingProposalCount} awaiting triage
         </span>
       </div>
+      <StepList actionType={data.action.type} />
       <ActionButton action={data.action} slug={slug} counts={data.counts} mapPr={data.mapPr} />
       {data.offerConstitution && <ConstitutionOffer slug={slug} />}
     </div>
