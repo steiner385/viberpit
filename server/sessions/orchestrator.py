@@ -20703,9 +20703,12 @@ class SessionOrchestrator:
         moved on, so there is nothing stale left to clear, and the next
         ``_on_pr_change``/``_pr_doctor_sweep`` tick reconciles fresh state
         regardless — swallow the race here rather than let it surface as a
-        ``pr_poller.on_change`` callback failure (#1853).
+        ``pr_poller.on_change`` callback failure (#1853). A ``TargetIdentityError``
+        from the claim (GitHub 5xx/rate limit) is transient for the same reason
+        and is swallowed too, as every other ``_pr_doctor_claim`` caller does (#3785).
         """
         from server.automations.ownership import owned, OwnershipConflict, ReleaseProof, StaleOwnership
+        from server.automations.target_identity import TargetIdentityError
         from server.db.models import AutomationTargetState, AutomationOperation
         try:
             token = state.get("ownership_token")
@@ -20741,6 +20744,10 @@ class SessionOrchestrator:
                     row.state = carry
         except (StaleOwnership, OwnershipConflict):
             log.debug("pr_doctor.clear_observed_raced target=%s", target, exc_info=True)
+        except TargetIdentityError:
+            # GitHub 5xx/rate limit inside resolve_targets: transient like the
+            # race above — the next tick reconciles once GitHub answers (#3785).
+            log.debug("pr_doctor.clear_observed_identity_unavailable target=%s", target)
 
     async def _pr_doctor_claim(self, repo, numbers, target, *, source="automatic", expected_state=None):
         """Resolve every PR and verified closing issue before the one DB fence."""

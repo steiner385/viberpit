@@ -384,6 +384,41 @@ def test_clear_observed_swallows_concurrent_stale_ownership(tmp_path, monkeypatc
     asyncio.run(run())
 
 
+def test_clear_observed_treats_unavailable_target_identity_as_transient(tmp_path, monkeypatch, caplog):
+    """A GitHub 502/rate-limit inside ``resolve_targets`` raises
+    TargetIdentityError on the token-less clear path. Like the #1853 race it is
+    transient: leave the state alone for the next tick to reconcile, log at
+    DEBUG, and never escape to ``_pr_doctor_sweep``'s step-failed WARNING, which
+    files an auto-error on every GitHub blip (#3785)."""
+    import logging
+
+    async def run():
+        await _init_db(tmp_path, "identity_unavailable.db")
+        await _set_mode("off")   # watched, never acted on — token-less clear path
+        orch, sent, _pushed, restore = _build_orch(_pr())
+        await orch._pr_doctor_ctx.set_target_state("o/r#7", {"attempted": True})
+
+        from server.automations import target_identity
+
+        async def unavailable(*_a, **_kw):
+            raise target_identity.TargetIdentityError("target identity unavailable")
+
+        monkeypatch.setattr(target_identity, "resolve_targets", unavailable)
+
+        with caplog.at_level(logging.DEBUG):
+            await orch._pr_doctor_clear_observed("o/r#7", {"attempted": True})
+
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert any("pr_doctor.clear_observed_identity_unavailable" in r.getMessage()
+                   and r.levelno == logging.DEBUG for r in caplog.records)
+        # State untouched: the next tick reconciles once GitHub answers.
+        assert await orch._pr_doctor_ctx.get_target_state("o/r#7") == {"attempted": True}
+
+        restore()
+
+    asyncio.run(run())
+
+
 def test_a_terminal_pr_the_doctor_never_acted_on_still_clears_to_nothing(tmp_path):
     """The terminal clear stays byte-for-byte what it was for an UNDOCTORED PR:
     nothing to carry writes no keys, so the seam still answers UNKNOWN rather
