@@ -946,6 +946,55 @@ async def test_a_generic_refusal_does_not_block_the_account(env) -> None:
     assert second.remote_control_url == URL
 
 
+# What the real CLI (2.1.339) answered in production for the first enable after every
+# account rotation / recompose respawn (9 sessions on dobby, 2026-12-03..14); the next
+# enable on the same transcript always opened a fresh bridge.
+STALE_BRIDGE = "Previous session is unavailable — run /remote-control to start a new one"
+
+
+def test_a_stale_bridge_refusal_is_recognised() -> None:
+    assert rc.is_stale_bridge_refusal(STALE_BRIDGE) is True
+    assert rc.is_stale_bridge_refusal(LOGIN_REJECTED) is False
+    assert rc.is_stale_bridge_refusal(None) is False
+
+
+@pytest.mark.asyncio
+async def test_a_stale_bridge_refusal_at_spawn_is_retried_once(env, monkeypatch) -> None:
+    # The session ran 15 h with no bridge after a rotation because the CLI's
+    # "start a new one" refusal was recorded as final.
+    monkeypatch.setattr(rc, "STALE_BRIDGE_RETRY_DELAY_S", 0.0)
+    env.control.replies = [_control_error(STALE_BRIDGE), ON_REPLY]
+    rec = await env.make()
+    assert len(_rc_sent(env.control)) == 2
+    assert rec.remote_control_unavailable_reason is None
+    assert rec.remote_control_url == URL
+    assert (await _row(rec.id)).remote_control_url == URL
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_stale_bridge_refusal_is_recorded_after_one_retry(
+        env, monkeypatch) -> None:
+    monkeypatch.setattr(rc, "STALE_BRIDGE_RETRY_DELAY_S", 0.0)
+    env.control.replies = [_control_error(STALE_BRIDGE), _control_error(STALE_BRIDGE)]
+    rec = await env.make()
+    assert len(_rc_sent(env.control)) == 2               # bounded: one retry only
+    assert rec.remote_control_unavailable_reason == rc.REASON_REFUSED
+    assert rec.remote_control_url is None
+
+
+@pytest.mark.asyncio
+async def test_a_live_toggle_on_retries_a_stale_bridge_refusal(env, monkeypatch) -> None:
+    monkeypatch.setattr(rc, "STALE_BRIDGE_RETRY_DELAY_S", 0.0)
+    env.control.replies = [ON_REPLY]
+    rec = await env.make()
+    env.control.replies = [{}]
+    await env.orch.set_remote_control(rec.id, False)
+    env.control.replies = [_control_error(STALE_BRIDGE), ON_REPLY]
+    assert await env.orch.set_remote_control(rec.id, True) == {"enabled": True, "url": URL}
+    assert [r["enabled"] for r in _rc_sent(env.control)] == [True, False, True, True]
+    assert rec.remote_control_unavailable_reason is None
+
+
 @pytest.mark.asyncio
 async def test_a_toggle_on_for_a_rejected_account_is_refused_without_sending(env) -> None:
     env.control.replies = [_control_error(LOGIN_REJECTED)]

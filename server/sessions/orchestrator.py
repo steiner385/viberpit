@@ -10873,7 +10873,7 @@ class SessionOrchestrator:
         live = False
         if driver is not None:
             try:
-                reply = await driver.set_remote_control(enabled)
+                reply = await self._send_remote_control(session_id, driver, enabled)
                 live = True
                 url = _remote_control.session_url(reply) if enabled else None
             except _remote_control.RemoteControlError as exc:
@@ -10930,7 +10930,7 @@ class SessionOrchestrator:
             if pending is not None:
                 await cancel_and_reap(pending, phase="remote_control.default_change")
             try:
-                reply = await driver.set_remote_control(enabled)
+                reply = await self._send_remote_control(session_id, driver, enabled)
             except Exception as exc:
                 if getattr(exc, "code", None) == _remote_control.REMOTE_CONTROL_NOT_LIVE:
                     # No live CLI, so no bridge: nothing to revoke, the URL is stale.
@@ -10991,6 +10991,24 @@ class SessionOrchestrator:
                       if rec.account else None)
         rec.remote_control_unavailable_reason = reason
         return reason
+
+    async def _send_remote_control(self, session_id: str, driver: Any,
+                                   enabled: bool) -> Any:
+        """Send the control request to *driver* and return its reply. An enable the CLI
+        refuses as a stale bridge (``is_stale_bridge_refusal``: the transcript's last
+        bridge is gone, as after every account rotation) is re-sent once after
+        ``STALE_BRIDGE_RETRY_DELAY_S``. The CLI drops the dead bridge with that answer,
+        so the second request opens a fresh one. Any other failure, or a second refusal,
+        is raised to the caller."""
+        try:
+            return await driver.set_remote_control(enabled)
+        except _remote_control.RemoteControlError as exc:
+            if not (enabled and exc.code == _remote_control.REMOTE_CONTROL_REFUSED
+                    and _remote_control.is_stale_bridge_refusal(str(exc))):
+                raise
+        log.info("session.remote_control_stale_bridge id=%s: retrying once", session_id)
+        await asyncio.sleep(_remote_control.STALE_BRIDGE_RETRY_DELAY_S)
+        return await driver.set_remote_control(enabled)
 
     async def _note_remote_control_refused(self, session_id: str, exc: Exception) -> str:
         """The CLI refused an enable: record why on the session and its account, and drop
@@ -11125,7 +11143,7 @@ class SessionOrchestrator:
                 await self._persist_remote_control(session_id, remote_control_url=None)
             return
         try:
-            reply = await driver.set_remote_control(True)
+            reply = await self._send_remote_control(session_id, driver, True)
         except Exception as exc:
             log_event(log, logging.INFO, "session.remote_control_failed",
                       session_id=session_id, code=getattr(exc, "code", None),
