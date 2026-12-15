@@ -80,7 +80,7 @@ def test_expected_edge_refusals_log_at_info_not_warning(caplog):
     """StaleOwnership / DriverStartTimeout carry no error_data but the edge treats
     them as expected outcomes — no errsink WARNING (#3079); a bare RuntimeError still warns."""
     from server.automations.ownership import StaleOwnership
-    from server.sessions.orchestrator import DriverStartTimeout
+    from server.sessions.orchestrator import AutomationLaunchUncertain, DriverStartTimeout
 
     app = create_daemon_app()
 
@@ -90,13 +90,17 @@ def test_expected_edge_refusals_log_at_info_not_warning(caplog):
     async def slow(params):
         raise DriverStartTimeout("s1", 1.0)
 
+    async def uncertain(params):
+        raise AutomationLaunchUncertain("automation launch outcome is uncertain")
+
     async def defect(params):
         raise RuntimeError("bug")
 
-    for name, fn in (("stale", stale), ("slow", slow), ("defect", defect)):
+    for name, fn in (("stale", stale), ("slow", slow), ("uncertain", uncertain),
+                     ("defect", defect)):
         register_rpc(app, name, fn)
     with caplog.at_level(logging.INFO, logger="server.ipc.daemon"), TestClient(app) as c:
-        for name in ("stale", "slow", "defect"):
+        for name in ("stale", "slow", "uncertain", "defect"):
             c.post(f"/rpc/{name}", json={})
 
     def level(name):
@@ -104,4 +108,5 @@ def test_expected_edge_refusals_log_at_info_not_warning(caplog):
 
     assert level("stale") == [logging.INFO]
     assert level("slow") == [logging.INFO]
+    assert level("uncertain") == [logging.INFO]
     assert level("defect") == [logging.WARNING]
