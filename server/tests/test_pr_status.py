@@ -683,3 +683,29 @@ def test_parse_live_pr_response_builds_info_or_none():
         42, "merged", "passing", "abc", "o/r")
     assert parse_live_pr_response({"data": {"repository": {"pullRequest": None}}}, "o/r") is None
     assert parse_live_pr_response({}, "o/r") is None
+
+
+def test_deploy_frontier_is_the_slowest_categorys_newest_cutoff():
+    from server.github.pr_status import deploy_frontier
+
+    def dep(env, cutoff, state="SUCCESS"):
+        return {"latestEnvironment": env, "commitOid": "c",
+                "latestStatus": {"state": state}, "commit": {"committedDate": cutoff}}
+
+    node = {"deployments": {"nodes": [
+        dep("kindash / qa", "2026-12-15T18:13:17Z"),
+        dep("kindash / admin", "2026-12-15T18:13:17Z"),
+        dep("kindash / production", "2026-12-15T02:04:51Z"),
+        # a stale env in a category another env keeps current sets nothing
+        dep("kindash / admin-production", "2026-08-25T11:31:23Z"),
+        dep("preview-123", "2026-01-01T00:00:00Z"),   # unclassified: ignored
+    ]}}
+    assert deploy_frontier(node) == "2026-12-15T02:04:51Z"
+    assert deploy_frontier({"deployments": {"nodes": []}}) is None
+
+
+def test_build_population_merged_query_pages():
+    q = build_population_merged_query("o/r", "2026-12-15T02:04:51Z", after="abc")
+    assert 'merged:>=2026-12-15T02:04:51Z' in q
+    assert 'after: "abc"' in q
+    assert "pageInfo { hasNextPage endCursor }" in q and "issueCount" in q
