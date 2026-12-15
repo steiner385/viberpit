@@ -134,6 +134,19 @@ def refusal_reason(message: str | None) -> str:
     return REASON_LOGIN_REJECTED if "login" in (message or "").lower() else REASON_REFUSED
 
 
+#: How long to wait before re-sending an enable the CLI refused as a stale bridge.
+STALE_BRIDGE_RETRY_DELAY_S = 5.0
+
+
+def is_stale_bridge_refusal(message: str | None) -> bool:
+    """Is this the CLI's "Previous session is unavailable — run /remote-control to start
+    a new one"? The real CLI answers it to the first enable after a respawn that resumes a
+    transcript whose last bridge is gone (an account rotation, a recompose), and the next
+    enable opens a fresh bridge (every case on dobby, 2026-12-03..14). Transient, so it
+    is retried, never recorded as final on the first answer."""
+    return "previous session is unavailable" in (message or "").lower()
+
+
 def refusal_message(reason: str) -> str:
     """The plain-words message a toggle refused for *reason* carries."""
     return _REASON_MESSAGES.get(reason, REFUSED_MESSAGE)
