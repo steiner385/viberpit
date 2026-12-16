@@ -26,6 +26,25 @@ def test_capacity_snapshot_shape():
     assert snap["loadAvg"] >= 0.0
 
 
+def test_capacity_snapshot_reports_usable_cpu_count():
+    """The ranker divides loadAvg by this, so it is the CPUs THIS process may run on
+    (affinity / cpuset), not the machine's total."""
+    import os
+
+    assert _capacity_snapshot(active_sessions=0)["cpuCount"] == len(os.sched_getaffinity(0))
+
+
+def test_capacity_snapshot_cpu_count_degrades_to_none(monkeypatch):
+    import server.ipc.daemon as d
+
+    def boom(_pid):
+        raise OSError("no affinity")
+
+    monkeypatch.setattr(d.os, "sched_getaffinity", boom)
+    monkeypatch.setattr(d.os, "cpu_count", lambda: None)
+    assert d._capacity_snapshot(active_sessions=0)["cpuCount"] is None
+
+
 def test_capacity_snapshot_survives_unreadable_meminfo(monkeypatch):
     """Degrade to None, never raise — unreadable /proc must not take /info down."""
     import server.ipc.daemon as d

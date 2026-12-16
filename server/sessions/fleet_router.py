@@ -189,6 +189,7 @@ class FleetRouter:
                 active_sessions=r.active_sessions or 0,
                 max_sessions=r.max_sessions,
                 load_avg=r.load_avg,
+                cpu_count=r.cpu_count,
                 mem_available_mb=r.mem_available_mb,
                 engines=parse_engines_info(r.engines),
                 platforms=parse_platforms_info(r.platforms),

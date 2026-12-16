@@ -85,7 +85,10 @@ workers (the primary is the sole refresher to avoid racing shared token files).
   `server/api/fleet.py`): `probe_loop` (~30s) writes each enabled host's health, SHA, protocol
   version, load, free memory, and active-session count into the registry; failure is recorded
   explicitly (`healthy=False`) rather than left stale. `score_host`/`rank_hosts` weight headroom,
-  memory, and load, and a protocol-version mismatch marks a host unhealthy so the edge never
+  memory, and load: headroom is the free-slot *count* (saturating at 6), not the free fraction,
+  and load is `loadAvg ÷ cpuCount` (raw load for a runner that predates `cpuCount`), so a
+  128-core host running CI is neither penalised for its big cap nor scored as saturated. A
+  protocol-version mismatch marks a host unhealthy so the edge never
   dispatches into an incompatible daemon. Host registry + health probing + Add Host UI shipped in
   PRs #720/#721; multi-host runner dispatch + onboarding in PR #807.
 - **Single-primary lease** (`server/sessions/primary_lease.py`): a single `daemon_leases` row

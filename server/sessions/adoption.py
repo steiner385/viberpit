@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sqlalchemy import select as sa_select
@@ -157,12 +157,10 @@ class _Targets:
     taken: dict[str, int]
 
     def pick(self, *, engine: AgentEngine | None, platform: str | None) -> str | None:
-        current = [HostCandidate(
-            name=c.name, enabled=c.enabled, healthy=c.healthy, weight=c.weight,
-            active_sessions=c.active_sessions + self.taken.get(c.name, 0),
-            max_sessions=c.max_sessions, load_avg=c.load_avg,
-            mem_available_mb=c.mem_available_mb, engines=c.engines, platforms=c.platforms,
-        ) for c in self.candidates]
+        # `replace`, not a field-by-field copy: a copy silently drops any field added
+        # to HostCandidate later (cpu_count was nearly the first).
+        current = [replace(c, active_sessions=c.active_sessions + self.taken.get(c.name, 0))
+                   for c in self.candidates]
         ranked = rank_hosts(current, engine=engine, platform=platform)
         if not ranked:
             # Every able host is FULL: the session still needs an owner, so it goes to
@@ -193,7 +191,7 @@ async def candidate_targets(*, dead_after_s: float, exclude: frozenset[str]) -> 
         candidates.append(HostCandidate(
             name=r.name, enabled=r.enabled, healthy=(r.healthy is True and alive),
             weight=r.weight, active_sessions=r.active_sessions or 0,
-            max_sessions=r.max_sessions, load_avg=r.load_avg,
+            max_sessions=r.max_sessions, load_avg=r.load_avg, cpu_count=r.cpu_count,
             mem_available_mb=r.mem_available_mb,
             engines=parse_engines_info(r.engines),
             platforms=parse_platforms_info(r.platforms)))
