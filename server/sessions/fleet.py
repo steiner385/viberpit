@@ -28,6 +28,10 @@ from server.sessions.host_platforms import LINUX_ONLY, platform_dispatchable
 
 # Free memory at or above this is "plenty" — more does not score higher.
 _MEM_SATURATION_MB = 4096
+# Free session slots at or above this are "plenty". Headroom is a slot COUNT, not the
+# free fraction: as a fraction a 12-slot host with 11 free tied a 6-slot host with 5
+# free, so a host was penalised for having a big cap (2026-12-16 placement report).
+_HEADROOM_SATURATION_SLOTS = 6
 # Score weights; they sum to 1.0 so a host's base score is bounded by its weight.
 _W_HEADROOM, _W_MEM, _W_LOAD = 0.5, 0.3, 0.2
 # Used when a probe returned no value for a metric. Deliberately mid-range: an
@@ -50,6 +54,10 @@ class HostCandidate:
     max_sessions: int | None
     load_avg: float | None
     mem_available_mb: int | None
+    #: CPUs the runner's daemon may run on (``/info.cpuCount``). ``load_avg`` is the raw
+    #: 1-minute run queue, so it is divided by this before scoring; None (a runner that
+    #: predates the field) scores the raw value, exactly as before.
+    cpu_count: int | None = None
     #: What this runner last advertised it can run. Defaults to the Claude-only
     #: compatibility map so every existing construction site — and every legacy
     #: runner — keeps its current meaning without restating it.
@@ -103,15 +111,19 @@ def _dispatchable(c: HostCandidate, *, ignore_capacity: bool = False) -> bool:
 def score_host(c: HostCandidate) -> float:
     """Higher is better. Only meaningful for dispatchable candidates."""
     if c.max_sessions:
-        headroom = max(0, c.max_sessions - c.active_sessions) / c.max_sessions
+        free = max(0, c.max_sessions - c.active_sessions)
+        headroom = min(1.0, free / _HEADROOM_SATURATION_SLOTS)
     else:
         headroom = 1.0
 
     mem = (_UNKNOWN_METRIC if c.mem_available_mb is None
            else min(1.0, c.mem_available_mb / _MEM_SATURATION_MB))
 
-    load = (_UNKNOWN_METRIC if c.load_avg is None
-            else 1.0 / (1.0 + max(0.0, c.load_avg)))
+    if c.load_avg is None:
+        load = _UNKNOWN_METRIC
+    else:
+        per_core = max(0.0, c.load_avg) / (c.cpu_count if c.cpu_count and c.cpu_count > 0 else 1)
+        load = 1.0 / (1.0 + per_core)
 
     return c.weight * (_W_HEADROOM * headroom + _W_MEM * mem + _W_LOAD * load)
 

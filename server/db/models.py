@@ -1688,6 +1688,8 @@ class Host(Base):
     sha: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
     protocol: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     load_avg: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
+    # `/info.cpuCount`: the ranker scores load_avg per core. NULL = runner predates it.
+    cpu_count: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     mem_available_mb: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     active_sessions: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     # Fresh `git rev-parse --short HEAD` of the daemon's checkout (reported as

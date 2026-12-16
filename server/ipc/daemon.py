@@ -568,6 +568,16 @@ async def _owned_active_count(orch) -> int:
         return 0
 
 
+def _usable_cpu_count() -> int | None:
+    """CPUs this process may run on — the denominator for ``loadAvg``. Affinity, not
+    the machine total, so a cpuset-confined daemon is not credited with cores it
+    cannot use. None when neither source answers."""
+    try:
+        return len(os.sched_getaffinity(0)) or None
+    except (AttributeError, OSError):
+        return os.cpu_count()
+
+
 def _capacity_snapshot(active_sessions: int) -> dict:
     """Capacity fields for /info. Every value degrades to None, never raises."""
     try:
@@ -576,6 +586,7 @@ def _capacity_snapshot(active_sessions: int) -> dict:
         load = None
     return {
         "loadAvg": load,
+        "cpuCount": _usable_cpu_count(),
         "memAvailableMb": _read_mem_available_mb(),
         "activeSessions": active_sessions,
     }

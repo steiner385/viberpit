@@ -124,6 +124,7 @@ async def probe_host(name: str, endpoint: str, *, fetch: Fetch,
         engines = _engines_snapshot(info)
         metrics = dict(sha=info.get("sha"), checkout_sha=info.get("checkoutSha"),
                        protocol=daemon_proto, load_avg=info.get("loadAvg"),
+                       cpu_count=info.get("cpuCount"),
                        mem_available_mb=info.get("memAvailableMb"),
                        active_sessions=info.get("activeSessions"),
                        engines=engines, platforms=_platforms_snapshot(info),

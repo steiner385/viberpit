@@ -27,7 +27,7 @@ def test_successful_probe_records_health_and_capacity(tmp_path):
     from server.sessions.host_probe import probe_all
 
     async def fake_fetch(endpoint):
-        return {"sha": "abc1234", "protocol": 1, "loadAvg": 1.5,
+        return {"sha": "abc1234", "protocol": 1, "loadAvg": 1.5, "cpuCount": 16,
                 "memAvailableMb": 2048, "activeSessions": 4}
 
     async def run():
@@ -43,6 +43,7 @@ def test_successful_probe_records_health_and_capacity(tmp_path):
     assert row.healthy is True
     assert row.sha == "abc1234"
     assert row.load_avg == 1.5
+    assert row.cpu_count == 16
     assert row.mem_available_mb == 2048
     assert row.active_sessions == 4
     assert row.last_error is None
