@@ -78,6 +78,7 @@ export function SessionComposer({ rt, contextProvider, hideSessionControls = fal
         onInterruptAndPrompt={onInterruptAndPrompt}
         queued={rt.state.queued}
         onCancelQueued={rt.onCancelQueued}
+        onSendQueuedNow={rt.onSendQueuedNow}
         chatArmed={rt.chatArmed}
         commands={rt.commands}
         onCommand={rt.onCommand}

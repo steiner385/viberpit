@@ -238,7 +238,7 @@ _PER_SESSION: frozenset[str] = frozenset({
     # ``send_prompt`` is NOT here: it is an explicit method that pushes the prompt's
     # attachments to the owning host first, then routes through _make_per_session.
     "get_session", "ensure_driver", "session_queue_move",
-    "session_queue_cancel", "start_queued_now", "cancel_queued", "archive_session", "permanent_delete",
+    "session_queue_cancel", "start_queued_now", "cancel_queued", "send_queued_now", "archive_session", "permanent_delete",
     # FR-404: the kept-row / stuck state of a permanent delete lives in memory on the
     # host that could not remove the directory — the same host the delete routed to.
     # A missing row (host None) goes to the primary and reads None, i.e. the 404.
@@ -329,7 +329,7 @@ _MOVE_BLOCKED: frozenset[str] = frozenset({
     # the source's record (a worker forgets it) or race the target's import.
     "rename_session", "set_pr_autofix_paused", "set_auto_archive_opt_out",
     "set_auto_resume_opt_out", "snooze_session", "wake_session",
-    "dismiss_suspected_complete", "interrupt", "stop_subagent",
+    "dismiss_suspected_complete", "interrupt", "send_queued_now", "stop_subagent",
     # D-19: removing or recreating the worktree a move is carrying.
     "discard_worktree", "repair_worktree",
     # D-23: the toggle respawns the session a move is carrying.
@@ -340,7 +340,7 @@ _MOVE_BLOCKED: frozenset[str] = frozenset({
 # claim (a failed move, a dead edge's leftover, a host removed for good) can last
 # indefinitely, and a daemon-local automation may start a turn on the lease holder
 # meanwhile — refusing these then would leave that turn unstoppable (#3317).
-_SAGA_ONLY_BLOCKED: frozenset[str] = frozenset({"interrupt", "stop_subagent"})
+_SAGA_ONLY_BLOCKED: frozenset[str] = frozenset({"interrupt", "send_queued_now", "stop_subagent"})
 # A cached route whose host answers these with "no such session" is stale (the row
 # was restamped behind this edge's back, #1432): drop it, re-read the stamp, retry once.
 _NONE_MEANS_UNKNOWN: frozenset[str] = frozenset({"get_session", "ensure_driver"})

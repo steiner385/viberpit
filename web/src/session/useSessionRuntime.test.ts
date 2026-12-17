@@ -24,6 +24,7 @@ const mockAnswerQuestion = vi.fn()
 const mockPermissionResponse = vi.fn()
 const mockSetPermissionMode = vi.fn()
 const mockInterruptAndPrompt = vi.fn()
+const mockSendQueuedNow = vi.fn()
 const mockPrompt = vi.fn()
 let capturedSessionEventHandler: ((e: unknown) => void) | undefined
 let capturedErrorHandler: ((e: unknown) => void) | undefined
@@ -45,6 +46,7 @@ vi.mock('@/ws/client', async (importOriginal) => {
       setPermissionMode: mockSetPermissionMode,
       cancelQueued: vi.fn(),
       interruptAndPrompt: mockInterruptAndPrompt,
+      sendQueuedNow: mockSendQueuedNow,
       on: (event: string, handler: (e: unknown) => void) => {
         if (event === 'sessionEvent') capturedSessionEventHandler = handler
         if (event === 'error') capturedErrorHandler = handler
@@ -441,6 +443,16 @@ describe('useSessionRuntime — error frames are session-scoped', () => {
       .find((b) => b.kind === 'question' && b.questionId === 'q-refused')
     expect(q && q.kind === 'question' && q.live).toBe(true)
     expect(q && q.kind === 'question' && q.answered).toBeUndefined()
+  })
+})
+
+describe('useSessionRuntime.onSendQueuedNow', () => {
+  it('sends the queued index for this session as a sendQueuedNow control frame', () => {
+    mockSendQueuedNow.mockReset()
+    mockSendQueuedNow.mockReturnValue(true)
+    const { result } = renderHook(() => useSessionRuntime('sess-sqn'), { wrapper })
+    act(() => { result.current.onSendQueuedNow(2) })
+    expect(mockSendQueuedNow).toHaveBeenCalledExactlyOnceWith('sess-sqn', 2)
   })
 })
 

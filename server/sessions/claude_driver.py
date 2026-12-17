@@ -2450,6 +2450,27 @@ class ClaudeAgentDriver:
         await self._emit_status()
         return True
 
+    async def send_queued_now(self, index: int) -> bool:
+        """Interrupt-and-post for a prompt that is ALREADY queued: move it to the queue
+        head and stop the live turn, so it runs next with its own images, context and
+        origin. The rest of the queue keeps its order. False (nothing changed) when the
+        index is stale."""
+        if index < 0 or index >= len(self._queue):
+            return False
+        # Head first, interrupt second — the same ordering ``send_prompt(interrupt=True)``
+        # relies on: whatever drains the queue after the interrupt must find it there.
+        self._queue.insert(0, self._queue.pop(index))
+        if self._turn_live():
+            log.info("driver.send_queued_now: interrupt-and-post session=%s queue_depth=%d",
+                     self.session_id, len(self._queue))
+            await self.interrupt(keep_queue=True)
+            return True
+        # No turn to stop: a rewind hold or a dead stream is holding the queue, and its
+        # release (or the rebuilt driver) drains it from the new head.
+        self._emit(ev.QueueUpdate(self.queue_wire()))
+        await self._emit_status()
+        return True
+
     def _buffer_event(self, e) -> None:
         """Append e to the in-progress-turn buffer, coalescing consecutive same-block
         text/thinking deltas into one accumulated event (bounded by content, not count)."""

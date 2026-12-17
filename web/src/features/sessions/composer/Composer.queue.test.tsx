@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
 import { Composer } from './Composer'
 
@@ -17,5 +17,36 @@ describe('Composer queued strip', () => {
     expect(screen.getByText('analyze this')).toBeTruthy()
     const img = screen.getByAltText('s.png') as HTMLImageElement
     expect(img.src).toContain('/api/attachments/a')
+  })
+
+  const queued = [{ text: 'first queued', images: [] }, { text: 'second queued', images: [] }]
+  const sendNow = { name: 'Send queued prompt now (interrupt the current turn)' }
+
+  it('Send now on a queued card sends that card, by its index', () => {
+    const onSendQueuedNow = vi.fn()
+    const onCancelQueued = vi.fn()
+    render(<Composer
+      status={{ state: 'working', count: 2 }}
+      onPrompt={() => {}} onInterrupt={() => {}} queued={queued}
+      onCancelQueued={onCancelQueued} onSendQueuedNow={onSendQueuedNow}
+    />)
+    const buttons = screen.getAllByRole('button', sendNow)
+    expect(buttons).toHaveLength(2)
+    fireEvent.click(buttons[1])
+    expect(onSendQueuedNow).toHaveBeenCalledExactlyOnceWith(1)
+    expect(onCancelQueued).not.toHaveBeenCalled()
+  })
+
+  it('offers no Send now with no turn to interrupt, or without the handler', () => {
+    const { rerender } = render(<Composer
+      status={{ state: 'idle', count: 2 }}
+      onPrompt={() => {}} onInterrupt={() => {}} queued={queued} onSendQueuedNow={() => {}}
+    />)
+    expect(screen.queryByRole('button', sendNow)).toBeNull()
+    rerender(<Composer
+      status={{ state: 'working', count: 2 }}
+      onPrompt={() => {}} onInterrupt={() => {}} queued={queued}
+    />)
+    expect(screen.queryByRole('button', sendNow)).toBeNull()
   })
 })

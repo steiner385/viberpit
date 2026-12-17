@@ -407,7 +407,7 @@ def register_orchestrator_rpc(app, orch) -> None:
         "snooze_session", "wake_session",
         "stop_subagent",
         "set_permission_mode", "set_model_for_session",
-        "cancel_queued", "resolve_permission", "answer_question",
+        "cancel_queued", "send_queued_now", "resolve_permission", "answer_question",
         "resolve_transcript_path", "transcript_search_text",
         # D-11 in-session search: {hits, truncated, totalTurns} of JSON scalars, from
         # the replay on the owning daemon. An unknown session raises KeyError.

@@ -708,6 +708,29 @@ async def test_interrupt_and_post_runs_the_new_prompt_ahead_of_the_queue(harness
 
 
 @pytest.mark.asyncio
+async def test_send_queued_now_interrupts_and_runs_that_queued_prompt(harness):
+    """The queued card's Send now: the chosen queued prompt runs next, the rest wait."""
+    driver = await harness.boot()
+    await harness.run_turn("first")
+    harness.server.rule(
+        schema.METHOD_TURN_STEER, error={"code": -32600, "message": "nope"}
+    )
+    await driver.send_prompt("a")
+    await driver.send_prompt("b")
+    await harness.settle()
+    assert driver.queued() == ["a", "b"]
+
+    assert await driver.send_queued_now(1) is True
+    await harness.settle()
+
+    starts = harness.frames(schema.METHOD_TURN_START)
+    assert len(starts) == 2
+    assert starts[1]["params"]["input"] == [{"type": "text", "text": "b"}]
+    assert driver.queued() == ["a"]
+    assert await driver.send_queued_now(3) is False
+
+
+@pytest.mark.asyncio
 async def test_a_late_completion_for_an_interrupted_turn_never_ends_the_next_one(
     harness,
 ):

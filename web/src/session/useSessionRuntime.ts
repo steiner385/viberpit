@@ -122,6 +122,8 @@ export interface SessionRuntime {
   onInterruptAndPrompt: (text: string, attachmentIds: AttachmentIds, replySource?: 'suggested', context?: PromptContext) => boolean
   onSetMode: (mode: string) => void
   onCancelQueued: (index: number) => void
+  /** Stop the live turn and run queued prompt `index` next (the queued card's Send now). */
+  onSendQueuedNow: (index: number) => void
   commands: Command[]
   commandResult: CommandResultView | null
   onCommand: (name: string, args: string) => void
@@ -160,6 +162,7 @@ export function useSessionRuntime(
     answerQuestion,
     setPermissionMode,
     cancelQueued,
+    sendQueuedNow,
     command,
     activity,
   } = useSessionSocket(channel)
@@ -502,6 +505,14 @@ export function useSessionRuntime(
     (index: number) => cancelQueued(sessionId, index),
     [sessionId, cancelQueued],
   )
+  const onSendQueuedNow = useCallback(
+    (index: number) => {
+      // The server's interrupt denies any parked question, so disarm chat to match.
+      // Not `_trackSentPrompt`: the prompt was tracked when it was first sent.
+      if (sendQueuedNow(sessionId, index)) setArmedQuestionId(null)
+    },
+    [sessionId, sendQueuedNow],
+  )
   const onCommand = useCallback((name: string, args: string) => command(sessionId, name, args), [sessionId, command])
   const onActivity = useCallback(() => { activity?.(sessionId) }, [sessionId, activity])
   const dismissCommandResult = useCallback(() => setCommandResult(null), [])
@@ -727,6 +738,7 @@ export function useSessionRuntime(
     onInterruptAndPrompt,
     onSetMode,
     onCancelQueued,
+    onSendQueuedNow,
     commands,
     commandResult,
     onCommand,

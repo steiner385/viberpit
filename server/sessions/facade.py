@@ -165,6 +165,7 @@ class InProcessOrchestratorAdapter:
     async def set_permission_mode(self, *a, **k): return await _maybe_await(self._orch.set_permission_mode(*a, **k))
     async def set_model_for_session(self, *a, **k): return await _maybe_await(self._orch.set_model_for_session(*a, **k))
     async def cancel_queued(self, *a, **k): return await _maybe_await(self._orch.cancel_queued(*a, **k))
+    async def send_queued_now(self, *a, **k): return await _maybe_await(self._orch.send_queued_now(*a, **k))
     async def session_queue_move(self, *a, **k): return await _maybe_await(self._orch.session_queue_move(*a, **k))
     async def session_queue_cancel(self, *a, **k): return await _maybe_await(self._orch.session_queue_cancel(*a, **k))
     async def session_queue_positions(self, *a, **k): return await _maybe_await(self._orch.session_queue_positions(*a, **k))

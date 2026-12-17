@@ -1439,6 +1439,9 @@ class RemoteOrchestrator:
     async def cancel_queued(self, session_id, index):
         return await self._client.call("cancel_queued", session_id=session_id, index=index)
 
+    async def send_queued_now(self, session_id, index):
+        return await self._client.call("send_queued_now", session_id=session_id, index=index)
+
     async def resolve_permission(self, session_id, perm_id, decision, identity,
                                  message: str | None = None):
         # ``message`` only when set: an older daemon's handler has no such parameter.
