@@ -66,6 +66,7 @@ const CONTROL_METHODS: { name: string; call: (s: SessionSocket) => boolean; fram
   { name: 'command',            call: (s) => s.command('sess', 'clear', ''),                frameType: 'command' },
   // Interrupt-and-post is a CONTROL frame, not a buffered prompt: replayed late it
   // would kill whatever turn happens to be running then — same rule as interrupt.
+  { name: 'sendQueuedNow',      call: (s) => s.sendQueuedNow('sess', 0),                    frameType: 'sendQueuedNow' },
   { name: 'interruptAndPrompt', call: (s) => s.interruptAndPrompt('sess', 'now', []),      frameType: 'prompt' },
 ]
 

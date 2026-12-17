@@ -30455,6 +30455,14 @@ class SessionOrchestrator:
             return await d.cancel_queued(index)
         return False
 
+    async def send_queued_now(self, session_id, index: int) -> bool:
+        """The queued card's Send now: interrupt the live turn and run this queued
+        prompt next. Not ``start_queued_now``, which starts a queued SESSION."""
+        d = self._drivers.get(session_id)
+        if d:
+            return await d.send_queued_now(index)
+        return False
+
     def transcript_path(self, session_id) -> str | None:
         """Locate the Claude transcript `<config_dir>/projects/*/<engine_session_id>.jsonl`.
 

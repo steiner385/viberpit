@@ -2344,6 +2344,23 @@ class CodexAgentDriver:
         await self._emit_status()
         return True
 
+    async def send_queued_now(self, index: int) -> bool:
+        """Interrupt-and-post for a prompt that is ALREADY queued: move it to the queue
+        head and stop the live turn, so it runs next with its own images, context and
+        origin. The rest of the queue keeps its order. False (nothing changed) when the
+        index is stale."""
+        if index < 0 or index >= len(self._queue):
+            return False
+        # Head first, interrupt second — the same ordering ``send_prompt(interrupt=True)``
+        # relies on: whatever drains the queue after the interrupt must find it there.
+        self._queue.insert(0, self._queue.pop(index))
+        if self._turn_active:
+            await self.interrupt(keep_queue=True)
+            return True
+        self._emit(ev.QueueUpdate(self.queue_wire()))
+        await self._emit_status()
+        return True
+
     def answer_question(self, question_id: str, selected: list[str], identity: str,
                         mode: str = "option") -> bool:
         """Resolve a pending `request_user_input` question. Mirrors

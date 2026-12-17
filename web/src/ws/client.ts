@@ -507,6 +507,13 @@ export class SessionSocket {
     return this._sendControl({ type: 'cancelQueued', sessionId, index })
   }
 
+  /** "Interrupt and post" for a prompt already in the queue: stop the in-flight turn and
+   *  run queued item `index` next. The server moves its own entry, so images and context
+   *  survive (the wire queue carries neither attachment ids nor context). */
+  sendQueuedNow(sessionId: string, index: number): boolean {
+    return this._sendControl({ type: 'sendQueuedNow', sessionId, index })
+  }
+
   command(sessionId: string, name: string, args: string): boolean {
     return this._sendControl({ type: 'command', sessionId, name, args })
   }
@@ -1201,6 +1208,7 @@ export function useSessionSocket(channel: SocketChannel = 'route') {
   const answerQuestion      = useCallback((sessionId: string, questionId: string, selected: string[], mode: 'option' | 'freeform' | 'chat' = 'option') => socket.answerQuestion(sessionId, questionId, selected, mode), [socket])
   const setPermissionMode   = useCallback((sessionId: string, mode: string) => socket.setPermissionMode(sessionId, mode), [socket])
   const cancelQueued        = useCallback((sessionId: string, index: number) => socket.cancelQueued(sessionId, index), [socket])
+  const sendQueuedNow       = useCallback((sessionId: string, index: number) => socket.sendQueuedNow(sessionId, index), [socket])
   const command             = useCallback((sessionId: string, name: string, args: string) => socket.command(sessionId, name, args), [socket])
   const activity            = useCallback((sessionId: string) => socket.activity(sessionId), [socket])
 
@@ -1209,7 +1217,7 @@ export function useSessionSocket(channel: SocketChannel = 'route') {
 
   return {
     attach, detach, interrupt,
-    prompt, sendInterrupt, interruptAndPrompt, permissionResponse, answerQuestion, setPermissionMode, cancelQueued,
+    prompt, sendInterrupt, interruptAndPrompt, permissionResponse, answerQuestion, setPermissionMode, cancelQueued, sendQueuedNow,
     command, activity,
     on, off,
     connectionState,

@@ -31,6 +31,9 @@ interface Props {
   onInterruptAndPrompt?: (text: string, attachmentIds: string[], replySource?: 'suggested') => boolean
   queued?: QueuedItem[]
   onCancelQueued?: (index: number) => void
+  /** Stop the live turn and run queued item `index` next. Omitted, the queued cards
+   *  have no Send now button. */
+  onSendQueuedNow?: (index: number) => void
   chatArmed?: boolean
   commands?: Command[]
   onCommand?: (name: string, args: string) => void
@@ -91,7 +94,7 @@ export interface ComposerAttach {
   addShared: (text: string, attachments: DraftAttachment[]) => number
 }
 
-export function Composer({ status, onPrompt, onInterrupt, onInterruptAndPrompt, queued, onCancelQueued, chatArmed, commands = [], onCommand, autoFocusKey, suggestions, onRequestSuggestions, history = [], sessionId, onActivity, externalDraft, mentionSource, fileMentionSessionId, sessionComposer = false, attachRef, extraPlusEntries = [], returnedDraft = null, allowAttachments = true, insetBottom = true }: Props) {
+export function Composer({ status, onPrompt, onInterrupt, onInterruptAndPrompt, queued, onCancelQueued, onSendQueuedNow, chatArmed, commands = [], onCommand, autoFocusKey, suggestions, onRequestSuggestions, history = [], sessionId, onActivity, externalDraft, mentionSource, fileMentionSessionId, sessionComposer = false, attachRef, extraPlusEntries = [], returnedDraft = null, allowAttachments = true, insetBottom = true }: Props) {
   const { replies, statusText: repliesStatus } = useQuickReplies()
   const draft = useSessionDraft(sessionId)
   const [text, setText] = useState(draft.initial.text)
@@ -501,6 +504,21 @@ export function Composer({ status, onPrompt, onInterrupt, onInterruptAndPrompt, 
                   {item.text.length > 80 ? item.text.slice(0, 80) + '…' : item.text}
                 </span>
               </div>
+              {isWorking && onSendQueuedNow && (
+                <button
+                  type="button"
+                  aria-label="Send queued prompt now (interrupt the current turn)"
+                  title="Stop the current turn and send this now"
+                  onClick={() => onSendQueuedNow(index)}
+                  className={cn(
+                    'flex-shrink-0 rounded-md px-2 text-xs font-medium min-h-target',
+                    'text-warning hover:bg-warning/10',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning',
+                  )}
+                >
+                  Send now
+                </button>
+              )}
               <button
                 type="button"
                 aria-label="Cancel queued prompt"
