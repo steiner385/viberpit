@@ -1208,3 +1208,24 @@ async def test_persona_index_is_a_noop_when_seam_not_wired():
         list_feature_rows=list_rows, apply_feature_plan=apply_plan,
         now_utc=lambda: datetime(2026, 2, 1, tzinfo=timezone.utc))
     await loop.tick()  # must not raise
+
+
+@pytest.mark.asyncio
+async def test_unparseable_feature_doc_logs_nothing_at_warning_but_keeps_feed_event(caplog):
+    """#3808: a bad doc in a managed repo is content, not a ViberPit fault —
+    no record >= WARNING (error triage files those), feed event still fires."""
+    ctx = Ctx()
+    wm = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    view = _view(backfill_done=True, watermark=wm, sync_requested_at=wm)
+    pages = [_issue_page([], None, False), _pr_page([], None, False)]
+    docs = [("docs/product/features/a.md", _fdoc("a", "A")),
+            ("docs/product/features/bad.md", "---\nslug: bad\n")]
+
+    loop, _saved, _upserted, _applied = _loop(ctx, [view], pages, feature_docs=docs)
+    with caplog.at_level(logging.DEBUG, logger="server.automations.pm_sync"):
+        await loop.tick()
+
+    assert any(kw.get("kind") == "feature_doc_skipped" for _, _, kw in ctx.events)
+    assert [r for r in caplog.records
+            if r.name == "server.automations.pm_sync" and r.levelno >= logging.WARNING
+            and "doc" in r.getMessage()] == []

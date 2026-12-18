@@ -767,7 +767,7 @@ class PmSyncLoop:
                 continue
             except PersonaDocError as e:
                 log_event_throttled(log, self._bad_persona_doc_log, f"{view.repo}\0{path}\0{e}",
-                                    logging.WARNING, "pm_sync.bad_persona_doc",
+                                    logging.INFO, "pm_sync.bad_persona_doc",
                                     exc_info=True, repo=view.repo, path=path)
         rows = await self._list_persona_rows(view.project_id)
         plan = plan_persona_index(rows, docs)
@@ -813,7 +813,7 @@ class PmSyncLoop:
                 # broken doc its own fingerprint and its own filed issue — the
                 # #1874/#1635 fan-out. Keyed on the event, they are one.
                 log_event_throttled(log, self._bad_doc_log, f"{view.repo}\0{path}\0{e}",
-                                    logging.WARNING, "pm_sync.bad_feature_doc",
+                                    logging.INFO, "pm_sync.bad_feature_doc",
                                     exc_info=True, repo=view.repo, path=path)
                 skipped.append(f"{path}: {e}")
                 skipped_pairs.append((path, str(e)))
@@ -886,7 +886,7 @@ class PmSyncLoop:
                 # Structured for the same reason as bad_feature_doc above: the
                 # counts normalize to <n> but the repo does not, so a plain
                 # message files one issue per repo (#1902/#1903).
-                log_event(log, logging.WARNING, "pm_sync.feature_docs_skipped",
+                log_event(log, logging.INFO, "pm_sync.feature_docs_skipped",
                           repo=view.repo, skipped=len(skipped), of=total_read)
                 await self._ctx.emit(
                     "warn",
@@ -1017,7 +1017,7 @@ class PmSyncLoop:
             except ArtifactDocError as e:
                 log_event_throttled(
                     log, self._bad_artifact_doc_log, f"{view.repo}\0{art.repo_path}\0{e}",
-                    logging.WARNING, "pm_sync.bad_artifact_doc",
+                    logging.INFO, "pm_sync.bad_artifact_doc",
                     repo=view.repo, path=art.repo_path)
                 continue
             results.append(ArtifactFrontmatterResult(
