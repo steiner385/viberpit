@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from viberpit import paths as _paths
+from server.browsers.policy import CHROME_TOOL_PREFIX
 from server.mcp_spec import is_mcp_tool
 from server.permission_rules.patterns import (
     NEVER_RULED_TOOLS, is_protected_path, tool_path_arg, unwrap_shell, worktree_rel_path,
@@ -357,8 +358,11 @@ class PermissionRegistry:
         # project-`.mcp.json` server-trust gate is suppressed in sdk_factory via
         # enableAllProjectMcpServers — this only governs ViberPit's own per-tool card.)
         # ViberPit's own `mcp__ccswitch__*` tools are intercepted above and never
-        # reach this branch.
-        if tool.startswith("mcp__"):
+        # reach this branch.  Claude in Chrome's browser tools are the exception: they
+        # drive a real, logged-in browser, so they follow the session's permission mode
+        # (full-auto allows, auto allows unless denylisted, allowlist/interactive card or
+        # a standing rule) instead of the blanket trust.
+        if tool.startswith("mcp__") and not tool.startswith(CHROME_TOOL_PREFIX):
             return None, _resolved(True), True
         if mode == "auto" and tool not in denylist:
             # Auto-approve safe tools: approve anything not on the dangerous denylist.

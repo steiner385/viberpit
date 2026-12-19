@@ -8,6 +8,10 @@ from server.sessions.types import SessionRecord, is_assistant
 from viberpit.account_registry import PROVIDER_ANTHROPIC, UnknownAccountError
 from viberpit.accounts import provider_of
 
+#: Tool-name prefix of the Claude in Chrome MCP server (name confirmed by the spike). The
+#: permission registry exempts it from the blanket ``mcp__`` auto-allow.
+CHROME_TOOL_PREFIX = "mcp__claude-in-chrome__"
+
 
 def browser_eligible(rec: SessionRecord, *, enabled: bool | None = None) -> bool:
     """Flag on, UI-started (``origin`` NULL), Claude engine, Anthropic account, not the
