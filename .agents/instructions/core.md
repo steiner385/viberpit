@@ -219,9 +219,7 @@ does NOT close. Put `Fixes #N` in the PR body for a full fix, `Refs #N` for a pa
 
 ## Claude in Chrome
 
-Interactive Claude sessions can drive the owner's Chrome across accounts (`VIBERPIT_ENABLE_CLAUDE_IN_CHROME`, default off); details in
-`docs/product/features/claude-in-chrome.md`. `server/browsers/policy.py:browser_eligible` is THE predicate for who gets it (spawn flag and
-tool mount) — never re-derive it. `CHROME_TOOL_PREFIX` is the one carve-out from the blanket `mcp__` auto-allow in `permissions.py`.
+`server/browsers/policy.py:browser_eligible` is THE eligibility rule; see `docs/product/features/claude-in-chrome.md`.
 
 ## Copilot account type
 
