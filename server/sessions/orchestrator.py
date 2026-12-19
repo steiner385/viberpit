@@ -212,6 +212,7 @@ from server.sessions.types import (
 )
 from server.auth.identity import LEGACY_LAN_IDENTITY
 from server.sessions.usage_stall import is_usage_stalled
+from server.browsers.policy import browser_eligible
 from server.config import env_float
 from server.time_iso import iso_utc
 from server.usage.poller import UsagePoller
@@ -3331,9 +3332,17 @@ class SessionOrchestrator:
                 kw["enable_file_checkpointing"] = True
             # The prompt echo carries prompts typed in the Claude apps into the
             # transcript, so a Remote Control (slot) launch needs it whatever rewind says.
-            if (rewind or rc_env is not None) and "extra_args" in declared:
-                kw["extra_args"] = {**(fork_kw.get("extra_args") or {}),
-                                    "replay-user-messages": None}
+            if "extra_args" in declared:
+                merged = dict(kw.get("extra_args") or {})
+                if rewind or rc_env is not None:
+                    merged["replay-user-messages"] = None
+                # Claude in Chrome (server/browsers/policy.py): re-evaluated on every
+                # spawn, so resume / fork / daemon restart keep it and automations never gain it.
+                rec = getattr(self, "_records", {}).get(session_id)
+                if rec is not None and browser_eligible(rec):
+                    merged["chrome"] = None
+                if merged:
+                    kw["extra_args"] = merged
             overlay = getattr(self, "_overlays", {}).get(session_id)
             # `dict` and not merely "not None": every kind's overlay lands in the same
             # registry, and a Codex session's is a different type entirely

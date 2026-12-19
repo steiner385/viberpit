@@ -286,6 +286,8 @@ try:
         # Budget (s) for a fresh Xvfb to accept the cookie handshake; polling returns at once when ready.
         x11_ready_timeout_s: float = Field(default=10.0, alias="VIBERPIT_X11_READY_TIMEOUT_S")
         enable_copilot: bool = Field(default=False, alias="VIBERPIT_ENABLE_COPILOT")
+        # Claude in Chrome for eligible sessions (server/browsers/policy.py). Off = no `--chrome`.
+        claude_in_chrome_enabled: bool = Field(default=False, alias="VIBERPIT_ENABLE_CLAUDE_IN_CHROME")
         copilot_port_base: int = Field(default=4142, alias="VIBERPIT_COPILOT_PORT_BASE")
         copilot_port_count: int = Field(default=8, alias="VIBERPIT_COPILOT_PORT_COUNT")
         copilot_idle_grace_s: float = Field(default=300.0, alias="VIBERPIT_COPILOT_IDLE_GRACE_S")
@@ -775,6 +777,9 @@ except ImportError:  # pragma: no cover — fallback if pydantic-settings unavai
         )
         enable_copilot: bool = dataclasses.field(
             default_factory=lambda: os.environ.get("VIBERPIT_ENABLE_COPILOT", "false").lower() in ("1","true","yes","on")
+        )
+        claude_in_chrome_enabled: bool = dataclasses.field(
+            default_factory=lambda: os.environ.get("VIBERPIT_ENABLE_CLAUDE_IN_CHROME", "false").lower() in ("1","true","yes","on")
         )
         copilot_port_base: int = dataclasses.field(
             default_factory=lambda: int(os.environ.get("VIBERPIT_COPILOT_PORT_BASE", "4142"))

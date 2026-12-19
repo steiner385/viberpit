@@ -695,6 +695,12 @@ class AppSettings(Base):
     remote_machine_labels: Mapped[dict | None] = mapped_column(
         JSON(none_as_null=True), nullable=True, default=None)
 
+    # Claude in Chrome: the browser a session is routed to by default (Settings). Device id,
+    # owning account and a human label; all NULL = no preference. Nullable so init_db backfills.
+    preferred_browser_device_id: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    preferred_browser_account: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    preferred_browser_label: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+
 
 class SessionQueue(Base):
     """Ordering + deferred spawn parameters for status='queued' sessions.
