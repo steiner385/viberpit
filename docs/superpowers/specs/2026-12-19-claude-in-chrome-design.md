@@ -104,10 +104,12 @@ Owner also picked: "primary" means **one chosen browser** (by `deviceId`), not a
   The "not connected" text is a valid empty answer, not an error. Retry once after ~2 s when the
   first answer is "not connected" (observed race). Hard timeout ~30 s; process reaped with
   `cancel_and_reap`.
-- `BrowserDirectory` on the primary: refreshes all claude.ai accounts every
-  `VIBERPIT_BROWSER_PROBE_INTERVAL_S` (default 300) with bounded concurrency (2), plus an on-demand
-  `refresh()` for the session tool and the Settings page. Holds `{account: [Browser], probed_at}` in
-  memory — no new table (state is seconds-fresh and rebuildable).
+- `BrowserDirectory`, one per daemon (the `probe_mcp` precedent: orchestrator method + RPC): probes
+  all ready claude.ai accounts **on demand**, cached 60 s, with bounded concurrency (2); a forced
+  refresh is debounced to 10 s. The bridge is cloud-side, so any host's probe gives the same answer
+  and the fleet routes the call to one host. Held in memory — no new table (state is seconds-fresh
+  and rebuildable). (Revised during planning from a 5-minute background loop: nothing reads the
+  directory except `use_browser` and the Settings section, both of which can ask on demand.)
 - `Browser = {device_id, name, os_platform, connected_at, account}`. `isLocal` is ignored: it is
   relative to the probing host, not the session's.
 - API: `GET /api/browsers` (directory + preferred), `POST /api/browsers/refresh`. Same auth as other
@@ -147,7 +149,8 @@ handler calls, per the tool rule):
 
 ### 5. Observability
 
-- Health/status line: feature on/off, last probe time, browsers per account, probe errors.
+- The Settings Browser section shows feature on/off, last probe time, browsers per account and
+  per-account probe errors (from `GET /api/browsers`).
 - Audit `browser.use` with `{session, device_id, account, switched: bool, asked: bool}`.
 
 ## Decided by the owner
@@ -159,7 +162,7 @@ handler calls, per the tool rule):
 ## My calls (owner may override)
 
 - Default the flag off until the owner turns it on; claude.ai OAuth accounts only.
-- In-memory directory, 5-minute background probe, on-demand refresh.
+- In-memory directory, probed on demand with a 60 s cache.
 - Owner-editable nickname for browsers (extension names are generic).
 - Switch-after-turn with an automatic continue prompt.
 - Pin persists after a browser-driven switch.
