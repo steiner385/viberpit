@@ -337,7 +337,7 @@ def register_orchestrator_rpc(app, orch) -> None:
 
     # Methods whose return value is already JSON-safe (bool / None / str / list-of-dicts).
     _SIMPLE = [
-        "probe_mcp", "mcp_status_for", "reconnect_mcp_everywhere",
+        "probe_mcp", "list_browsers", "mcp_status_for", "reconnect_mcp_everywhere",
         # D-4 Changes pane: a camelCase dict of JSON scalars, computed on the daemon
         # that owns the session's worktree.
         "session_diff",

@@ -1900,6 +1900,11 @@ class RemoteOrchestrator:
         probe's own 33 s budget so the host's skipped list, not the transport, reports it."""
         return await self._client.call("probe_mcp", account=account, timeout=timeout)
 
+    @rpc_deadline
+    async def list_browsers(self, refresh: bool = False, *, timeout: float | None = 75.0):
+        """Browser directory on that host. The default exceeds a probe's worst case (~62 s)."""
+        return await self._client.call("list_browsers", refresh=refresh, timeout=timeout)
+
     async def live_session_load(self):
         return await self._client.call("live_session_load")
 

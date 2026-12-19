@@ -26622,6 +26622,45 @@ class SessionOrchestrator:
         out["skipped"] = not_ready + out["skipped"]
         return out
 
+    async def list_browsers(self, refresh: bool = False) -> dict:
+        """Connected Claude-in-Chrome browsers plus the stored preferred one.
+
+        Flag off: no probe, just the stored preference. ``preferred.online`` needs the
+        device in the snapshot AND its account still enabled in the account store.
+        """
+        from sqlalchemy import select as sa_select
+
+        from server.browsers.directory import get_directory
+        from server.config import get_settings
+        from viberpit import accounts as acct_store
+
+        from server.db.models import AppSettings
+        async with db_session() as db:
+            row = (await db.execute(
+                sa_select(AppSettings).where(AppSettings.id == "singleton")
+            )).scalar_one_or_none()
+            pref: dict[str, Any] | None = None
+            if row is not None and row.preferred_browser_device_id:
+                pref = {"deviceId": row.preferred_browser_device_id,
+                        "account": row.preferred_browser_account,
+                        "label": row.preferred_browser_label, "online": False}
+        if not get_settings().claude_in_chrome_enabled:
+            return {"enabled": False, "probedAt": None, "browsers": [], "errors": {},
+                    "preferred": pref}
+        snap = await get_directory().snapshot(refresh=refresh)
+        if pref is not None:
+            enabled = {a["name"] for a in await account_store_io(acct_store.list_accounts)
+                       if a.get("enabled")}
+            pref["online"] = (snap.find(str(pref["deviceId"])) is not None
+                              and pref["account"] in enabled)
+        return {
+            "enabled": True,
+            "probedAt": snap.probed_at.isoformat() if snap.probed_at else None,
+            "browsers": [b.to_json() for b in snap.browsers()],
+            "errors": {a: r.error for a, r in snap.results.items() if r.error},
+            "preferred": pref,
+        }
+
     def live_session_load(self) -> dict[str, float]:
         """Weighted count of live sessions per account, for load-aware selection.
 

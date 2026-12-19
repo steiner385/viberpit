@@ -305,6 +305,7 @@ _DEADLINE_CAPABLE_RPCS = frozenset({
     "latest_suggestions_many",
     "latest_summary",
     "latest_summary_many",
+    "list_browsers",
     "prs_for",
     "probe_mcp",
     "prs_for_many",

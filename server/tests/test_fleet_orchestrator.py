@@ -757,6 +757,9 @@ def test_every_remote_method_is_classified():
         # EDGE-LOCAL service — the pointer row and the docs are shared-DB/GitHub
         # truth, so a fan-out would repeat every GitHub write once per host.
         "pm_map_changes",
+        # Claude-in-Chrome browser directory: the bridge is cloud-side, so one probe on the
+        # primary suffices — merging per host would only repeat it.
+        "list_browsers",
     }
     public = {n for n, _ in inspect.getmembers(RemoteOrchestrator, callable)
               if not n.startswith("_")}
@@ -971,6 +974,9 @@ def test_api_orchestrator_reads_are_all_classified():
         # Remote sessions: primary-only — see the GLOBAL-set comment in the sibling test.
         "remote_session_prompt", "remote_session_answer",
         "remote_session_archive", "remote_session_delete",
+        # Claude-in-Chrome browser directory: the bridge is cloud-side, so one probe on the
+        # primary suffices — merging per host would only repeat it.
+        "list_browsers",
     }
     EXPLICIT = {"create_session", "send_prompt", "list_sessions", "codex_account_status",
                 "codex_invalidate_credentials", "automation_statuses",
