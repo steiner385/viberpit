@@ -1359,7 +1359,7 @@ def test_http_fork_is_201_with_session_id_and_prefill() -> None:
     rid = str(uuid.uuid4())
 
     async def fake(self, session_id, *, at_turn_id, mode, request_id, prefill=None,
-                   identity="system"):
+                   identity="system", launched_by_human=False):
         assert (session_id, at_turn_id, mode, request_id, identity) == (
             SID, "t1", "message", rid, "testuser@example.com")
         return {"sessionId": "child", "prefill": prefill}

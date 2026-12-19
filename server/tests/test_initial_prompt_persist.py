@@ -42,7 +42,8 @@ def _seed_account(name: str) -> None:
         write_json_secure(paths.shared_mcp_path(), {})
 
 
-def _run_create(tmp_path, *, initial_prompt, origin=None, origin_ref=None):
+def _run_create(tmp_path, *, initial_prompt, origin=None, origin_ref=None,
+                column="initial_prompt", **create_kw):
     """Create one session; return the initial_prompt value read back from the DB row."""
     store_home = tmp_path / "store"; store_home.mkdir()
     shared_base = tmp_path / "dot-claude"; shared_base.mkdir()
@@ -81,12 +82,13 @@ def _run_create(tmp_path, *, initial_prompt, origin=None, origin_ref=None):
                     initial_prompt=initial_prompt,
                     origin=origin,
                     origin_ref=origin_ref,
+                    **create_kw,
                 )
                 async with db_session() as db:
                     row = (await db.execute(
                         select(DbSession).where(DbSession.id == rec.id)
                     )).scalar_one()
-                return row.initial_prompt
+                return getattr(row, column)
             finally:
                 await orch.stop()
 
@@ -190,3 +192,12 @@ def test_load_archived_rows_initial_prompt_null_when_absent():
 
     rows = asyncio.run(aa.load_archived_rows(FakeFactory()))
     assert rows[0]["initial_prompt"] is None
+
+
+def test_create_session_persists_launched_by_human_only_when_asked(tmp_path, tmp_path_factory):
+    tmp_path_b = tmp_path_factory.mktemp("b")
+    """The Claude in Chrome eligibility marker lands on the row only when passed."""
+    assert _run_create(tmp_path, initial_prompt=None, column="launched_by_human",
+                       launched_by_human=True) is True
+    assert _run_create(tmp_path_b, initial_prompt=None,
+                       column="launched_by_human") is None

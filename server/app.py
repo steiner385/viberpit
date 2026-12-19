@@ -49,6 +49,7 @@ from server.api.kiosk import router as kiosk_router
 from server.api.config import router as config_router
 from server.api.repos import router as github_router
 from server.api.settings import router as settings_router
+from server.api.browsers import router as browsers_router
 from server.api.quick_replies import router as quick_replies_router
 from server.api import models as api_models
 from server.api.deploy import router as deploy_router
@@ -1194,6 +1195,7 @@ def create_app(
     app.include_router(well_known_router)
     app.include_router(github_router)
     app.include_router(settings_router)
+    app.include_router(browsers_router)
     app.include_router(quick_replies_router)
     from server.api.fleet import router as fleet_router
     app.include_router(fleet_router)

@@ -51,7 +51,9 @@ def test_session_tool_specs_declares_all_nine_unconditionally():
     `signalling_tools` and the child-sessions switch. `share_artifact` is the
     eleventh, mounted unconditionally with the signalling tools. `reply_to_child`
     (#2911) rides with `dispatch_session`. `request_draft_ready` (the draft-PR
-    guard's user-approved path) rides with the roadmap mutations."""
+    guard's user-approved path) rides with the roadmap mutations. `use_browser` and
+    `confirm_browser_switch` (Claude in Chrome) are mounted only for a `browser_eligible`
+    session."""
     assert set(SESSION_TOOL_SPECS) == {"session_context", "report_feedback",
                                        "mark_complete", "mark_no_pr", "hand_back",
                                        "set_hold", "propose_decision", "request_model",
@@ -61,7 +63,8 @@ def test_session_tool_specs_declares_all_nine_unconditionally():
                                        "roadmap_hold", "roadmap_advance",
                                        "roadmap_milestones", "roadmap_milestone_tick",
                                        "roadmap_milestone_advance", "roadmap_milestone_note",
-                                       "request_draft_ready", "request_unverified_deploy"}
+                                       "request_draft_ready", "request_unverified_deploy",
+                                       "use_browser", "confirm_browser_switch"}
 
 
 def test_signalling_tools_are_absent_when_the_engine_cannot_keep_them():

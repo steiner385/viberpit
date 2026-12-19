@@ -140,6 +140,7 @@ class SessionRecord:
     # daemon restart rebuilds the driver, which re-applies `model` anyway.
     model_unapplied: bool = False
     account_pinned: bool = False      # user pinned the account (skips usage-ceiling rotation)
+    launched_by_human: bool | None = None   # a person launched it (Claude in Chrome eligibility marker)
     active_goal: str | None = None    # active /goal condition; None = no goal
     inferred_goal: str | None = None  # LLM-inferred goal (middle effective_goal tier)
     # The dispatch prompt, mirroring DB Session.initial_prompt. The completion bar and
@@ -432,6 +433,7 @@ class SessionRecord:
             "pendingModelRequestedBy": self.pending_model_requested_by,
             "modelPending": self.model_pending,
             "accountPinned": self.account_pinned,
+            "launchedByHuman": self.launched_by_human,
             "activeGoal": self.active_goal,
             "inferredGoal": self.inferred_goal,
             "autopilotPaused": self.autopilot_paused,
@@ -528,6 +530,7 @@ class SessionRecord:
             pending_model_requested_by=d.get("pendingModelRequestedBy"),
             model_pending=bool(d.get("modelPending", False)),
             account_pinned=d.get("accountPinned", False),
+            launched_by_human=d.get("launchedByHuman"),
             active_goal=d.get("activeGoal"),
             inferred_goal=d.get("inferredGoal"),
             autopilot_paused=bool(d.get("autopilotPaused", False)),

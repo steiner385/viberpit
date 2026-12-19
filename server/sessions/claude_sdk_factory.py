@@ -15,7 +15,7 @@ from .railway_deploy_guard import HOOK_MATCHER as RAILWAY_MATCHER, railway_deplo
 from .permissions import to_sdk_permission_mode
 
 
-def _build_append_string(platform_guide: str | None = None) -> str:
+def _build_append_string(platform_guide: str | None = None, *, browser: bool = False) -> str:
     """This engine's system-prompt append, through the shared ``session_instructions``
     (session tools spec §9), which the Codex driver's fresh ``thread/start`` calls for
     the same purpose.
@@ -31,6 +31,9 @@ def _build_append_string(platform_guide: str | None = None) -> str:
     the Codex call read its own capability instead of a literal ``False``: the flag on
     its own says only that SOME overlay is mounted, not that it is the kind a
     signalling-tools paragraph could truthfully describe.
+
+    ``browser``: this spawn carries ``--chrome`` — the orchestrator adds it from the same
+    ``browser_eligible`` answer that mounted `use_browser` — so the paragraph names it.
     """
     from server.config import get_settings
     from server.sessions.claude_driver import ClaudeAgentDriver
@@ -42,6 +45,7 @@ def _build_append_string(platform_guide: str | None = None) -> str:
                           and ClaudeAgentDriver.capabilities.durable_tool_surface),
         self_model_switch=cfg.self_model_switch_enabled,
         child_sessions=cfg.child_sessions_enabled,
+        browser=browser,
         platform_guide=platform_guide)
 
 # Inline flag-settings payload (--settings layer, highest priority).  Auto-approves any
@@ -218,7 +222,8 @@ async def real_sdk_factory(cwd, config_dir, can_use_tool, mode, resume, extra_en
         system_prompt={
             "type": "preset",
             "preset": "claude_code",
-            "append": _build_append_string(platform_guide),
+            "append": _build_append_string(platform_guide,
+                                           browser="chrome" in (extra_args or {})),
         },
         **(await asyncio.to_thread(_cli_path_kwargs)),
     )

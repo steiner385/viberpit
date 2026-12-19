@@ -89,6 +89,10 @@ _BLURBS: dict[str, str] = {
     "snooze": ("the work is waiting on a distant event (a merge, a deploy soak, a date) "
                "and there is nothing to do until then: sleep until a time, then end the "
                "turn with no other signal; a prompt wakes you."),
+    "use_browser": ("you need a Chrome browser (Claude in Chrome): call it before any "
+                    "browser tool; it picks the browser or tells you to ask the user."),
+    "confirm_browser_switch": ("use_browser answered `confirm`: asks the user, on a card, to "
+                               "move this session to that browser's account."),
     "request_model": "you want to run the rest of the work on a different model tier.",
     "dispatch_session": "you need a linked child session the user can steer independently.",
     "reply_to_child": ("a child session handed back or stopped and you can answer, "
@@ -110,7 +114,7 @@ _THREE_WAYS_LINE = (
 
 
 def _session_tools_instruction(*, signalling_tools: bool, self_model_switch: bool,
-                               child_sessions: bool = False) -> str:
+                               child_sessions: bool = False, browser: bool = False) -> str:
     """The paragraph naming exactly the tools THIS session was mounted with.
 
     Built from ``registry.mounted_names`` — THE predicate ``build_session_tools`` and
@@ -120,7 +124,7 @@ def _session_tools_instruction(*, signalling_tools: bool, self_model_switch: boo
     """
     names = mounted_names(signalling_tools=signalling_tools,
                           self_model_switch=self_model_switch,
-                          child_sessions=child_sessions)
+                          child_sessions=child_sessions, browser=browser)
     lines = "\n".join(f"`{name}`: {_BLURBS[name]}" for name in names)
     tail = f"\n{_THREE_WAYS_LINE}" if signalling_tools else ""
     return (
@@ -132,6 +136,7 @@ def _session_tools_instruction(*, signalling_tools: bool, self_model_switch: boo
 
 def session_instructions(*, session_tools: bool, signalling_tools: bool,
                          self_model_switch: bool, child_sessions: bool = False,
+                         browser: bool = False,
                          platform_guide: str | None = None) -> str:
     """THE one composition of "engine instructions + session-tools paragraph", called by
     both engines: ``claude_sdk_factory._build_append_string`` (the SDK's system-prompt
@@ -152,6 +157,9 @@ def session_instructions(*, session_tools: bool, signalling_tools: bool,
 
     Every path also receives the same problem-solving policy, even with tools off.
 
+    *browser*: the session is ``browser_eligible`` (Claude in Chrome), so `use_browser`
+    is mounted; only the Claude path passes it, read off the spawn's ``--chrome`` flag.
+
     *platform_guide* (``platform_guide.load_platform_guide``): the per-platform guide of
     a platform-routed session, appended LAST. Only the Claude path passes it; Codex
     never gets platform work.
@@ -167,7 +175,7 @@ def session_instructions(*, session_tools: bool, signalling_tools: bool,
     else:
         tools_paragraph = _session_tools_instruction(
             signalling_tools=signalling_tools, self_model_switch=self_model_switch,
-            child_sessions=child_sessions)
+            child_sessions=child_sessions, browser=browser)
         instructions = tools_paragraph if signalling_tools else (
             f"{marker_instructions(self_model_switch=self_model_switch)}\n\n{tools_paragraph}")
     out = f"{instructions}\n\n{FOLLOW_THROUGH_INSTRUCTION}"

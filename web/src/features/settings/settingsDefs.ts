@@ -2,7 +2,7 @@ import { lazy, type ComponentType } from 'react'
 import {
   SlidersHorizontal, Palette, Bell, Play, Bookmark, FileText, ShieldCheck, ListChecks,
   Users, Server, Puzzle, Sparkles, SquareTerminal, Plug, Webhook, Camera, Info,
-  Rocket, Gauge, Equal, Send, Route, Brain, Type, Tv, KeyRound,
+  Rocket, Gauge, Globe, Equal, Send, Route, Brain, Type, Tv, KeyRound,
   type LucideIcon,
 } from 'lucide-react'
 import type { SettingsScope } from './scope'
@@ -27,6 +27,7 @@ import { PermissionRulesSection } from './sections/PermissionRulesSection'
 import { SkillsSection } from './sections/SkillsSection'
 import { CommandsSection } from './sections/CommandsSection'
 import { McpSection } from './sections/McpSection'
+import { BrowserSection } from './sections/BrowserSection'
 import { DisplayLinksSection } from './sections/DisplayLinksSection'
 import { SecuritySection } from './sections/SecuritySection'
 
@@ -81,6 +82,7 @@ const PAGE: Record<SettingsSectionId, SettingsPageFields> = {
   displays:      { icon: Tv, scope: 'server',  component: DisplayLinksSection, layout: 'wide' },
   security:      { icon: KeyRound, scope: 'server', component: SecuritySection, layout: 'wide' },
   sessions:      { icon: Play, scope: 'server',  component: SessionDefaultsSection, ownsChassis: true },
+  browser:       { icon: Globe, scope: 'server',  component: BrowserSection },
   presets:       { icon: Bookmark, scope: 'server',  component: PresetsSection, layout: 'wide' },
   templates:     { icon: FileText, scope: 'server',  component: TemplatesSection, layout: 'wide' },
   profiles:      { icon: ShieldCheck, scope: 'server',  component: PermissionProfilesSection, layout: 'wide' },

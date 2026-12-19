@@ -277,6 +277,7 @@ class InProcessOrchestratorAdapter:
     async def mcp_toggle(self, *a, **k): return await _maybe_await(self._orch.mcp_toggle(*a, **k))
     async def reconnect_mcp_everywhere(self, *a, **k): return await _maybe_await(self._orch.reconnect_mcp_everywhere(*a, **k))
     async def probe_mcp(self, *a, **k): return await _maybe_await(self._orch.probe_mcp(*a, **k))
+    async def list_browsers(self, *a, **k): return await _maybe_await(self._orch.list_browsers(*a, **k))
     async def live_session_load(self): return await _maybe_await(self._orch.live_session_load())
     async def live_session_counts(self): return await _maybe_await(self._orch.live_session_counts())
     def pr_for(self, repo, branch): return self._orch.pr_for(repo, branch)

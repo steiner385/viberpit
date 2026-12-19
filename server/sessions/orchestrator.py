@@ -212,6 +212,8 @@ from server.sessions.types import (
 )
 from server.auth.identity import LEGACY_LAN_IDENTITY
 from server.sessions.usage_stall import is_usage_stalled
+from server.browsers.policy import browser_eligible
+from server.browsers.resolve import Resolution
 from server.config import env_float
 from server.time_iso import iso_utc
 from server.usage.poller import UsagePoller
@@ -275,6 +277,7 @@ _ACTIVE_STATUSES = frozenset({"in_progress", "working", "waiting_input", "conden
 # rehydrate()'s interrupted_by_restart flag (#434) covers those instead. "working"
 # is the legacy pre-crash spelling of an active turn (see rehydrate()).
 _REPLAY_STATUSES = _status_mod.MID_TURN_STATUSES | frozenset({"working"})
+_BROWSER_UNAVAILABLE = "Claude in Chrome is not available in this session."
 
 # The auth_stale backoff wait (_recover_auth_stale). A module seam so tests observe the
 # delays without sleeping them.
@@ -1576,6 +1579,10 @@ class SessionOrchestrator:
         from server.sessions.self_model_guards import SelfModelState  # noqa: F401
         self._self_model_state: dict[str, SelfModelState] = {}
         self._handled_model_requests: dict[str, str] = {}
+        # Claude in Chrome: session_id → the account a `use_browser` call asked to move
+        # to; last write wins, consumed once at the turn's end
+        # (_maybe_apply_browser_switch), dropped with the driver state.
+        self._pending_browser_switch: dict[str, str] = {}
         # Failure-driven recovery: quarantine + per-session rotation cap. Clock is
         # injectable for deterministic tests; production uses wall-clock time. The
         # recompose-attempt map distinguishes a first 401 (heal in place) from a
@@ -2751,6 +2758,8 @@ class SessionOrchestrator:
         # had tools still works; the reverse does not.
         registry = getattr(self, "_engine_registry", None)
         caps = registry.capabilities_for(selected) if registry is not None else None
+        # Claude in Chrome: THE predicate the spawn's --chrome flag also reads.
+        session_rec = getattr(self, "_records", {}).get(session_id)
         ctx = SessionToolContext(
             session_id=session_id, identity=identity, kind=kind, engine=selected.value,
             record=lambda: self._records.get(session_id), host=self_host_name(),
@@ -2780,7 +2789,12 @@ class SessionOrchestrator:
             unverified_deploy_granted=self._ready_grants(session_id).has_deploy,
             rename=functools.partial(self.rename_session, session_id),
             note_recheck=functools.partial(self._note_hand_back_recheck, session_id),
-            snooze=functools.partial(self.snooze_session, session_id, identity=identity))
+            snooze=functools.partial(self.snooze_session, session_id, identity=identity),
+            browser_tools=session_rec is not None and browser_eligible(session_rec),
+            use_browser=functools.partial(self.use_browser_for_session, session_id,
+                                          identity=identity),
+            confirm_browser_switch=functools.partial(
+                self.confirm_browser_switch_for_session, session_id, identity=identity))
         if selected is AgentEngine.CODEX:
             from server.sessions.tools.codex import CodexSessionTools
             self.register_overlay(session_id, CodexSessionTools.build(ctx))
@@ -3331,9 +3345,17 @@ class SessionOrchestrator:
                 kw["enable_file_checkpointing"] = True
             # The prompt echo carries prompts typed in the Claude apps into the
             # transcript, so a Remote Control (slot) launch needs it whatever rewind says.
-            if (rewind or rc_env is not None) and "extra_args" in declared:
-                kw["extra_args"] = {**(fork_kw.get("extra_args") or {}),
-                                    "replay-user-messages": None}
+            if "extra_args" in declared:
+                merged = dict(kw.get("extra_args") or {})
+                if rewind or rc_env is not None:
+                    merged["replay-user-messages"] = None
+                # Claude in Chrome (server/browsers/policy.py): re-evaluated on every
+                # spawn, so resume / fork / daemon restart keep it and automations never gain it.
+                session_rec = getattr(self, "_records", {}).get(session_id)
+                if session_rec is not None and browser_eligible(session_rec):
+                    merged["chrome"] = None
+                if merged:
+                    kw["extra_args"] = merged
             overlay = getattr(self, "_overlays", {}).get(session_id)
             # `dict` and not merely "not None": every kind's overlay lands in the same
             # registry, and a Codex session's is a different type entirely
@@ -5045,6 +5067,7 @@ class SessionOrchestrator:
         platform: str | None = None,
         initial_prompt_human: bool = False,
         sandbox: bool = False,
+        launched_by_human: bool = False,
     ) -> SessionRecord:
         """Pick an account, start an AgentDriver, persist a DB row, return a SessionRecord.
 
@@ -5195,6 +5218,7 @@ class SessionOrchestrator:
                     display_fallback_hint=display_fallback_hint,
                     parent_session_id=parent_session_id,
                     autopilot_paused=autopilot_paused,
+                    launched_by_human=launched_by_human,
                     auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                     model_reason=INHERITED_DEFAULT_REASON if gate_model != model else None,
                     platform=platform)
@@ -5224,6 +5248,7 @@ class SessionOrchestrator:
                     display_fallback_hint=display_fallback_hint,
                     parent_session_id=parent_session_id,
                     autopilot_paused=autopilot_paused,
+                    launched_by_human=launched_by_human,
                     auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                     queue_reason=queue_reason, platform=platform, sandbox=sandbox)
             try:
@@ -5239,6 +5264,7 @@ class SessionOrchestrator:
                     display_fallback_hint=display_fallback_hint,
                     parent_session_id=parent_session_id,
                     autopilot_paused=autopilot_paused,
+                    launched_by_human=launched_by_human,
                     auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                     platform=platform, sandbox=sandbox)
             except AllAccountsBusy as busy:
@@ -5266,6 +5292,7 @@ class SessionOrchestrator:
                     display_fallback_hint=display_fallback_hint,
                     parent_session_id=parent_session_id,
                     autopilot_paused=autopilot_paused,
+                    launched_by_human=launched_by_human,
                     auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                     queue_reason="account_limited", platform=platform, sandbox=sandbox)
 
@@ -5654,6 +5681,7 @@ class SessionOrchestrator:
                                reasoning_effort=None, kind=None, owner_identity=None,
                                engine=AgentEngine.CLAUDE_CODE,
                                autopilot_paused: bool = False,
+                               launched_by_human: bool = False,
                                auto_archive_opt_out_reason: str | None = None,
                                queue_reason: str = "global_cap",
                                replace_row: bool = False,
@@ -5710,6 +5738,7 @@ class SessionOrchestrator:
                 display_fallback_reason=display_fallback_reason,
                 display_target_host=display_target_host,
                 autopilot_paused=autopilot_paused or None,
+                launched_by_human=launched_by_human or None,
                 auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                 # D-23: a sandboxed parent's queued child is stamped now, so a deleted
                 # parent row cannot downgrade it before it starts.
@@ -5745,6 +5774,8 @@ class SessionOrchestrator:
         # written only when set so a governed-by-default entry replays on any daemon.
         if autopilot_paused:
             params["autopilot_paused"] = True
+        if launched_by_human:
+            params["launched_by_human"] = True
         if auto_archive_opt_out_reason is not None:
             params["auto_archive_opt_out_reason"] = auto_archive_opt_out_reason
         if parent_session_id is not None:
@@ -5777,6 +5808,7 @@ class SessionOrchestrator:
             display_target_host=display_target_host,
             permission_mode=permission_mode,
             autopilot_paused=autopilot_paused,
+            launched_by_human=launched_by_human,
             auto_archive_opt_out_reason=auto_archive_opt_out_reason)
         self._records[session_id] = rec
         log.info("session.queued id=%s priority=%d origin=%s",
@@ -5793,6 +5825,7 @@ class SessionOrchestrator:
                                  reasoning_effort=None, kind=None, owner_identity=None,
                                  engine=AgentEngine.CLAUDE_CODE,
                                  autopilot_paused: bool = False,
+                                 launched_by_human: bool = False,
                                  auto_archive_opt_out_reason: str | None = None,
                                  model_reason: str | None = None,
                                  platform: str | None = None) -> SessionRecord:
@@ -5839,6 +5872,7 @@ class SessionOrchestrator:
                 display_fallback_reason=display_fallback_reason,
                 display_target_host=display_target_host,
                 autopilot_paused=autopilot_paused or None,
+                launched_by_human=launched_by_human or None,
                 auto_archive_opt_out_reason=auto_archive_opt_out_reason))
             await record_audit(db, type="model_approval.requested", identity=identity,
                                detail={"session_id": session_id, "model": model,
@@ -5854,6 +5888,7 @@ class SessionOrchestrator:
             reasoning_effort=reasoning_effort, kind=kind,
             owner_identity=owner_identity, engine=selected_engine, parent_session_id=parent_session_id,
             autopilot_paused=autopilot_paused,
+            launched_by_human=launched_by_human,
             auto_archive_opt_out_reason=auto_archive_opt_out_reason)
         rec = SessionRecord(
             id=session_id, name=name, account=account or "", engine=selected_engine,
@@ -5870,6 +5905,7 @@ class SessionOrchestrator:
             display_target_host=display_target_host,
             permission_mode=permission_mode,
             autopilot_paused=autopilot_paused,
+            launched_by_human=launched_by_human,
             auto_archive_opt_out_reason=auto_archive_opt_out_reason)
         self._records[session_id] = rec
         log.info("session.pending_approval id=%s model=%s origin=%s",
@@ -6153,6 +6189,8 @@ class SessionOrchestrator:
             kwargs["parent_session_id"] = row.parent_session_id
         if getattr(row, "autopilot_paused", False):
             kwargs["autopilot_paused"] = True
+        if getattr(row, "launched_by_human", None) is True:
+            kwargs["launched_by_human"] = True
         if getattr(row, "auto_archive_opt_out_reason", None) is not None:
             kwargs["auto_archive_opt_out_reason"] = row.auto_archive_opt_out_reason
         return kwargs
@@ -6227,6 +6265,7 @@ class SessionOrchestrator:
                     display_fallback_reason=prior_fallback,
                     display_target_host=prior_target_host,
                     autopilot_paused=kwargs.get("autopilot_paused") or None,
+                    launched_by_human=kwargs.get("launched_by_human") or None,
                     auto_archive_opt_out_reason=kwargs.get("auto_archive_opt_out_reason")))
             restored = dict(kwargs)
             restored["model"] = model
@@ -6251,6 +6290,7 @@ class SessionOrchestrator:
                 display_target_host=prior_target_host,
                 permission_mode=kwargs.get("permission_mode") or "interactive",
                 autopilot_paused=bool(kwargs.get("autopilot_paused")),
+                launched_by_human=bool(kwargs.get("launched_by_human")) or None,
                 auto_archive_opt_out_reason=kwargs.get("auto_archive_opt_out_reason"))
         except Exception:
             # Never let the recovery path mask the real spawn error.
@@ -7292,6 +7332,7 @@ class SessionOrchestrator:
         display_target: str | None = None,
         display_fallback_hint: str | None = None,
         autopilot_paused: bool = False,
+        launched_by_human: bool = False,
         auto_archive_opt_out_reason: str | None = None,
         parent_session_id: str | None = None,
         fork_worktree: worktrees.ForkWorktreeInfo | None = None,
@@ -7509,6 +7550,7 @@ class SessionOrchestrator:
             # keeps a card-menu pause applied WHILE QUEUED from vanishing off the live
             # record when the slot frees (the row already has it; the record would not).
             autopilot_paused = autopilot_paused or bool(getattr(_prior, "autopilot_paused", False))
+            launched_by_human = launched_by_human or getattr(_prior, "launched_by_human", None) is True
             auto_archive_opt_out_reason = (
                 auto_archive_opt_out_reason
                 or getattr(_prior, "auto_archive_opt_out_reason", None))
@@ -7553,6 +7595,7 @@ class SessionOrchestrator:
                 id=session_id, name=name, account=account,
                 account_pinned=account_pinned,
                 autopilot_paused=autopilot_paused,
+                launched_by_human=launched_by_human or None,
                 # Set only by its toggle, which writes the row: carry the prior record's
                 # mirror so a queued → live hand-off doesn't blank the payload field.
                 pr_autofix_paused=bool(getattr(_prior, "pr_autofix_paused", False)),
@@ -7760,6 +7803,7 @@ class SessionOrchestrator:
                         display_fallback_reason=display_fallback_reason,
                         display_target_host=display_target_host,
                         autopilot_paused=autopilot_paused or None,
+                        launched_by_human=launched_by_human or None,
                         auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                         platform=platform,
                         sandbox=_pre_record.sandbox,
@@ -8089,6 +8133,7 @@ class SessionOrchestrator:
         self._turn_restart_at.pop(session_id, None)
         self._self_model_state.pop(session_id, None)
         self._handled_model_requests.pop(session_id, None)
+        getattr(self, "_pending_browser_switch", {}).pop(session_id, None)
         # The options overlay is per-DRIVER state: it holds a live in-process MCP
         # server (and, for an assistant, an AssistantApi whose httpx client the
         # caller's aclose() is about to shut down). Released here so all three
@@ -9192,6 +9237,7 @@ class SessionOrchestrator:
         # A "switch after this turn" model change is in force once the turn is over.
         self._settle_model_pending(session_id, status)
         self._maybe_handle_model_request(session_id, status)
+        self._maybe_apply_browser_switch(session_id, status)
         # A turn failure surfacing during teardown is our own shutdown dropping the
         # turn (deploy / watchdog restart / systemctl stop), not a real failure.
         # Persisting needs_attention here brands the session "Turn failed" across
@@ -22929,7 +22975,8 @@ class SessionOrchestrator:
 
     async def fork_session(self, session_id: str, *, at_turn_id: str | None, mode: str,
                            request_id: str, prefill: str | None = None,
-                           identity: str = SYSTEM_IDENTITY) -> dict:
+                           identity: str = SYSTEM_IDENTITY,
+                           launched_by_human: bool = False) -> dict:
         """Fork *session_id* at a turn into a new linked child session (D-8).
 
         ``mode == "reply"``: the child holds the history through reply *at_turn_id*.
@@ -22979,7 +23026,8 @@ class SessionOrchestrator:
                 log.info("session.fork_replayed source=%s child=%s", session_id, child_id)
             else:
                 await self._fork_once(rec, child_id, at_turn_id=at_turn_id, mode=mode,
-                                      prefill=prefill, identity=identity)
+                                      prefill=prefill, identity=identity,
+                                      launched_by_human=launched_by_human)
         finally:
             inflight.pop(child_id, None)
             done.set_result(None)
@@ -23003,7 +23051,8 @@ class SessionOrchestrator:
         return True
 
     async def _fork_once(self, rec: SessionRecord, child_id: str, *, at_turn_id: str | None,
-                         mode: str, prefill: str | None, identity: str) -> None:
+                         mode: str, prefill: str | None, identity: str,
+                         launched_by_human: bool = False) -> None:
         """One fork attempt for ``fork_session`` (see there)."""
         from server.sessions import fork as fk
         from server.sessions.engine import fork_supported
@@ -23099,7 +23148,7 @@ class SessionOrchestrator:
                 reasoning_effort=rec.reasoning_effort, engine=rec.engine,
                 parent_session_id=session_id, fork_worktree=fork_wt, fork_from=fork_from,
                 platform=await self._session_platform(session_id),
-                sandbox=rec.sandbox is True)
+                sandbox=rec.sandbox is True, launched_by_human=launched_by_human)
         except BaseException:
             await self._run_rollback_shielded(
                 self._discard_fork_and_record(fork_wt),
@@ -23851,6 +23900,7 @@ class SessionOrchestrator:
             inferred_goal=getattr(row, "inferred_goal", None),
             initial_prompt=getattr(row, "initial_prompt", None),
             autopilot_paused=bool(getattr(row, "autopilot_paused", False)),
+            launched_by_human=getattr(row, "launched_by_human", None),
             pr_autofix_paused=bool(getattr(row, "pr_autofix_paused", False)),
             auto_archive_opt_out_reason=getattr(row, "auto_archive_opt_out_reason", None),
             auto_resume_opt_out=bool(getattr(row, "auto_resume_opt_out", None)) or None,
@@ -26587,6 +26637,51 @@ class SessionOrchestrator:
         out["skipped"] = not_ready + out["skipped"]
         return out
 
+    async def _preferred_browser(self) -> dict[str, Any] | None:
+        """The stored preferred browser ``{deviceId, account, label, online: False}``, or
+        None — THE read of the AppSettings preference, shared by ``list_browsers`` and
+        ``use_browser_for_session``. ``online`` is the caller's to fill in."""
+        from sqlalchemy import select as sa_select
+
+        from server.db.models import AppSettings
+        async with db_session() as db:
+            row = (await db.execute(
+                sa_select(AppSettings).where(AppSettings.id == "singleton")
+            )).scalar_one_or_none()
+        if row is None or not row.preferred_browser_device_id:
+            return None
+        return {"deviceId": row.preferred_browser_device_id,
+                "account": row.preferred_browser_account,
+                "label": row.preferred_browser_label, "online": False}
+
+    async def list_browsers(self, refresh: bool = False) -> dict:
+        """Connected Claude-in-Chrome browsers plus the stored preferred one.
+
+        Flag off: no probe, just the stored preference. ``preferred.online`` needs the
+        device in the snapshot AND its account still enabled in the account store.
+        """
+        from server.browsers.directory import get_directory
+        from server.config import get_settings
+        from viberpit import accounts as acct_store
+
+        pref = await self._preferred_browser()
+        if not get_settings().claude_in_chrome_enabled:
+            return {"enabled": False, "probedAt": None, "browsers": [], "errors": {},
+                    "preferred": pref}
+        snap = await get_directory().snapshot(refresh=refresh)
+        if pref is not None:
+            enabled = {a["name"] for a in await account_store_io(acct_store.list_accounts)
+                       if a.get("enabled")}
+            pref["online"] = (snap.find(str(pref["deviceId"])) is not None
+                              and pref["account"] in enabled)
+        return {
+            "enabled": True,
+            "probedAt": snap.probed_at.isoformat() if snap.probed_at else None,
+            "browsers": [b.to_json() for b in snap.browsers()],
+            "errors": {a: r.error for a, r in snap.results.items() if r.error},
+            "preferred": pref,
+        }
+
     def live_session_load(self) -> dict[str, float]:
         """Weighted count of live sessions per account, for load-aware selection.
 
@@ -27931,6 +28026,8 @@ class SessionOrchestrator:
             return "skipped:not-found"
         record.account_pinned = pinned
         await self._persist_pin(session_id, pinned)
+        # A pending `use_browser` move was checked against the old pin: drop it.
+        getattr(self, "_pending_browser_switch", {}).pop(session_id, None)
         if not pinned and record.status == "limited":
             self._spawn(self._rotate_away(record, reason="unpinned"),
                         name=f"unpin-rotate-{session_id}")
@@ -31799,7 +31896,8 @@ class SessionOrchestrator:
         except Exception:
             log.warning("mark_org_denied_audit failed account=%s", account, exc_info=True)
 
-    async def switch_account_manual(self, session_id: str, new_account: str) -> str:
+    async def switch_account_manual(self, session_id: str, new_account: str, *,
+                                    _browser_switch: bool = False) -> str:
         """User-initiated account switch: resumes the conversation on new_account via
         the shared _reassign primitive (same path as auto-rotation / recovery), then
         pins the session against usage-ceiling rotation IFF the switch actually
@@ -31815,6 +31913,10 @@ class SessionOrchestrator:
         record = self._records.get(session_id)
         if record is None:
             raise KeyError(session_id)
+        if not _browser_switch:
+            # Any other switch supersedes a pending `use_browser` move (its checks were
+            # made against the account this call is about to change).
+            getattr(self, "_pending_browser_switch", {}).pop(session_id, None)
         # Allow switching even when there is no live driver: the session may have
         # lost its driver because the account's proxy died (Copilot quota exhaustion).
         # _reassign now handles the driverless case by rebuilding from record state.
@@ -31836,12 +31938,7 @@ class SessionOrchestrator:
         # before the record lookup below ever reaches _reassign, keeps that
         # driver untouched — unlike _reassign's own invalid_target branch, this
         # is a config mismatch, not a broken session, so it must not pause.
-        eligible = await asyncio.to_thread(
-            _eligible_enabled_accounts,
-            require_engine=record.engine.value,
-            default_engine=AgentEngine.CLAUDE_CODE.value,
-        )
-        if new_account not in eligible:
+        if new_account not in await self._accounts_able_to_run(record.engine):
             log.info("switch_account_manual.invalid_target session=%s account=%s "
                      "engine=%s — account can't run this engine",
                      session_id, new_account, record.engine.value)
@@ -31854,6 +31951,16 @@ class SessionOrchestrator:
             record.account_pinned = True
             await self._persist_pin(session_id, True)
         return result
+
+    async def _accounts_able_to_run(self, engine: AgentEngine) -> set[str]:
+        """Enabled accounts that can run a session on *engine* — THE engine check
+        ``switch_account_manual`` refuses a target on, shared with ``use_browser``'s
+        ``switch_block`` so the tool never offers a move the switch would refuse."""
+        return set(await asyncio.to_thread(
+            _eligible_enabled_accounts,
+            require_engine=engine.value,
+            default_engine=AgentEngine.CLAUDE_CODE.value,
+        ))
 
     async def _persist_pin(self, session_id: str, pinned: bool) -> None:
         async with db_session() as db:
@@ -32118,6 +32225,186 @@ class SessionOrchestrator:
             return
         self._handled_model_requests[session_id] = turn_id
         self._spawn(self._apply_model_request(session_id, req))
+
+    # ------------------------------------------------------------------
+    # Claude in Chrome: `use_browser` and the after-turn account switch
+    # ------------------------------------------------------------------
+
+    async def _browser_switch_block(self, rec: SessionRecord) -> Callable[[str], str | None]:
+        """``switch_block(account)`` for *rec*: the human reason the session cannot move to
+        that account, or None. Gathered fresh per call (account store, engine check), so
+        both the resolver and the after-turn re-check see current state. Reasons, in order:
+        pinned elsewhere, disabled, at its usage limit, can't run this engine."""
+        from server.sessions.model_policy import quota_model
+        from viberpit import accounts as acct_store
+        enabled = {a["name"] for a in await account_store_io(acct_store.list_accounts)
+                   if a.get("enabled")}
+        capable = await self._accounts_able_to_run(rec.engine)
+        model = quota_model(rec.model, engine=rec.engine)
+
+        def switch_block(account: str) -> str | None:
+            if rec.account_pinned and account != rec.account:
+                return "pinned to another account"
+            if account not in enabled:
+                return "account disabled"
+            if self._account_is_dead(account, model=model):
+                return "account at its usage limit"
+            if account not in capable:
+                return "account can't run this session"
+            return None
+        return switch_block
+
+    async def _resolve_browser(self, rec: SessionRecord,
+                               device_id: str | None) -> Resolution:
+        """A fresh resolution for *rec*: directory snapshot (``refresh=True``, debounced),
+        the stored preference and ``switch_block``. The probe error is reported only when
+        every account's probe failed."""
+        from server.browsers.directory import get_directory
+        from server.browsers.resolve import resolve_target
+        snap = await get_directory().snapshot(refresh=True)
+        errors = [r.error for r in snap.results.values() if r.error]
+        all_failed = bool(snap.results) and len(errors) == len(snap.results)
+        pref = await self._preferred_browser()
+        return resolve_target(
+            browsers=snap.browsers(),
+            preferred_device_id=str(pref["deviceId"]) if pref else None,
+            requested_device_id=device_id, session_account=rec.account,
+            switch_block=await self._browser_switch_block(rec),
+            error=errors[0] if all_failed else None)
+
+    async def _record_browser_use(self, session_id: str, res: Resolution, *,
+                                  identity: str, confirmed: bool) -> dict:
+        """Audit ``browser.use``, then make the pending switch agree with the answer
+        returned: a ``switch`` records the target account, anything else drops an
+        earlier one (the last call in a turn stands). An audit failure is logged and does
+        not change what the session is told."""
+        from server.audit import record_audit
+        from server.browsers.resolve import browser_label, candidate_json
+        out: dict[str, Any] = {"kind": res.kind, "message": res.message}
+        if res.target is not None:
+            out["deviceId"], out["account"] = res.target.device_id, res.target.account
+            out["label"] = browser_label(res.target)
+        if res.candidates:
+            out["candidates"] = [candidate_json(b, why) for b, why in res.candidates]
+        try:
+            async with db_session() as db:
+                await record_audit(db, "browser.use", identity, {
+                    "session_id": session_id,
+                    "device_id": res.target.device_id if res.target else None,
+                    "account": res.target.account if res.target else None,
+                    "switched": res.kind == "switch", "asked": res.kind == "ask",
+                    "confirmed": confirmed}, via="session")
+        except Exception:  # noqa: BLE001 - an audit failure must never fail the tool
+            log.warning("browser.use audit failed session=%s", session_id, exc_info=True)
+        if res.kind == "switch" and res.target is not None:
+            self._pending_browser_switch[session_id] = res.target.account
+        else:
+            self._pending_browser_switch.pop(session_id, None)
+        return out
+
+    def _browser_rec(self, session_id: str) -> SessionRecord | None:
+        """The record when this session may use Claude in Chrome (KeyError when gone)."""
+        rec = self._records.get(session_id)
+        if rec is None:
+            raise KeyError(session_id)
+        return rec if browser_eligible(rec) else None
+
+    async def use_browser_for_session(self, session_id: str, device_id: str | None, *,
+                                      identity: str) -> dict:
+        """The `use_browser` tool's ONE call: resolve which browser this session drives
+        (``server/browsers/resolve.py``), record a pending after-turn switch only for the
+        PREFERRED browser on another account, and audit ``browser.use``. Any other
+        cross-account browser answers ``confirm``: the move waits for the user's card.
+
+        Returns ``{"kind", "message", "deviceId"?, "account"?, "candidates"?}``."""
+        rec = self._browser_rec(session_id)
+        if rec is None:
+            return {"kind": "error", "message": _BROWSER_UNAVAILABLE}
+        res = await self._resolve_browser(rec, device_id)
+        return await self._record_browser_use(session_id, res, identity=identity,
+                                              confirmed=False)
+
+    async def confirm_browser_switch_for_session(self, session_id: str, device_id: str, *,
+                                                 account: str, label: str,
+                                                 identity: str) -> dict:
+        """The `confirm_browser_switch` tool's ONE call. It runs only after the user
+        allowed its MUTATION card (``PermissionRegistry.request``), whose input names
+        *account* and *label*. Re-resolves freshly: only when *device_id* is still a
+        valid cross-account, non-preferred target ON THE ACCOUNT AND LABEL THE CARD
+        SHOWED is the switch recorded (answer ``switch``); otherwise the current
+        resolution's answer is returned and nothing is approved by the card."""
+        from server.browsers.resolve import browser_label, switch_message
+        rec = self._browser_rec(session_id)
+        if rec is None:
+            return {"kind": "error", "message": _BROWSER_UNAVAILABLE}
+        res = await self._resolve_browser(rec, device_id)
+        confirmed = (res.kind == "confirm" and res.target is not None
+                     and res.target.account == account
+                     and browser_label(res.target) == label)
+        if confirmed and res.target is not None:
+            res = Resolution("switch", res.target, (), switch_message(res.target))
+        return await self._record_browser_use(session_id, res, identity=identity,
+                                              confirmed=confirmed)
+
+    def _maybe_apply_browser_switch(self, session_id: str, status: str) -> None:
+        """Consume a pending browser switch once the turn is over — the
+        ``_maybe_handle_model_request`` shape: sync, fire-and-forget, never mid-turn and
+        never during shutdown. A turn parked on a permission card or question is still in
+        flight, so it waits for the next status."""
+        from server.sessions.status import MID_TURN_STATUSES
+        pending = getattr(self, "_pending_browser_switch", {})
+        if status in MID_TURN_STATUSES or session_id not in pending:
+            return
+        if getattr(self, "_shutting_down", False):
+            return
+        if getattr(self._drivers.get(session_id), "awaiting_user_input", False):
+            return
+        account = pending.pop(session_id)
+        self._spawn(self._apply_browser_switch(session_id, account),
+                    name=f"browser-switch-{session_id}")
+
+    async def _apply_browser_switch(self, session_id: str, account: str) -> None:
+        """Re-check ``switch_block`` (state may have moved since `use_browser`), move the
+        session to *account*, then resume it with a ``<browser-ready>`` prompt saying
+        whether that happened, auditing ``browser.switch``. Never raises into the task
+        runner."""
+        from server.audit import record_audit
+        from server.browsers.resolve import browser_ready_prompt, switch_failed_prompt
+        rec = self._records.get(session_id)
+        if rec is None:
+            return  # the session is gone; nobody to tell
+        try:
+            blocked = (await self._browser_switch_block(rec))(account)
+            result = blocked or await self.switch_account_manual(
+                session_id, account, _browser_switch=True)
+        except KeyError:
+            if session_id not in self._records:
+                return
+            result = "failed"
+        except Exception:  # noqa: BLE001 - a failed switch must still tell the session
+            log.warning("browser.switch_failed session=%s account=%s", session_id, account,
+                        exc_info=True)
+            result = "failed"
+        log.info("browser.switch session=%s account=%s result=%s", session_id, account, result)
+        try:
+            async with db_session() as db:
+                await record_audit(db, "browser.switch", SYSTEM_IDENTITY, {
+                    "session_id": session_id, "account": account, "result": result},
+                    via="session")
+        except Exception:  # noqa: BLE001 - an audit failure must never stop the resume
+            log.warning("browser.switch audit failed session=%s", session_id, exc_info=True)
+        text = (browser_ready_prompt(account) if result == "rotated"
+                else switch_failed_prompt(account, result))
+        try:
+            # Delivered like the <snooze-wake> prompt: a harness message, not replayable.
+            if await self.ensure_driver(session_id, SYSTEM_IDENTITY) is None:
+                log.warning("browser.ready_undelivered session=%s reason=no_driver", session_id)
+                return
+            sent = await self.send_prompt(session_id, text, replayable=False)
+            if sent != "sent":
+                log.warning("browser.ready_undelivered session=%s result=%s", session_id, sent)
+        except Exception:  # noqa: BLE001 - fire-and-forget task; log, never raise
+            log.warning("browser.ready_failed session=%s", session_id, exc_info=True)
 
     async def _resolve_codex_self_tier(self, rec: "SessionRecord", tier: str) -> str | None:
         """The concrete reasoning effort a self-directed *tier* means for *rec*.

@@ -313,6 +313,9 @@ class Session(Base):
     # the session (it goes 'limited' at the ceiling instead). Hard 401/429 recovery
     # still rotates and clears the pin. Nullable for the same backfill reason.
     account_pinned: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    # True only when a person launched it (POST /api/sessions or a fork by a human_sender);
+    # the positive marker Claude in Chrome eligibility requires. NULL = not human-launched.
+    launched_by_human: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
     # Why the session is parked + the earliest known usage reset (naive UTC), written
     # by _persist_status alongside `needs_attention`/`limited` and cleared on any other
     # status. Lets the dashboard say "waiting for capacity · retries 12:10" instead of
@@ -694,6 +697,12 @@ class AppSettings(Base):
     # Nullable for backfill.
     remote_machine_labels: Mapped[dict | None] = mapped_column(
         JSON(none_as_null=True), nullable=True, default=None)
+
+    # Claude in Chrome: the browser a session is routed to by default (Settings). Device id,
+    # owning account and a human label; all NULL = no preference. Nullable so init_db backfills.
+    preferred_browser_device_id: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    preferred_browser_account: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    preferred_browser_label: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
 
 
 class SessionQueue(Base):
