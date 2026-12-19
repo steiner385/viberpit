@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { CheckSquare, Square, Check } from 'lucide-react'
 import type { Block } from '@/session/reducer'
 import { cn } from '@/lib/utils'
 import { useCardKeyboard } from '@/features/sessions/useCardKeyboard'
+import { focusWouldInterruptTyping } from '@/lib/isTypingTarget'
+import { questionDraftId, useAskDraft } from './askDraft'
 
 type QuestionBlock = Extract<Block, { kind: 'question' }>
 
@@ -25,6 +27,9 @@ interface Props {
    */
   autoFocusOptions?: boolean
 }
+
+/** A card's unfinished answer (see `askDraft`): the reply box and the multi-select ticks. */
+const EMPTY_DRAFT = { writing: false, text: '', checked: [] as string[] }
 
 function optionLabel(opt: Record<string, unknown>): string {
   return String(opt.label ?? opt)
@@ -166,9 +171,30 @@ function SingleSelectOptions({
 }
 
 export function QuestionCard({ block, onAnswer, onChat, armedForChat = false, readOnly = false, staged, onStage, autoFocusOptions = true }: Props) {
-  const [writing, setWriting] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [localChecked, setLocalChecked] = useState<Set<string>>(new Set())
+  // Kept across remounts, so a re-render of the panel never wipes a half-typed reply.
+  const [saved, updateSaved, forgetSaved] = useAskDraft(questionDraftId(block.questionId), EMPTY_DRAFT)
+  const { writing, text: draft } = saved
+  const localChecked = new Set(saved.checked)
+  const replyRef = useRef<HTMLTextAreaElement>(null)
+
+  // The reply box takes focus when it opens — and again on a remount that resumes it,
+  // caret at the end, so typing carries on where it stopped. Only on the visible card
+  // (`autoFocusOptions`), and never from someone typing elsewhere.
+  useEffect(() => {
+    const el = replyRef.current
+    if (!writing || !autoFocusOptions || !el || el === document.activeElement) return
+    if (focusWouldInterruptTyping(el)) return
+    el.focus({ preventScroll: true })
+    el.setSelectionRange(el.value.length, el.value.length)
+  }, [writing, autoFocusOptions])
+
+  /** Send an answer (standalone card) and drop its saved draft. */
+  const answer = (selected: string[], mode?: AnswerMode) => {
+    forgetSaved()
+    // No trailing `mode` for a plain pick: callers assert the exact two-arg call.
+    if (mode) onAnswer(block.questionId, selected, mode)
+    else onAnswer(block.questionId, selected)
+  }
 
   const grouped = typeof onStage === 'function'
 
@@ -281,9 +307,10 @@ export function QuestionCard({ block, onAnswer, onChat, armedForChat = false, re
       {writing ? (
         <div className="space-y-2">
           <textarea
+            ref={replyRef}
             aria-label="Write a response"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => updateSaved({ text: e.target.value })}
             rows={2}
             placeholder="Type your own answer…"
             className={cn(
@@ -298,7 +325,7 @@ export function QuestionCard({ block, onAnswer, onChat, armedForChat = false, re
               const t = draft.trim()
               if (!t) return
               if (grouped) onStage!(block.questionId, { selected: [t], mode: 'freeform' })
-              else onAnswer(block.questionId, [t], 'freeform')
+              else answer([t], 'freeform')
             }}
             className={cn(
               'rounded px-4 py-2 text-sm font-medium min-h-target',
@@ -311,7 +338,7 @@ export function QuestionCard({ block, onAnswer, onChat, armedForChat = false, re
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setWriting(true)} className={hatchBtn}>
+          <button type="button" onClick={() => updateSaved({ writing: true })} className={hatchBtn}>
             <span aria-hidden="true">✍️ </span>Write a response
           </button>
           {!grouped && (
@@ -334,11 +361,12 @@ export function QuestionCard({ block, onAnswer, onChat, armedForChat = false, re
             back to the roving keyboard highlight (activeIndex) as before. */}
         <SingleSelectOptions
           block={block}
-          autoFocus={autoFocusOptions}
+          // A resumed reply box owns focus, not the first option.
+          autoFocus={autoFocusOptions && !writing}
           onPick={(label) =>
             grouped
               ? onStage!(block.questionId, { selected: [label], mode: 'option' })
-              : onAnswer(block.questionId, [label])
+              : answer([label])
           }
           selectedLabel={grouped ? (staged?.selected[0] ?? '') : undefined}
         />
@@ -354,13 +382,12 @@ export function QuestionCard({ block, onAnswer, onChat, armedForChat = false, re
     else next.add(label)
     onStage!(block.questionId, { selected: Array.from(next), mode: 'option' })
   }
-  const toggleLocal = (label: string) =>
-    setLocalChecked((prev) => {
-      const next = new Set(prev)
-      if (next.has(label)) next.delete(label)
-      else next.add(label)
-      return next
-    })
+  const toggleLocal = (label: string) => {
+    const next = new Set(localChecked)
+    if (next.has(label)) next.delete(label)
+    else next.add(label)
+    updateSaved({ checked: Array.from(next) })
+  }
 
   return (
     <div role="group" aria-labelledby={headerId} className={containerClass}>
@@ -368,10 +395,10 @@ export function QuestionCard({ block, onAnswer, onChat, armedForChat = false, re
       {orphanedNotice}
       <MultiSelectOptions
         block={block}
-        autoFocus={autoFocusOptions}
+        autoFocus={autoFocusOptions && !writing}
         checked={grouped ? stagedSet : localChecked}
         onToggle={grouped ? toggleStaged : toggleLocal}
-        onSubmit={grouped ? undefined : () => onAnswer(block.questionId, Array.from(localChecked))}
+        onSubmit={grouped ? undefined : () => answer(Array.from(localChecked))}
         showSubmit={!grouped}
       />
       {escapeHatches}

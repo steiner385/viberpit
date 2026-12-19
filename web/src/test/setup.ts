@@ -32,7 +32,7 @@ const HAS_DOM = typeof HTMLElement !== 'undefined'
 // state across tests reusing the same key — a test typing into a composer
 // leaves a saved draft that a later "empty composer" test then hydrates.
 afterEach(() => {
-  if (HAS_DOM) localStorage.clear()
+  if (HAS_DOM) { localStorage.clear(); sessionStorage.clear() }
 })
 
 // Polyfill ResizeObserver for jsdom (not implemented by jsdom)

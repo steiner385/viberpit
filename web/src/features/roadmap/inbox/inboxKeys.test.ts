@@ -14,8 +14,9 @@
 import { describe, it, expect } from 'vitest'
 
 import {
-  inboxReducer, initialInboxState, isTypingTarget, resolveCursorIndex, scoreInputValue,
+  inboxReducer, initialInboxState, resolveCursorIndex, scoreInputValue,
 } from './inboxKeys'
+import { isTypingTarget } from '@/lib/isTypingTarget'
 
 const IDS = ['p1', 'p2', 'p3']
 

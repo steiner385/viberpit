@@ -188,6 +188,12 @@ export interface TranscriptState {
   // replayComplete. Empty on first attach, so a fresh session behaves exactly as before.
   staleTurns: Turn[]
   staleSubAgents: Record<string, SubThread>
+  // The open asks (live questions, permissions) on screen when a replay began. The
+  // replay rebuilds the transcript WITHOUT them — the server re-sends each as its own
+  // frame after replayComplete — so until they are back, `selectAskTurns` serves these
+  // to the pinned panels and the cards never unmount mid-answer. Dropped per ask on
+  // its resolution, and wholesale by `_releaseHeldAsks` (the runtime's grace timer).
+  heldAsks: Block[]
 }
 
 export const initialTranscript: TranscriptState = {
@@ -220,6 +226,7 @@ export const initialTranscript: TranscriptState = {
   orphanToolResults: {},
   staleTurns: [],
   staleSubAgents: {},
+  heldAsks: [],
 }
 
 /** Shared empty references for cleared double-buffer slots (referential stability). */
@@ -302,6 +309,7 @@ export type LocalAction =
   | { type: '_promptHeld'; text: string }
   | { type: '_promptStalled' }
   | { type: '_rewindExpired'; rewindId: string }
+  | { type: '_releaseHeldAsks' }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -494,14 +502,48 @@ function mapSubThreadTurns(subAgents: Record<string, SubThread>, fn: (turns: Tur
  * `appendCardToThread`) and both copies share the permId. Returns the same
  * state reference when no matching block exists anywhere.
  */
-/** The main-turn copy of an open permission, or null. */
+/** The main-turn copy of an open permission (or its held copy, see `heldAsks`), or null. */
 function findPermissionBlock(state: TranscriptState, permId: string): Extract<Block, { kind: 'permission' }> | null {
-  for (const turn of state.turns) {
-    for (const b of turn.blocks) {
-      if (b.kind === 'permission' && b.permId === permId) return b
-    }
+  for (const b of [...state.turns.flatMap((t) => t.blocks), ...state.heldAsks]) {
+    if (b.kind === 'permission' && b.permId === permId) return b
   }
   return null
+}
+
+/** One key space for asks: a question and a permission never share an id. */
+const askKey = (b: Block): string =>
+  b.kind === 'permission' ? `perm:${b.permId}` : b.kind === 'question' ? `q:${b.questionId}` : b.id
+
+/** The open asks in `turns`: live questions and undecided permissions, deduped. */
+function openAsks(turns: Turn[]): Block[] {
+  const seen = new Set<string>()
+  return turns.flatMap((t) => t.blocks).filter((b) => {
+    if (!(b.kind === 'permission' || (b.kind === 'question' && b.live))) return false
+    const k = askKey(b)
+    if (seen.has(k)) return false
+    seen.add(k)
+    return true
+  })
+}
+
+/**
+ * The turns the pinned ask panels read: `turns`, plus the held asks (`heldAsks`) as
+ * one trailing turn until EVERY held ask is open in `turns` again. Not just the
+ * missing ones: a group's questions are re-sent one frame at a time, and showing the
+ * partial group would swap the panel between a single card and a carousel —
+ * remounting the cards it means to keep. `held` absent (a test double) = `turns`.
+ */
+export function selectAskTurns(turns: Turn[], held: Block[] | undefined): Turn[] {
+  if (!held || held.length === 0) return turns
+  const open = new Set(openAsks(turns).map(askKey))
+  if (held.every((b) => open.has(askKey(b)))) return turns
+  return [...turns, { id: 'held-asks', role: 'assistant', blocks: held, fabricated: true }]
+}
+
+/** `state` without the held copy of ask `key` — it was answered or withdrawn. */
+function dropHeld(state: TranscriptState, key: string): TranscriptState {
+  const heldAsks = state.heldAsks.filter((b) => askKey(b) !== key)
+  return heldAsks.length === state.heldAsks.length ? state : { ...state, heldAsks }
 }
 
 /**
@@ -552,7 +594,8 @@ function answeredElsewhere(state: TranscriptState, permId: string, allowed: bool
     : appendNotice(s, text, notice)
 }
 
-function removePermissionBlock(state: TranscriptState, permId: string): TranscriptState {
+function removePermissionBlock(prev: TranscriptState, permId: string): TranscriptState {
+  const state = dropHeld(prev, `perm:${permId}`)
   const strip = (turns: Turn[]): Turn[] => {
     let changed = false
     const next = turns.map((turn) => {
@@ -584,7 +627,8 @@ function removePermissionBlock(state: TranscriptState, permId: string): Transcri
  * reattach's ring resupply recreates). Returns the same state reference when no
  * matching block exists.
  */
-function resolveQuestionInPlace(state: TranscriptState, questionId: string, answered: string[], via?: string): TranscriptState {
+function resolveQuestionInPlace(prev: TranscriptState, questionId: string, answered: string[], via?: string): TranscriptState {
+  const state = dropHeld(prev, `q:${questionId}`)
   const resolve = (turns: Turn[]): Turn[] => {
     let changed = false
     const next = turns.map((turn) => {
@@ -1379,10 +1423,14 @@ export function transcriptReducer(
       // half-built replay, and a first/empty attach leaves stale empty so behavior is
       // identical to before this buffer existed.
       const captureStale = !state.replaying && state.turns.length > 0
+      // Hold the asks on screen (see `heldAsks`) — those still held from an earlier
+      // reset included. Mid-replay, the existing hold stands, like the stale buffer.
+      const heldAsks = state.replaying ? state.heldAsks : openAsks(selectAskTurns(state.turns, state.heldAsks))
       return { ...state, turns: [], openBlockId: null, subAgents: {}, replaying: true, hadReset: true,
                earliestTurn: 0, totalTurns: 0, loadingOlder: false, orphanToolResults: {},
                staleTurns: captureStale ? state.turns : state.staleTurns,
-               staleSubAgents: captureStale ? state.subAgents : state.staleSubAgents }
+               staleSubAgents: captureStale ? state.subAgents : state.staleSubAgents,
+               heldAsks }
     }
 
     // ── replayComplete ────────────────────────────────────────────────────────
@@ -1642,6 +1690,9 @@ export function transcriptReducer(
       const marker: RotationMarker = { from: ev.from, to: ev.to, reason: ev.reason, afterTurnId }
       return { ...state, rotations: [...state.rotations, marker] }
     }
+
+    case '_releaseHeldAsks':
+      return state.heldAsks.length === 0 ? state : { ...state, heldAsks: [] }
 
     case '_resolveQuestion': {
       // Optimistic local resolve on a confirmed answer send — see resolveQuestionInPlace

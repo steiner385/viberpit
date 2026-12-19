@@ -179,9 +179,9 @@ export function RemoteSessionPage({ remoteId }: { remoteId: string }) {
           <>
             {/* No rule wiring: a remote session has no standing grants, so the card
                 offers Allow / Deny only (the server sends `alwaysAllowed: false`). */}
-            <PendingPermissionPanel turns={rt.state.turns} onDecision={remote.onDecision} />
+            <PendingPermissionPanel turns={rt.state.turns} held={rt.state.heldAsks} onDecision={remote.onDecision} />
             <PendingQuestionPanel
-              turns={rt.state.turns}
+              turns={rt.state.turns} held={rt.state.heldAsks}
               onAnswer={remote.onAnswer}
               onChat={rt.onChat}
               armedQuestionId={rt.armedQuestionId}

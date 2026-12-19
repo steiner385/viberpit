@@ -398,7 +398,7 @@ export function SessionBody({ rt, onClosed }: { rt: SessionRuntime; onClosed?: (
                 )}
 
                 <PendingPermissionPanel
-                  turns={rt.state.turns}
+                  turns={rt.state.turns} held={rt.state.heldAsks}
                   onDecision={rt.onDecision}
                   hasRepo={!!sessionRecord?.repo}
                   onPreviewRule={rt.onPreviewRule}
@@ -432,7 +432,7 @@ export function SessionBody({ rt, onClosed }: { rt: SessionRuntime; onClosed?: (
                     answer sent from here could only ever come back "no longer pending". */}
                 {can(caps, 'questions') && (
                   <PendingQuestionPanel
-                    turns={rt.state.turns}
+                    turns={rt.state.turns} held={rt.state.heldAsks}
                     onAnswer={rt.onAnswer}
                     onChat={rt.onChat}
                     armedQuestionId={rt.armedQuestionId}

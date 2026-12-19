@@ -185,7 +185,7 @@ function AssistantSheetBody() {
           as the drawer's two lifetimes. The rule is created by the operator's tap through
           the human-only rule routes — the assistant's token can reach none of them. */}
       <PendingPermissionPanel
-        turns={rt.state.turns}
+        turns={rt.state.turns} held={rt.state.heldAsks}
         onDecision={rt.onDecision}
         hasRepo={false}
         onPreviewRule={rt.onPreviewRule}
@@ -193,7 +193,7 @@ function AssistantSheetBody() {
         assistant
       />
       <PendingQuestionPanel
-        turns={rt.state.turns}
+        turns={rt.state.turns} held={rt.state.heldAsks}
         onAnswer={rt.onAnswer}
         onChat={rt.onChat}
         armedQuestionId={rt.armedQuestionId}
