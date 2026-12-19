@@ -5,6 +5,8 @@ import { AlwaysAllowDialog } from './AlwaysAllowDialog'
 import { ASSISTANT_RULE_SCOPE_LABEL } from '@/features/permissionRules/ruleScopeLabel'
 import { cn } from '@/lib/utils'
 import { useCardKeyboard } from '@/features/sessions/useCardKeyboard'
+import { focusWouldInterruptTyping } from '@/lib/isTypingTarget'
+import { useAskDraft } from './askDraft'
 import { toolLabel, toolDetail } from '@/session/toolSummary'
 import { composePlanFeedback, PLAN_FEEDBACK_MAX } from '../review/planFeedback'
 import type { LineComment } from '../review/reviewComments'
@@ -69,17 +71,31 @@ const tertiaryBtn = cn(
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
 )
 
-export function PermissionCard({ block, onDecision, hasRepo, onPreviewRule, onGrantRule, assistant = false }: Props) {
+/** A plan card's unfinished "Keep planning" feedback (see `askDraft`). */
+const EMPTY_DRAFT = { commenting: false, comment: '', steps: [] as LineComment[] }
+
+export function PermissionCard({ block, onDecision: decide, hasRepo, onPreviewRule, onGrantRule, assistant = false }: Props) {
   const [chooserOpen, setChooserOpen] = useState(false)
   // Plan cards: Keep planning opens an inline, optional comment instead of answering at once.
-  const [commenting, setCommenting] = useState(false)
-  const [comment, setComment] = useState('')
-  const [steps, setSteps] = useState<LineComment[]>([])
+  // Kept across remounts: a re-rendered panel must not wipe feedback mid-sentence.
+  const [saved, updateSaved, forgetSaved] = useAskDraft(`perm.${block.permId}`, EMPTY_DRAFT)
+  const { commenting, comment, steps } = saved
+  const setCommenting = (v: boolean) => updateSaved({ commenting: v })
+  const setComment = (v: string) => updateSaved({ comment: v })
+  const setSteps = (v: LineComment[]) => updateSaved({ steps: v })
+  /** Every decision sent from this card drops its saved draft. */
+  const onDecision: Props['onDecision'] = (...args) => { forgetSaved(); decide(...args) }
   const commentId = useId()
   const commentRef = useRef<HTMLTextAreaElement | null>(null)
   const keepPlanningRef = useRef<HTMLButtonElement | null>(null)
+  // Opening the comment focuses it — and so does a remount that resumes it, caret at
+  // the end. Declared before `useCardKeyboard`, whose mount focus then sees the field
+  // focused and stands down (`focusWouldInterruptTyping`).
   useEffect(() => {
-    if (commenting) commentRef.current?.focus()
+    const el = commentRef.current
+    if (!commenting || !el || el === document.activeElement || focusWouldInterruptTyping(el)) return
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
   }, [commenting])
   const label = toolLabel(block.tool, block.toolKind, block.input)
   // The whole request, not the 60-char gist: a command the operator cannot read
@@ -129,9 +145,7 @@ export function PermissionCard({ block, onDecision, hasRepo, onPreviewRule, onGr
     else onDecision(block.permId, 'deny')
   }
   const cancelComment = () => {
-    setCommenting(false)
-    setComment('')
-    setSteps([])
+    forgetSaved()
     keepPlanningRef.current?.focus()
   }
 

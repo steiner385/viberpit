@@ -175,28 +175,6 @@ export const initialInboxState: InboxState = {
 }
 
 /**
- * Does this keydown belong to something the user is typing into?
- *
- * The inbox listens on `window`, so every keystroke anywhere on the page reaches
- * it — including the ones aimed at a search box, the prompt dock, or the inbox's
- * own inline score editor. Guarding on the TARGET (and not, as the first draft
- * did, only while the editor is open) is what keeps `a`/`r`/`x` from firing
- * mid-word and `A` — which is just Shift+a — from bulk-accepting the queue
- * because someone typed a capital letter.
- *
- * NOT the whole guard: a button is not a typing target, and a modal sheet's
- * first focused child is its Close button — see `overlayIsOpen()`
- * (`shell/useOverlayState`), which `InboxScopeBody` checks first.
- */
-export function isTypingTarget(target: EventTarget | null): boolean {
-  const el = target as (HTMLElement & { isContentEditable?: boolean }) | null
-  if (!el || typeof el.tagName !== 'string') return false
-  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true
-  if (el.isContentEditable) return true
-  return typeof el.closest === 'function' && el.closest('[contenteditable="true"]') !== null
-}
-
-/**
  * A score input's value as the API wants it: `undefined` for "cleared", never 0.
  *
  * `Number('')` is 0, and 0 is not a neutral value here. `effort: 0` is below
