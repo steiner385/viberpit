@@ -217,6 +217,12 @@ GitHub closes a referenced issue on merge only when a closing keyword (`Fixes #N
 `Resolves #N`) precedes the number in the **PR body or a commit message** — a bare `(#N)` links but
 does NOT close. Put `Fixes #N` in the PR body for a full fix, `Refs #N` for a partial one.
 
+## Claude in Chrome
+
+Interactive Claude sessions can drive the owner's Chrome across accounts (`VIBERPIT_ENABLE_CLAUDE_IN_CHROME`, default off); details in
+`docs/product/features/claude-in-chrome.md`. `server/browsers/policy.py:browser_eligible` is THE predicate for who gets it (spawn flag and
+tool mount) — never re-derive it. `CHROME_TOOL_PREFIX` is the one carve-out from the blanket `mcp__` auto-allow in `permissions.py`.
+
 ## Copilot account type
 
 GitHub Copilot Pro+ accounts run through the `whtsky/copilot2api` proxy binary, translating
