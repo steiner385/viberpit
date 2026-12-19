@@ -66,10 +66,70 @@ async def test_snapshot_browsers_sorted_and_find(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_select_accounts_excludes_non_anthropic_and_unready(monkeypatch):
-    from server.mcp_health import probe as MP
     from viberpit import accounts
-    import server.mcp_health.probe as mp
+    import server.mcp_health.probe as MP
     monkeypatch.setattr(accounts, "_anthropic_account_names", lambda: ["anth", "off"])
-    monkeypatch.setattr(mp, "is_account_helper_ready", lambda n: n == "anth")
+    monkeypatch.setattr(MP, "is_account_helper_ready", lambda n: n == "anth")
     ready, _ = await MP.select_accounts(None)
     assert ready == ["anth"]
+
+
+@pytest.mark.asyncio
+async def test_one_accounts_unexpected_error_does_not_fail_snapshot(monkeypatch, tmp_path):
+    from server.browsers import probe as P
+
+    async def fake_select(account):
+        return ["good", "bad"], []
+
+    def boom(cfg, account):
+        if account == "bad":
+            raise RuntimeError("store down")
+        return {"CLAUDE_CONFIG_DIR": str(tmp_path / "scratch")}
+
+    class Proc:
+        returncode = None
+
+        def __init__(self):
+            self.stdout = type("S", (), {"q": [], "readline": None})()
+            self.out = []
+            self.stdin = self
+
+        def write(self, data):
+            import json
+            m = json.loads(data)
+            if "id" not in m:
+                return
+            r = {"initialize": {}, "tools/list": {"tools": [{"name": "list_connected_browsers"}]},
+                 "tools/call": {"content": [{"type": "text", "text": json.dumps(
+                     [{"deviceId": "g1", "name": "n", "osPlatform": "Linux", "connectedAt": 1}])}]}}[m["method"]]
+            self.out.append((json.dumps({"id": m["id"], "result": r}) + "\n").encode())
+
+        async def drain(self):
+            pass
+
+        def kill(self):
+            self.returncode = -9
+
+        async def wait(self):
+            pass
+
+    async def spawn(*argv, env):
+        p = Proc()
+
+        async def readline():
+            return p.out.pop(0)
+
+        p.stdout.readline = readline
+        return p
+
+    async def probe(account):
+        return await P.probe_account(account, spawn=spawn, retry_delay_s=0)
+
+    monkeypatch.setattr(D, "select_accounts", fake_select)
+    monkeypatch.setattr(P, "resolve_claude_bin", lambda: "/fake/claude")
+    monkeypatch.setattr(P, "_cfg_dir_for", lambda a: tmp_path)
+    monkeypatch.setattr(P, "helper_env", boom)
+    snap = await D.BrowserDirectory(probe=probe).snapshot()
+    assert snap.results["bad"].error == "error: RuntimeError"
+    assert snap.results["good"].error is None
+    assert [b.device_id for b in snap.browsers()] == ["g1"]

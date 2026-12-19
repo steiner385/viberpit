@@ -172,7 +172,8 @@ async def _probe(account: str, spawn: Callable[..., Awaitable[Any]], timeout_s: 
         return ProbeResult(account, (), "no scratch config mirror")
     argv = [binary, "--claude-in-chrome-mcp"]
     for attempt in (0, 1):
-        found = await _attempt(account, argv, env, spawn, timeout_s)
+        async with _global_sem():                          # the retry sleep holds no slot
+            found = await _attempt(account, argv, env, spawn, timeout_s)
         if found is not None:
             return ProbeResult(account, found, None)
         if attempt == 0:
@@ -185,8 +186,7 @@ async def probe_account(account: str, *, spawn: Callable[..., Awaitable[Any]] | 
     """Browsers connected under *account*. Never raises for per-account failures: they come back
     as ``ProbeResult.error``."""
     try:
-        async with _global_sem():
-            return await _probe(account, spawn or _default_spawn, timeout_s, retry_delay_s)
+        return await _probe(account, spawn or _default_spawn, timeout_s, retry_delay_s)
     except _Unsupported as exc:
         return ProbeResult(account, (), f"unsupported: {exc}")
     except TimeoutError:
@@ -197,3 +197,6 @@ async def probe_account(account: str, *, spawn: Callable[..., Awaitable[Any]] | 
         return ProbeResult(account, (), f"unsupported: {exc}")
     except OSError as exc:
         return ProbeResult(account, (), f"unsupported: cannot start claude ({type(exc).__name__})")
+    except Exception as exc:
+        log.warning("browser probe failed account=%s", account, exc_info=True)
+        return ProbeResult(account, (), f"error: {type(exc).__name__}")

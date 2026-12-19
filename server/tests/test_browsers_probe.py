@@ -132,7 +132,7 @@ async def test_probe_unsupported_when_tool_missing():
     proc = FakeProc([LIST], tools=("navigate",))
     res = await P.probe_account("a", spawn=Spawner(proc))
     assert res.error and res.error.startswith("unsupported")
-    assert proc.killed or proc.waited
+    assert proc.killed and proc.waited
 
 
 @pytest.mark.asyncio
