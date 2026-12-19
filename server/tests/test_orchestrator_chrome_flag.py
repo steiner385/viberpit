@@ -26,7 +26,8 @@ class _Recorder:
 
 def _rec(**kw) -> SessionRecord:
     base = dict(id="s1", name="n", account="a", engine=AgentEngine.CLAUDE_CODE,
-                engine_session_id="e", cols=80, rows=24, cwd="/tmp")
+                engine_session_id="e", cols=80, rows=24, cwd="/tmp",
+                launched_by_human=True)
     base.update(kw)
     return SessionRecord(**base)
 
@@ -86,3 +87,7 @@ def test_helper_calls_never_carry_chrome():
     import inspect
     from server.sessions import helper_call
     assert "chrome" not in inspect.getsource(helper_call)
+
+
+def test_unmarked_session_has_no_chrome():
+    assert "chrome" not in (_spawn(_rec(launched_by_human=None)) or {})

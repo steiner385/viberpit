@@ -14,7 +14,8 @@ from viberpit.account_registry import PROVIDER_ANTHROPIC, UnknownAccountError
 
 def _rec(**kw) -> SessionRecord:
     base = dict(id="s1", name="n", account="a", engine=AgentEngine.CLAUDE_CODE,
-                engine_session_id="e", cols=80, rows=24, cwd="/tmp")
+                engine_session_id="e", cols=80, rows=24, cwd="/tmp",
+                launched_by_human=True)
     base.update(kw)
     return SessionRecord(**base)
 
@@ -64,3 +65,14 @@ def test_flag_defaults_to_settings(monkeypatch):
     assert browser_eligible(_rec()) is False
     monkeypatch.setenv("VIBERPIT_ENABLE_CLAUDE_IN_CHROME", "true")
     assert browser_eligible(_rec()) is True
+
+
+def test_unmarked_record_is_ineligible_even_when_everything_else_fits():
+    assert browser_eligible(_rec(launched_by_human=None), enabled=True) is False
+    assert browser_eligible(_rec(launched_by_human=False), enabled=True) is False
+    assert browser_eligible(_rec(launched_by_human=True), enabled=True) is True
+
+
+def test_marker_survives_the_wire_round_trip():
+    rec = _rec()
+    assert SessionRecord.from_dict(rec.to_dict()).launched_by_human is True

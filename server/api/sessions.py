@@ -1143,6 +1143,10 @@ async def create_session(
     # agent token (`via` set) or an unattested local process is not a person.
     if app_only_command(body.initialPrompt) is not None and human_sender(request):
         _toggle_kwargs["initial_prompt_human"] = True
+    # The positive marker Claude in Chrome eligibility requires: a person, not an agent
+    # token or an unattested local process, made this request. Sent only when True.
+    if human_sender(request):
+        _toggle_kwargs["launched_by_human"] = True
     # A pin, sent only when asked for (the same byte-identical posture as the toggles).
     if body.hostStrict:
         _toggle_kwargs["strict_host"] = True
@@ -2892,7 +2896,8 @@ async def fork_session(
     try:
         result = await _get_orchestrator(request).fork_session(
             session_id, at_turn_id=body.atTurnId, mode=body.mode,
-            request_id=str(body.requestId), prefill=body.prefill, identity=identity)
+            request_id=str(body.requestId), prefill=body.prefill, identity=identity,
+            **({"launched_by_human": True} if human_sender(request) else {}))
     except fk.ForkError as exc:
         code = (status.HTTP_400_BAD_REQUEST if exc.code == fk.PREFILL_TOO_LONG
                 else status.HTTP_409_CONFLICT)

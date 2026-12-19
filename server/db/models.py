@@ -313,6 +313,9 @@ class Session(Base):
     # the session (it goes 'limited' at the ceiling instead). Hard 401/429 recovery
     # still rotates and clears the pin. Nullable for the same backfill reason.
     account_pinned: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    # True only when a person launched it (POST /api/sessions or a fork by a human_sender);
+    # the positive marker Claude in Chrome eligibility requires. NULL = not human-launched.
+    launched_by_human: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
     # Why the session is parked + the earliest known usage reset (naive UTC), written
     # by _persist_status alongside `needs_attention`/`limited` and cleared on any other
     # status. Lets the dashboard say "waiting for capacity · retries 12:10" instead of

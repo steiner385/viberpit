@@ -219,6 +219,9 @@ _CREATE_FALLBACKS: tuple[tuple[tuple[str, ...], str], ...] = (
     # D-16a: no APP_ONLY interception there, so nothing to authorize — the edge refuses
     # app commands bound for it instead (``has_app_command_gate``).
     (("initial_prompt_human",), "predates the app-command gate"),
+    # The human-launch marker: that daemon never records it, so the session stays ineligible
+    # for Claude in Chrome (deny by default).
+    (("launched_by_human",), "predates the human-launch marker (no Claude in Chrome)"),
 )
 
 
@@ -1323,7 +1326,8 @@ class RemoteOrchestrator:
 
     async def fork_session(self, session_id, *, at_turn_id: str | None, mode: str,
                            request_id: str, prefill: str | None = None,
-                           identity: str = SYSTEM_IDENTITY) -> dict:
+                           identity: str = SYSTEM_IDENTITY,
+                           launched_by_human: bool = False) -> dict:
         """Proxy fork_session (D-8) to the daemon that owns the source, with
         ``FORK_RPC_TIMEOUT``. An unknown session is re-raised as KeyError, a blocked
         model as ModelBlockedError, an account refusal as AllAccountsBusy, and a
@@ -1331,24 +1335,34 @@ class RemoteOrchestrator:
         codes; anything else stays a DaemonError."""
         from viberpit import worktrees
         from server.sessions import fork as fk
-        try:
-            return await self._client.call(
-                "fork_session", timeout=FORK_RPC_TIMEOUT, session_id=session_id,
-                at_turn_id=at_turn_id, mode=mode, request_id=request_id, prefill=prefill,
-                identity=identity)
-        except DaemonError as exc:
-            if exc.err_type == "KeyError":
-                raise KeyError(exc.message) from exc
-            if exc.err_type == "ModelBlockedError":
-                raise ModelBlockedError((exc.data or {}).get("model", exc.message)) from exc
-            if exc.err_type in ("AllAccountsBusy", "PreflightFailed"):
-                raise reconstruct_create_session_error(exc) from exc
-            code = (exc.data or {}).get("code")
-            if exc.err_type == "ForkError" and code in fk.FORK_CODES:
-                raise fk.ForkError(code, exc.message) from exc
-            if exc.err_type == "ForkWorktreeError" and code in worktrees.FORK_WORKTREE_CODES:
-                raise worktrees.ForkWorktreeError(exc.message, code) from exc
-            raise
+        # Sent only when True (byte-identical otherwise); a daemon that predates it
+        # forks without the marker, so the fork is simply not Claude-in-Chrome eligible.
+        marker = {"launched_by_human": True} if launched_by_human else {}
+        while True:
+            try:
+                return await self._client.call(
+                    "fork_session", timeout=FORK_RPC_TIMEOUT, session_id=session_id,
+                    at_turn_id=at_turn_id, mode=mode, request_id=request_id,
+                    prefill=prefill, identity=identity, **marker)
+            except DaemonError as exc:
+                if (marker and exc.err_type == "TypeError"
+                        and "'launched_by_human'" in exc.message):
+                    marker = {}
+                    continue
+                err = exc
+                break
+        if err.err_type == "KeyError":
+            raise KeyError(err.message) from err
+        if err.err_type == "ModelBlockedError":
+            raise ModelBlockedError((err.data or {}).get("model", err.message)) from err
+        if err.err_type in ("AllAccountsBusy", "PreflightFailed"):
+            raise reconstruct_create_session_error(err) from err
+        code = (err.data or {}).get("code")
+        if err.err_type == "ForkError" and code in fk.FORK_CODES:
+            raise fk.ForkError(code, err.message) from err
+        if err.err_type == "ForkWorktreeError" and code in worktrees.FORK_WORKTREE_CODES:
+            raise worktrees.ForkWorktreeError(err.message, code) from err
+        raise err
 
     async def _transfer_call(self, method: str, **params):
         """One D-17 move step on this daemon. A MoveError envelope comes back as

@@ -5054,6 +5054,7 @@ class SessionOrchestrator:
         platform: str | None = None,
         initial_prompt_human: bool = False,
         sandbox: bool = False,
+        launched_by_human: bool = False,
     ) -> SessionRecord:
         """Pick an account, start an AgentDriver, persist a DB row, return a SessionRecord.
 
@@ -5204,6 +5205,7 @@ class SessionOrchestrator:
                     display_fallback_hint=display_fallback_hint,
                     parent_session_id=parent_session_id,
                     autopilot_paused=autopilot_paused,
+                    launched_by_human=launched_by_human,
                     auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                     model_reason=INHERITED_DEFAULT_REASON if gate_model != model else None,
                     platform=platform)
@@ -5233,6 +5235,7 @@ class SessionOrchestrator:
                     display_fallback_hint=display_fallback_hint,
                     parent_session_id=parent_session_id,
                     autopilot_paused=autopilot_paused,
+                    launched_by_human=launched_by_human,
                     auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                     queue_reason=queue_reason, platform=platform, sandbox=sandbox)
             try:
@@ -5248,6 +5251,7 @@ class SessionOrchestrator:
                     display_fallback_hint=display_fallback_hint,
                     parent_session_id=parent_session_id,
                     autopilot_paused=autopilot_paused,
+                    launched_by_human=launched_by_human,
                     auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                     platform=platform, sandbox=sandbox)
             except AllAccountsBusy as busy:
@@ -5275,6 +5279,7 @@ class SessionOrchestrator:
                     display_fallback_hint=display_fallback_hint,
                     parent_session_id=parent_session_id,
                     autopilot_paused=autopilot_paused,
+                    launched_by_human=launched_by_human,
                     auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                     queue_reason="account_limited", platform=platform, sandbox=sandbox)
 
@@ -5663,6 +5668,7 @@ class SessionOrchestrator:
                                reasoning_effort=None, kind=None, owner_identity=None,
                                engine=AgentEngine.CLAUDE_CODE,
                                autopilot_paused: bool = False,
+                               launched_by_human: bool = False,
                                auto_archive_opt_out_reason: str | None = None,
                                queue_reason: str = "global_cap",
                                replace_row: bool = False,
@@ -5719,6 +5725,7 @@ class SessionOrchestrator:
                 display_fallback_reason=display_fallback_reason,
                 display_target_host=display_target_host,
                 autopilot_paused=autopilot_paused or None,
+                launched_by_human=launched_by_human or None,
                 auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                 # D-23: a sandboxed parent's queued child is stamped now, so a deleted
                 # parent row cannot downgrade it before it starts.
@@ -5754,6 +5761,8 @@ class SessionOrchestrator:
         # written only when set so a governed-by-default entry replays on any daemon.
         if autopilot_paused:
             params["autopilot_paused"] = True
+        if launched_by_human:
+            params["launched_by_human"] = True
         if auto_archive_opt_out_reason is not None:
             params["auto_archive_opt_out_reason"] = auto_archive_opt_out_reason
         if parent_session_id is not None:
@@ -5786,6 +5795,7 @@ class SessionOrchestrator:
             display_target_host=display_target_host,
             permission_mode=permission_mode,
             autopilot_paused=autopilot_paused,
+            launched_by_human=launched_by_human,
             auto_archive_opt_out_reason=auto_archive_opt_out_reason)
         self._records[session_id] = rec
         log.info("session.queued id=%s priority=%d origin=%s",
@@ -5802,6 +5812,7 @@ class SessionOrchestrator:
                                  reasoning_effort=None, kind=None, owner_identity=None,
                                  engine=AgentEngine.CLAUDE_CODE,
                                  autopilot_paused: bool = False,
+                                 launched_by_human: bool = False,
                                  auto_archive_opt_out_reason: str | None = None,
                                  model_reason: str | None = None,
                                  platform: str | None = None) -> SessionRecord:
@@ -5848,6 +5859,7 @@ class SessionOrchestrator:
                 display_fallback_reason=display_fallback_reason,
                 display_target_host=display_target_host,
                 autopilot_paused=autopilot_paused or None,
+                launched_by_human=launched_by_human or None,
                 auto_archive_opt_out_reason=auto_archive_opt_out_reason))
             await record_audit(db, type="model_approval.requested", identity=identity,
                                detail={"session_id": session_id, "model": model,
@@ -5863,6 +5875,7 @@ class SessionOrchestrator:
             reasoning_effort=reasoning_effort, kind=kind,
             owner_identity=owner_identity, engine=selected_engine, parent_session_id=parent_session_id,
             autopilot_paused=autopilot_paused,
+            launched_by_human=launched_by_human,
             auto_archive_opt_out_reason=auto_archive_opt_out_reason)
         rec = SessionRecord(
             id=session_id, name=name, account=account or "", engine=selected_engine,
@@ -5879,6 +5892,7 @@ class SessionOrchestrator:
             display_target_host=display_target_host,
             permission_mode=permission_mode,
             autopilot_paused=autopilot_paused,
+            launched_by_human=launched_by_human,
             auto_archive_opt_out_reason=auto_archive_opt_out_reason)
         self._records[session_id] = rec
         log.info("session.pending_approval id=%s model=%s origin=%s",
@@ -6162,6 +6176,8 @@ class SessionOrchestrator:
             kwargs["parent_session_id"] = row.parent_session_id
         if getattr(row, "autopilot_paused", False):
             kwargs["autopilot_paused"] = True
+        if getattr(row, "launched_by_human", None) is True:
+            kwargs["launched_by_human"] = True
         if getattr(row, "auto_archive_opt_out_reason", None) is not None:
             kwargs["auto_archive_opt_out_reason"] = row.auto_archive_opt_out_reason
         return kwargs
@@ -6236,6 +6252,7 @@ class SessionOrchestrator:
                     display_fallback_reason=prior_fallback,
                     display_target_host=prior_target_host,
                     autopilot_paused=kwargs.get("autopilot_paused") or None,
+                    launched_by_human=kwargs.get("launched_by_human") or None,
                     auto_archive_opt_out_reason=kwargs.get("auto_archive_opt_out_reason")))
             restored = dict(kwargs)
             restored["model"] = model
@@ -6260,6 +6277,7 @@ class SessionOrchestrator:
                 display_target_host=prior_target_host,
                 permission_mode=kwargs.get("permission_mode") or "interactive",
                 autopilot_paused=bool(kwargs.get("autopilot_paused")),
+                launched_by_human=bool(kwargs.get("launched_by_human")) or None,
                 auto_archive_opt_out_reason=kwargs.get("auto_archive_opt_out_reason"))
         except Exception:
             # Never let the recovery path mask the real spawn error.
@@ -7301,6 +7319,7 @@ class SessionOrchestrator:
         display_target: str | None = None,
         display_fallback_hint: str | None = None,
         autopilot_paused: bool = False,
+        launched_by_human: bool = False,
         auto_archive_opt_out_reason: str | None = None,
         parent_session_id: str | None = None,
         fork_worktree: worktrees.ForkWorktreeInfo | None = None,
@@ -7518,6 +7537,7 @@ class SessionOrchestrator:
             # keeps a card-menu pause applied WHILE QUEUED from vanishing off the live
             # record when the slot frees (the row already has it; the record would not).
             autopilot_paused = autopilot_paused or bool(getattr(_prior, "autopilot_paused", False))
+            launched_by_human = launched_by_human or getattr(_prior, "launched_by_human", None) is True
             auto_archive_opt_out_reason = (
                 auto_archive_opt_out_reason
                 or getattr(_prior, "auto_archive_opt_out_reason", None))
@@ -7562,6 +7582,7 @@ class SessionOrchestrator:
                 id=session_id, name=name, account=account,
                 account_pinned=account_pinned,
                 autopilot_paused=autopilot_paused,
+                launched_by_human=launched_by_human or None,
                 # Set only by its toggle, which writes the row: carry the prior record's
                 # mirror so a queued → live hand-off doesn't blank the payload field.
                 pr_autofix_paused=bool(getattr(_prior, "pr_autofix_paused", False)),
@@ -7769,6 +7790,7 @@ class SessionOrchestrator:
                         display_fallback_reason=display_fallback_reason,
                         display_target_host=display_target_host,
                         autopilot_paused=autopilot_paused or None,
+                        launched_by_human=launched_by_human or None,
                         auto_archive_opt_out_reason=auto_archive_opt_out_reason,
                         platform=platform,
                         sandbox=_pre_record.sandbox,
@@ -22938,7 +22960,8 @@ class SessionOrchestrator:
 
     async def fork_session(self, session_id: str, *, at_turn_id: str | None, mode: str,
                            request_id: str, prefill: str | None = None,
-                           identity: str = SYSTEM_IDENTITY) -> dict:
+                           identity: str = SYSTEM_IDENTITY,
+                           launched_by_human: bool = False) -> dict:
         """Fork *session_id* at a turn into a new linked child session (D-8).
 
         ``mode == "reply"``: the child holds the history through reply *at_turn_id*.
@@ -22988,7 +23011,8 @@ class SessionOrchestrator:
                 log.info("session.fork_replayed source=%s child=%s", session_id, child_id)
             else:
                 await self._fork_once(rec, child_id, at_turn_id=at_turn_id, mode=mode,
-                                      prefill=prefill, identity=identity)
+                                      prefill=prefill, identity=identity,
+                                      launched_by_human=launched_by_human)
         finally:
             inflight.pop(child_id, None)
             done.set_result(None)
@@ -23012,7 +23036,8 @@ class SessionOrchestrator:
         return True
 
     async def _fork_once(self, rec: SessionRecord, child_id: str, *, at_turn_id: str | None,
-                         mode: str, prefill: str | None, identity: str) -> None:
+                         mode: str, prefill: str | None, identity: str,
+                         launched_by_human: bool = False) -> None:
         """One fork attempt for ``fork_session`` (see there)."""
         from server.sessions import fork as fk
         from server.sessions.engine import fork_supported
@@ -23108,7 +23133,7 @@ class SessionOrchestrator:
                 reasoning_effort=rec.reasoning_effort, engine=rec.engine,
                 parent_session_id=session_id, fork_worktree=fork_wt, fork_from=fork_from,
                 platform=await self._session_platform(session_id),
-                sandbox=rec.sandbox is True)
+                sandbox=rec.sandbox is True, launched_by_human=launched_by_human)
         except BaseException:
             await self._run_rollback_shielded(
                 self._discard_fork_and_record(fork_wt),
@@ -23860,6 +23885,7 @@ class SessionOrchestrator:
             inferred_goal=getattr(row, "inferred_goal", None),
             initial_prompt=getattr(row, "initial_prompt", None),
             autopilot_paused=bool(getattr(row, "autopilot_paused", False)),
+            launched_by_human=getattr(row, "launched_by_human", None),
             pr_autofix_paused=bool(getattr(row, "pr_autofix_paused", False)),
             auto_archive_opt_out_reason=getattr(row, "auto_archive_opt_out_reason", None),
             auto_resume_opt_out=bool(getattr(row, "auto_resume_opt_out", None)) or None,

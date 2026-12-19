@@ -14,11 +14,13 @@ CHROME_TOOL_PREFIX = "mcp__claude-in-chrome__"
 
 
 def browser_eligible(rec: SessionRecord, *, enabled: bool | None = None) -> bool:
-    """Flag on, UI-started (``origin`` NULL), Claude engine, Anthropic account, not the
+    """Flag on, positively marked ``launched_by_human`` (deny by default), ``origin`` NULL, Claude engine, Anthropic account, not the
     assistant drawer, not a dispatched child (forks stay eligible). An unknown account is ineligible rather than an error."""
     if enabled is None:
         enabled = get_settings().claude_in_chrome_enabled
-    if not enabled or rec.origin is not None or is_assistant(rec):
+    if not enabled or getattr(rec, "launched_by_human", None) is not True:
+        return False
+    if rec.origin is not None or is_assistant(rec):
         return False
     if steering_parent(rec) is not None:  # dispatched child; a fork has none
         return False
