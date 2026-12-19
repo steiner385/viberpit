@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from server.config import get_settings
+from server.sessions.child_sessions import steering_parent
 from server.sessions.engine import AgentEngine
 from server.sessions.types import SessionRecord, is_assistant
 from viberpit.account_registry import PROVIDER_ANTHROPIC, UnknownAccountError
@@ -10,10 +11,12 @@ from viberpit.accounts import provider_of
 
 def browser_eligible(rec: SessionRecord, *, enabled: bool | None = None) -> bool:
     """Flag on, UI-started (``origin`` NULL), Claude engine, Anthropic account, not the
-    assistant drawer. An unknown account is ineligible rather than an error."""
+    assistant drawer, not a dispatched child (forks stay eligible). An unknown account is ineligible rather than an error."""
     if enabled is None:
         enabled = get_settings().claude_in_chrome_enabled
     if not enabled or rec.origin is not None or is_assistant(rec):
+        return False
+    if steering_parent(rec) is not None:  # dispatched child; a fork has none
         return False
     if rec.engine != AgentEngine.CLAUDE_CODE:
         return False

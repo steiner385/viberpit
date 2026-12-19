@@ -33,12 +33,16 @@ def test_ui_started_claude_anthropic_session_is_eligible(kind):
 @pytest.mark.parametrize("kw", [
     {"origin": "backlog-runner"},
     {"origin": "auto-123"},
-    {"origin": "auto-123", "parent_session_id": "p1"},
+    {"parent_session_id": "p1", "is_fork": False},
     {"kind": ASSISTANT_KIND},
     {"engine": AgentEngine.CODEX},
 ])
 def test_ineligible_records(kw):
     assert browser_eligible(_rec(**kw), enabled=True) is False
+
+
+def test_fork_stays_eligible():
+    assert browser_eligible(_rec(parent_session_id="p1", is_fork=True), enabled=True) is True
 
 
 def test_flag_off_is_ineligible():

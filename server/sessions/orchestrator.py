@@ -3338,8 +3338,8 @@ class SessionOrchestrator:
                     merged["replay-user-messages"] = None
                 # Claude in Chrome (server/browsers/policy.py): re-evaluated on every
                 # spawn, so resume / fork / daemon restart keep it and automations never gain it.
-                rec = getattr(self, "_records", {}).get(session_id)
-                if rec is not None and browser_eligible(rec):
+                session_rec = getattr(self, "_records", {}).get(session_id)
+                if session_rec is not None and browser_eligible(session_rec):
                     merged["chrome"] = None
                 if merged:
                     kw["extra_args"] = merged
