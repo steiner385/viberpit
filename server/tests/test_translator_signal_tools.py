@@ -231,7 +231,7 @@ def test_the_signal_tool_names_come_from_the_spec_registry():
     assert SIGNAL_TOOL_NAMES == {"mark_complete", "mark_no_pr", "hand_back", "set_hold",
                                  "propose_decision", "share_artifact", "request_model",
                                  "reply_to_child", "rename_self", "snooze",
-                                 "roadmap_milestone_note"}
+                                 "roadmap_milestone_note", "use_browser"}
     assert TURN_SIGNAL_NAMES < SIGNAL_TOOL_NAMES
     assert TURN_SIGNAL_NAMES == {"mark_complete", "mark_no_pr", "hand_back",
                                  "request_model"}
@@ -240,6 +240,8 @@ def test_the_signal_tool_names_come_from_the_spec_registry():
     # `propose_decision` is followed by `mark_no_pr("awaiting-decision")`, which does.
     assert "set_hold" not in TURN_SIGNAL_NAMES
     assert "propose_decision" not in TURN_SIGNAL_NAMES
+    # use_browser ends no turn; its ordinary ToolCall card is the transcript's record.
+    assert "use_browser" not in TURN_SIGNAL_NAMES
     # `share_artifact` stays out for the strongest reason of all: the card IS the
     # feature — suppressing it would hide exactly what the tool exists to show.
     assert "share_artifact" not in TURN_SIGNAL_NAMES

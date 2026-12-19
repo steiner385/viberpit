@@ -33,7 +33,7 @@ function LabelEditor({ browser, initial }: { browser: BrowserRow; initial: strin
       className="flex flex-wrap items-end gap-2"
       onSubmit={(e) => {
         e.preventDefault()
-        set.mutate({ deviceId: browser.deviceId, account: browser.account, label: label.trim() })
+        set.mutate({ deviceId: browser.deviceId, label: label.trim() })
       }}
     >
       <Field label="Label" htmlFor={id} className="min-w-40 flex-1">
@@ -67,7 +67,7 @@ function BrowserItem({ browser, data }: { browser: BrowserRow; data: BrowsersRes
         {!isPreferred && (
           <Button type="button" size="sm" variant="secondary" disabled={set.isPending}
                   aria-label={`Use ${browser.name} as preferred`}
-                  onClick={() => set.mutate({ deviceId: browser.deviceId, account: browser.account })}>
+                  onClick={() => set.mutate({ deviceId: browser.deviceId })}>
             Use as preferred
           </Button>
         )}

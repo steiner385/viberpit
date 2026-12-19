@@ -104,12 +104,12 @@ def _pref(b):
     return {"deviceId": b.device_id, "account": b.account, "label": b.name, "online": False}
 
 
-async def _audits():
+async def _audits(kind="browser.use"):
     from server.db import db_session
     from server.db.models import AuditEvent
     async with db_session() as db:
         rows = (await db.execute(
-            select(AuditEvent).where(AuditEvent.type == "browser.use"))).scalars()
+            select(AuditEvent).where(AuditEvent.type == kind))).scalars()
         return [r.detail for r in rows]
 
 
@@ -135,7 +135,7 @@ async def test_preferred_on_other_account_records_a_pending_switch(isolated_db, 
     out = await h.use()
     assert out["kind"] == "switch" and out["account"] == "beta" and out["deviceId"] == "d-other"
     assert "End your turn now" in out["message"]
-    assert h.o._pending_browser_switch == {"s1": ("beta", "d-other")}
+    assert h.o._pending_browser_switch == {"s1": "beta"}
     [data] = await _audits()
     assert data["switched"] is True and data["asked"] is False and data["account"] == "beta"
 
@@ -216,6 +216,18 @@ async def test_idle_status_switches_once_then_sends_browser_ready(isolated_db, m
     assert [(sid, text) for sid, text, _ in h.prompts] == [("s1", browser_ready_prompt("beta"))]
     assert h.prompts[0][2].get("replayable") is False
     assert h.o._pending_browser_switch == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result", ["rotated", "failed"])
+async def test_the_after_turn_switch_is_audited(isolated_db, monkeypatch, result):
+    h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(OTHER),
+           switch_result=result)
+    await h.use()
+    h.o._maybe_apply_browser_switch("s1", "done")
+    await h.run_spawned()
+    assert await _audits("browser.switch") == [
+        {"session_id": "s1", "account": "beta", "result": result}]
 
 
 @pytest.mark.asyncio
@@ -308,7 +320,7 @@ async def test_teardown_clears_the_pending_switch(isolated_db, monkeypatch):
     async def release_lease(sid):
         pass
     h.o._release_session_lease = release_lease
-    assert h.o._pending_browser_switch == {"s1": ("beta", "d-other")}
+    assert h.o._pending_browser_switch == {"s1": "beta"}
     await h.o._teardown_driver_state("s1")
     assert h.o._pending_browser_switch == {}
 
@@ -341,7 +353,7 @@ async def test_confirm_records_the_switch_and_audits_confirmed(isolated_db, monk
     h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(MINE))
     out = await h.confirm("d-other", "beta", "Home PC")
     assert out["kind"] == "switch" and "End your turn now" in out["message"]
-    assert h.o._pending_browser_switch == {"s1": ("beta", "d-other")}
+    assert h.o._pending_browser_switch == {"s1": "beta"}
     [data] = await _audits()
     assert data["confirmed"] is True and data["switched"] is True
 
@@ -402,7 +414,7 @@ async def test_another_manual_switch_drops_the_pending_switch(isolated_db, monke
     h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(OTHER))
     await h.use()
     del h.o.switch_account_manual          # back to the real method
-    monkeypatch.setattr(orch_mod.ccswitch_accounts, "list_accounts",
+    monkeypatch.setattr("viberpit.accounts.list_accounts",
                         lambda: [{"name": "alpha"}, {"name": "beta"}])
 
     async def reassign(rec, new, *, reason):
@@ -448,4 +460,4 @@ async def test_an_audit_failure_still_answers_and_keeps_state_consistent(isolate
     monkeypatch.setattr(audit_mod, "record_audit", boom)
     h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(OTHER))
     out = await h.use()
-    assert out["kind"] == "switch" and h.o._pending_browser_switch == {"s1": ("beta", "d-other")}
+    assert out["kind"] == "switch" and h.o._pending_browser_switch == {"s1": "beta"}

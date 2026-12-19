@@ -49,7 +49,7 @@ export function useRefreshBrowsers() {
 export function useSetPreferredBrowser() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (body: { deviceId: string; account: string; label?: string }) =>
+    mutationFn: (body: { deviceId: string; label?: string }) =>
       api.put<BrowsersResponse>('/browsers/preferred', body),
     onSuccess: () => qc.invalidateQueries({ queryKey: BROWSERS_KEY }),
   })

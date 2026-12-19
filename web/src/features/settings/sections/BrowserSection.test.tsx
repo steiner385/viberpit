@@ -72,7 +72,7 @@ describe('BrowserSection', () => {
     mount()
     const work = await screen.findByRole('group', { name: 'work' })
     fireEvent.click(within(work).getByRole('button', { name: /Use Chrome on Mac as preferred/ }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/browsers/preferred', { deviceId: 'd1', account: 'work' }))
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/browsers/preferred', { deviceId: 'd1' }))
   })
 
   it('marks the preferred row with a badge and its label, and saves a trimmed label', async () => {
@@ -86,7 +86,7 @@ describe('BrowserSection', () => {
     expect(within(work).queryByText('Chrome on Mac')).toBeNull()
     fireEvent.change(input, { target: { value: '  Laptop  ' } })
     fireEvent.click(within(work).getByRole('button', { name: 'Save label' }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/browsers/preferred', { deviceId: 'd1', account: 'work', label: 'Laptop' }))
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/browsers/preferred', { deviceId: 'd1', label: 'Laptop' }))
   })
 
   it('warns when the preferred browser is offline', async () => {

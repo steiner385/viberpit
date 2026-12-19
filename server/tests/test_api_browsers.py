@@ -122,3 +122,35 @@ def test_delete_clears(env):
         c.put("/api/browsers/preferred", headers=_H, json={"deviceId": "dev1"})
         assert c.delete("/api/browsers/preferred", headers=_H).status_code == 200
         assert c.get("/api/browsers", headers=_H).json()["preferred"] is None
+
+
+# The preferred browser decides which account a session may be moved to without a card
+# (use_browser), so only a person may choose it — never an agent token or a local process.
+
+@pytest.mark.parametrize("via", ["assistant", "session", "local", "local-trusted"])
+def test_a_non_human_caller_cannot_set_or_clear_the_preferred_browser(env, monkeypatch, via):
+    from server.auth import identity
+    real = identity.human_gate_via
+    forced: dict[str, str | None] = {}
+    monkeypatch.setattr(identity, "human_gate_via",
+                        lambda req: forced["via"] if forced else real(req))
+    with _client() as c:
+        assert c.put("/api/browsers/preferred", headers=_H,
+                     json={"deviceId": "dev1"}).status_code == 200
+        forced["via"] = via
+        put = c.put("/api/browsers/preferred", headers=_H, json={"deviceId": "dev1"})
+        delete = c.delete("/api/browsers/preferred", headers=_H)
+        forced.clear()
+        still = c.get("/api/browsers", headers=_H).json()["preferred"]
+    assert put.status_code == 403 and delete.status_code == 403
+    assert put.json()["detail"]["code"] == delete.json()["detail"]["code"]
+    assert still is not None and still["deviceId"] == "dev1"
+
+
+def test_an_unattested_local_caller_cannot_set_the_preferred_browser(env, monkeypatch):
+    from server.auth import identity
+    monkeypatch.setattr(identity, "attested_front_end_hop", lambda _conn: False)
+    with _client() as c:
+        put = c.put("/api/browsers/preferred", headers=_H, json={"deviceId": "dev1"})
+        delete = c.delete("/api/browsers/preferred", headers=_H)
+    assert put.status_code == 403 and delete.status_code == 403

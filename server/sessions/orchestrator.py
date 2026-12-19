@@ -1579,10 +1579,10 @@ class SessionOrchestrator:
         from server.sessions.self_model_guards import SelfModelState  # noqa: F401
         self._self_model_state: dict[str, SelfModelState] = {}
         self._handled_model_requests: dict[str, str] = {}
-        # Claude in Chrome: session_id → (account, device_id) a `use_browser` call asked
-        # to move to; last write wins, consumed once at the turn's end
+        # Claude in Chrome: session_id → the account a `use_browser` call asked to move
+        # to; last write wins, consumed once at the turn's end
         # (_maybe_apply_browser_switch), dropped with the driver state.
-        self._pending_browser_switch: dict[str, tuple[str, str]] = {}
+        self._pending_browser_switch: dict[str, str] = {}
         # Failure-driven recovery: quarantine + per-session rotation cap. Clock is
         # injectable for deterministic tests; production uses wall-clock time. The
         # recompose-attempt map distinguishes a first 401 (heal in place) from a
@@ -32275,7 +32275,7 @@ class SessionOrchestrator:
     async def _record_browser_use(self, session_id: str, res: Resolution, *,
                                   identity: str, confirmed: bool) -> dict:
         """Audit ``browser.use``, then make the pending switch agree with the answer
-        returned: a ``switch`` records ``(account, device_id)``, anything else drops an
+        returned: a ``switch`` records the target account, anything else drops an
         earlier one (the last call in a turn stands). An audit failure is logged and does
         not change what the session is told."""
         from server.audit import record_audit
@@ -32297,8 +32297,7 @@ class SessionOrchestrator:
         except Exception:  # noqa: BLE001 - an audit failure must never fail the tool
             log.warning("browser.use audit failed session=%s", session_id, exc_info=True)
         if res.kind == "switch" and res.target is not None:
-            self._pending_browser_switch[session_id] = (res.target.account,
-                                                        res.target.device_id)
+            self._pending_browser_switch[session_id] = res.target.account
         else:
             self._pending_browser_switch.pop(session_id, None)
         return out
@@ -32360,14 +32359,16 @@ class SessionOrchestrator:
             return
         if getattr(self._drivers.get(session_id), "awaiting_user_input", False):
             return
-        account, _device_id = pending.pop(session_id)
+        account = pending.pop(session_id)
         self._spawn(self._apply_browser_switch(session_id, account),
                     name=f"browser-switch-{session_id}")
 
     async def _apply_browser_switch(self, session_id: str, account: str) -> None:
         """Re-check ``switch_block`` (state may have moved since `use_browser`), move the
         session to *account*, then resume it with a ``<browser-ready>`` prompt saying
-        whether that happened. Never raises into the task runner."""
+        whether that happened, auditing ``browser.switch``. Never raises into the task
+        runner."""
+        from server.audit import record_audit
         from server.browsers.resolve import browser_ready_prompt, switch_failed_prompt
         rec = self._records.get(session_id)
         if rec is None:
@@ -32385,6 +32386,13 @@ class SessionOrchestrator:
                         exc_info=True)
             result = "failed"
         log.info("browser.switch session=%s account=%s result=%s", session_id, account, result)
+        try:
+            async with db_session() as db:
+                await record_audit(db, "browser.switch", SYSTEM_IDENTITY, {
+                    "session_id": session_id, "account": account, "result": result},
+                    via="session")
+        except Exception:  # noqa: BLE001 - an audit failure must never stop the resume
+            log.warning("browser.switch audit failed session=%s", session_id, exc_info=True)
         text = (browser_ready_prompt(account) if result == "rotated"
                 else switch_failed_prompt(account, result))
         try:
