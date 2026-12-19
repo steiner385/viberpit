@@ -16,15 +16,15 @@ from server.sessions.tools.registry import SESSION_TOOL_SPECS, TURN_SIGNAL_NAMES
 from server.sessions.tools.tools import build_session_tools
 
 
-def _ctx(*, use_browser=None, browser_tools=True, signalling_tools=True):
+def _ctx(*, use_browser=None, confirm=None, browser_tools=True, signalling_tools=True):
     return SessionToolContext(session_id="s1", identity="u@x", kind="coding",
                               engine="claude_code", record=lambda: None,
                               signalling_tools=signalling_tools, browser_tools=browser_tools,
-                              use_browser=use_browser)
+                              use_browser=use_browser, confirm_browser_switch=confirm)
 
 
-def _tool(ctx):
-    return next(t for t in build_session_tools(ctx) if t.name == "use_browser")
+def _tool(ctx, name="use_browser"):
+    return next(t for t in build_session_tools(ctx) if t.name == name)
 
 
 def test_spec_is_a_signal_and_not_a_turn_signal():
@@ -39,6 +39,51 @@ def test_spec_is_a_signal_and_not_a_turn_signal():
 def test_mounted_iff_signalling_tools_and_browser(signalling, browser, mounted):
     names = mounted_names(signalling_tools=signalling, self_model_switch=False, browser=browser)
     assert ("use_browser" in names) is mounted
+    assert ("confirm_browser_switch" in names) is mounted
+
+
+def test_confirm_is_a_never_ruled_mutation():
+    """Its card IS the user's approval of a non-preferred account move (the
+    request_draft_ready precedent): a card in every mode, never a standing rule."""
+    from server.permission_rules.patterns import NEVER_RULED_TOOLS
+    spec = SESSION_TOOL_SPECS["confirm_browser_switch"]
+    assert spec.tool_class is ToolClass.MUTATION
+    assert spec.title == "Switch accounts to use a browser"
+    from viberpit import brand
+    assert f"{brand.MCP_TOOL_PREFIX}confirm_browser_switch" in NEVER_RULED_TOOLS
+    assert "confirm_browser_switch" not in TURN_SIGNAL_NAMES
+
+
+@pytest.mark.asyncio
+async def test_confirm_raises_a_card_even_in_full_auto():
+    from viberpit import brand
+    from server.sessions.permissions import PermissionRegistry
+    reg = PermissionRegistry()
+    pid, _fut, _ = await reg.request(
+        "s1", "t1", f"{brand.MCP_TOOL_PREFIX}confirm_browser_switch",
+        {"deviceId": "d", "account": "beta", "label": "Home PC"},
+        mode="full-auto", denylist=[], identity="u@x")
+    assert pid is not None
+
+
+def test_confirm_handler_makes_one_call_with_the_card_input():
+    seen = []
+
+    async def confirm(device_id, *, account, label):
+        seen.append((device_id, account, label))
+        return {"kind": "switch", "message": "m"}
+    out = asyncio.run(_tool(_ctx(confirm=confirm), "confirm_browser_switch").handler(
+        {"deviceId": "d1", "account": "beta", "label": "Home PC"}))
+    assert seen == [("d1", "beta", "Home PC")]
+    assert json.loads(out["content"][-1]["text"])["data"]["kind"] == "switch"
+
+
+@pytest.mark.parametrize("args", [{}, {"deviceId": "d1"}, {"deviceId": "d1", "account": "b"}])
+def test_confirm_handler_requires_every_card_field(args):
+    async def confirm(*a, **k):
+        raise AssertionError("must not be called")
+    assert asyncio.run(_tool(_ctx(confirm=confirm), "confirm_browser_switch").handler(
+        args)).get("is_error")
 
 
 def test_default_is_unmounted():
@@ -89,6 +134,7 @@ def test_instruction_names_use_browser_only_when_mounted():
     off = session_instructions(session_tools=True, signalling_tools=True,
                                self_model_switch=False)
     assert "`use_browser`" in on and "use_browser" not in off
+    assert "`confirm_browser_switch`" in on and "confirm_browser_switch" not in off
 
 
 def test_claude_append_follows_the_chrome_flag(monkeypatch):
@@ -145,7 +191,8 @@ async def test_human_launched_session_gets_use_browser(isolated_db, tmp_path, mo
                                                        _chrome_on):
     ctx, names, s = await _overlay_ctx(tmp_path, monkeypatch, launched_by_human=True)
     assert ctx.browser_tools is True and "use_browser" in names
-    assert ctx.use_browser is not None
+    assert ctx.use_browser is not None and ctx.confirm_browser_switch is not None
+    assert "confirm_browser_switch" in names
 
 
 @pytest.mark.asyncio

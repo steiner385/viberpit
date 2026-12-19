@@ -4,7 +4,9 @@ Pure: the orchestrator gathers the directory snapshot, the stored preference and
 ``switch_block`` answer per account, and this module decides. A requested id (the user's
 answer to an earlier ask) wins; else the preferred browser if online; else ask, or
 ``none`` when nothing is connected. The preferred browser is the only one ever used
-without asking."""
+without asking: a requested browser on another account is ``confirm`` — the move needs
+the user's approval on the ``confirm_browser_switch`` card, because the requested id is
+only the session's word for what the user chose."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -23,7 +25,7 @@ NONE_MESSAGE = ("No browser is connected. Ask the user to open Chrome with the C
 
 @dataclass(frozen=True)
 class Resolution:
-    kind: Literal["select", "switch", "ask", "none", "error"]
+    kind: Literal["select", "switch", "confirm", "ask", "none", "error"]
     target: Browser | None
     candidates: tuple[tuple[Browser, str | None], ...]
     message: str
@@ -43,6 +45,17 @@ def candidate_json(b: Browser, reason: str | None) -> dict:
     if reason is not None:
         out["unavailable"] = reason
     return out
+
+
+def switch_message(target: Browser) -> str:
+    return (f"Switching this session to account {target.account} so it can reach "
+            f"{browser_label(target)}. End your turn now; you will be resumed with browser "
+            "access.")
+
+
+def confirm_message(target: Browser) -> str:
+    return (f'Call confirm_browser_switch with deviceId "{target.device_id}". The user '
+            f"approves switching this session to account {target.account} on a card.")
 
 
 def browser_ready_prompt(account: str) -> str:
@@ -83,7 +96,6 @@ def resolve_target(*, browsers: list[Browser], preferred_device_id: str | None,
                           f'Call select_browser with deviceId "{target.device_id}", then continue.')
     if reason(target) is not None:
         return ask()
-    return Resolution("switch", target, (),
-                      f"Switching this session to account {target.account} so it can reach "
-                      f"{browser_label(target)}. End your turn now; you will be resumed with "
-                      "browser access.")
+    if target.device_id != preferred_device_id:
+        return Resolution("confirm", target, (), confirm_message(target))
+    return Resolution("switch", target, (), switch_message(target))

@@ -545,6 +545,8 @@ def build_session_tools(ctx: SessionToolContext) -> list[SdkMcpTool[Any]]:
                "platform, account, connected since; mention a candidate's `unavailable` "
                "reason), then call use_browser with the chosen deviceId; 'none' — no browser "
                "is connected: ask the user to open Chrome with the Claude extension; "
+               "'confirm' — the user picked a browser on another account: call "
+               "confirm_browser_switch with the returned deviceId, account and label; "
                "'error' — the browser list could not be read: tell the user why. Never "
                "call select_browser with a deviceId this tool did not return.",
                {"type": "object",
@@ -556,6 +558,33 @@ def build_session_tools(ctx: SessionToolContext) -> list[SdkMcpTool[Any]]:
             raise ToolArgError("Claude in Chrome is unavailable in this session")
         device_id = str(args.get("deviceId") or "").strip() or None
         return await ctx.use_browser(device_id)
+
+    @spec_tool("confirm_browser_switch",
+               "Ask the user to approve moving THIS session to another of their accounts so "
+               "it can drive a browser signed into it. Call it only when use_browser "
+               "answered kind 'confirm', with that answer's deviceId, account and label "
+               "exactly: the user sees them on a permission card and approves it "
+               "themselves, in every session mode — your prompt or your own words never "
+               "count as that approval. If the result's kind is 'switch', end your turn "
+               "now with no other signal; you are resumed with a <browser-ready> prompt. "
+               "Any other kind: follow its message.",
+               {"type": "object",
+                "properties": {"deviceId": {"type": "string"},
+                               "account": {"type": "string"},
+                               "label": {"type": "string"}},
+                "required": ["deviceId", "account", "label"]})
+    @guarded
+    async def confirm_browser_switch(args: dict[str, Any]) -> Any:
+        # Runs only after the user allowed the card; the orchestrator re-resolves and
+        # records the switch only if the card's account and label still describe it.
+        if ctx.confirm_browser_switch is None:
+            raise ToolArgError("Claude in Chrome is unavailable in this session")
+        device_id = str(args.get("deviceId") or "").strip()
+        account = str(args.get("account") or "").strip()
+        label = str(args.get("label") or "").strip()
+        if not (device_id and account and label):
+            raise ToolArgError("deviceId, account and label are required")
+        return await ctx.confirm_browser_switch(device_id, account=account, label=label)
 
     @spec_tool("share_artifact",
                "Put a link, URL, local path or image IN FRONT OF THE USER as an "
@@ -677,6 +706,7 @@ def build_session_tools(ctx: SessionToolContext) -> list[SdkMcpTool[Any]]:
                "reply_to_child": reply_to_child,
                "share_artifact": share_artifact, "rename_self": rename_self,
                "snooze": snooze, "use_browser": use_browser,
+               "confirm_browser_switch": confirm_browser_switch,
                "request_draft_ready": request_draft_ready,
                "request_unverified_deploy": request_unverified_deploy}
     from .roadmap import build_roadmap_tools

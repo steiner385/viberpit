@@ -80,6 +80,12 @@ SESSION_TOOL_SPECS: dict[str, ToolSpec] = {s.name: s for s in [
     # `browser_eligible` session (server/browsers/policy.py). Absent from
     # TURN_SIGNAL_NAMES: the ordinary ToolCall card is the transcript's record.
     ToolSpec("use_browser", ToolClass.SIGNAL, "Choose a browser for Claude in Chrome"),
+    # MUTATION, the request_draft_ready precedent: moving this session to the account of a
+    # browser that is NOT the owner's preferred one needs the user's approval, and the
+    # permission layer's card (every mode, never a standing rule — NEVER_RULED_TOOLS) is
+    # that approval. Mounted exactly when `use_browser` is.
+    ToolSpec("confirm_browser_switch", ToolClass.MUTATION, "Switch accounts to use a browser",
+             idempotent=False),
     # MUTATION: it creates a session the user sees on the board. Gated on its
     # annotation by the permission layer, exactly like the assistant drawer's
     # create_session: our own MUTATION tools raise a card in EVERY session mode
@@ -198,7 +204,7 @@ def mounted_names(*, signalling_tools: bool, self_model_switch: bool,
     # `use_browser` rides only for a session `browser_eligible` says gets Claude in Chrome
     # (``browser``) — the same answer that put `--chrome` on its spawn.
     if signalling_tools and browser:
-        names = names + ("use_browser",)
+        names = names + ("use_browser", "confirm_browser_switch")
     return names
 
 

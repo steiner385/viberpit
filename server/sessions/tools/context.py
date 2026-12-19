@@ -68,6 +68,9 @@ class SessionToolContext:
     #: ``use_browser(device_id)``: bound to ``use_browser_for_session(session_id, …,
     #: identity=owner)``; the `use_browser` handler's ONE call. None when unwired (tests).
     use_browser: Callable[[str | None], Awaitable[dict]] | None = None
+    #: ``confirm_browser_switch(device_id, *, account, label)``: bound to
+    #: ``confirm_browser_switch_for_session``; that tool's ONE call. None when unwired.
+    confirm_browser_switch: Callable[..., Awaitable[dict]] | None = None
 
 
 def context_snapshot(ctx: SessionToolContext) -> dict[str, Any]:

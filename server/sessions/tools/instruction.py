@@ -91,6 +91,8 @@ _BLURBS: dict[str, str] = {
                "turn with no other signal; a prompt wakes you."),
     "use_browser": ("you need a Chrome browser (Claude in Chrome): call it before any "
                     "browser tool; it picks the browser or tells you to ask the user."),
+    "confirm_browser_switch": ("use_browser answered `confirm`: asks the user, on a card, to "
+                               "move this session to that browser's account."),
     "request_model": "you want to run the rest of the work on a different model tier.",
     "dispatch_session": "you need a linked child session the user can steer independently.",
     "reply_to_child": ("a child session handed back or stopped and you can answer, "

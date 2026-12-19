@@ -29,9 +29,27 @@ def test_preferred_online_on_another_account_switches():
                          "End your turn now; you will be resumed with browser access.")
 
 
-def test_requested_id_wins_over_preferred():
+def test_requested_id_wins_over_preferred_but_a_non_preferred_move_needs_confirm():
+    """Only the preferred browser is used without asking: a requested browser on another
+    account is the session's word for the user's choice, so the move goes to a card."""
     r = _resolve([MINE, OTHER], preferred="d-mine", requested="d-other")
+    assert r.kind == "confirm" and r.target == OTHER
+    assert r.message == ('Call confirm_browser_switch with deviceId "d-other". The user '
+                         "approves switching this session to account beta on a card.")
+
+
+def test_requested_id_without_any_preference_needs_confirm():
+    assert _resolve([MINE, OTHER], requested="d-other").kind == "confirm"
+
+
+def test_requesting_the_preferred_browser_on_another_account_still_switches():
+    r = _resolve([MINE, OTHER], preferred="d-other", requested="d-other")
     assert r.kind == "switch" and r.target == OTHER
+
+
+def test_blocked_requested_browser_asks_rather_than_confirms():
+    r = _resolve([MINE, OTHER], requested="d-other", block=lambda a: "account disabled")
+    assert r.kind == "ask"
 
 
 def test_requested_id_on_session_account_selects():
@@ -99,7 +117,7 @@ def test_candidate_json_shape():
 
 def test_label_falls_back_to_device_id():
     nameless = Browser("d-x", "", "linux", 0, "beta")
-    assert "reach d-x." in _resolve([nameless], requested="d-x").message
+    assert "reach d-x." in _resolve([nameless], preferred="d-x").message
 
 
 def test_prompts_after_a_switch():

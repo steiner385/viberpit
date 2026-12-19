@@ -213,6 +213,7 @@ from server.sessions.types import (
 from server.auth.identity import LEGACY_LAN_IDENTITY
 from server.sessions.usage_stall import is_usage_stalled
 from server.browsers.policy import browser_eligible
+from server.browsers.resolve import Resolution
 from server.config import env_float
 from server.time_iso import iso_utc
 from server.usage.poller import UsagePoller
@@ -276,6 +277,7 @@ _ACTIVE_STATUSES = frozenset({"in_progress", "working", "waiting_input", "conden
 # rehydrate()'s interrupted_by_restart flag (#434) covers those instead. "working"
 # is the legacy pre-crash spelling of an active turn (see rehydrate()).
 _REPLAY_STATUSES = _status_mod.MID_TURN_STATUSES | frozenset({"working"})
+_BROWSER_UNAVAILABLE = "Claude in Chrome is not available in this session."
 
 # The auth_stale backoff wait (_recover_auth_stale). A module seam so tests observe the
 # delays without sleeping them.
@@ -2790,7 +2792,9 @@ class SessionOrchestrator:
             snooze=functools.partial(self.snooze_session, session_id, identity=identity),
             browser_tools=session_rec is not None and browser_eligible(session_rec),
             use_browser=functools.partial(self.use_browser_for_session, session_id,
-                                          identity=identity))
+                                          identity=identity),
+            confirm_browser_switch=functools.partial(
+                self.confirm_browser_switch_for_session, session_id, identity=identity))
         if selected is AgentEngine.CODEX:
             from server.sessions.tools.codex import CodexSessionTools
             self.register_overlay(session_id, CodexSessionTools.build(ctx))
@@ -28022,6 +28026,8 @@ class SessionOrchestrator:
             return "skipped:not-found"
         record.account_pinned = pinned
         await self._persist_pin(session_id, pinned)
+        # A pending `use_browser` move was checked against the old pin: drop it.
+        getattr(self, "_pending_browser_switch", {}).pop(session_id, None)
         if not pinned and record.status == "limited":
             self._spawn(self._rotate_away(record, reason="unpinned"),
                         name=f"unpin-rotate-{session_id}")
@@ -31890,7 +31896,8 @@ class SessionOrchestrator:
         except Exception:
             log.warning("mark_org_denied_audit failed account=%s", account, exc_info=True)
 
-    async def switch_account_manual(self, session_id: str, new_account: str) -> str:
+    async def switch_account_manual(self, session_id: str, new_account: str, *,
+                                    _browser_switch: bool = False) -> str:
         """User-initiated account switch: resumes the conversation on new_account via
         the shared _reassign primitive (same path as auto-rotation / recovery), then
         pins the session against usage-ceiling rotation IFF the switch actually
@@ -31906,6 +31913,10 @@ class SessionOrchestrator:
         record = self._records.get(session_id)
         if record is None:
             raise KeyError(session_id)
+        if not _browser_switch:
+            # Any other switch supersedes a pending `use_browser` move (its checks were
+            # made against the account this call is about to change).
+            getattr(self, "_pending_browser_switch", {}).pop(session_id, None)
         # Allow switching even when there is no live driver: the session may have
         # lost its driver because the account's proxy died (Copilot quota exhaustion).
         # _reassign now handles the driverless case by rebuilding from record state.
@@ -32219,30 +32230,13 @@ class SessionOrchestrator:
     # Claude in Chrome: `use_browser` and the after-turn account switch
     # ------------------------------------------------------------------
 
-    async def use_browser_for_session(self, session_id: str, device_id: str | None, *,
-                                      identity: str) -> dict:
-        """The `use_browser` tool's ONE call: resolve which browser this session drives
-        (``server/browsers/resolve.py``), record a pending after-turn switch when the
-        browser is on another account, and audit ``browser.use``.
-
-        Returns ``{"kind", "message", "deviceId"?, "account"?, "candidates"?}``. A
-        ``select``/``ask``/``none`` answer drops any earlier pending switch: the last
-        call in a turn is the one that stands."""
-        from server.audit import record_audit
-        from server.browsers.directory import get_directory
-        from server.browsers.resolve import candidate_json, resolve_target
+    async def _browser_switch_block(self, rec: SessionRecord) -> Callable[[str], str | None]:
+        """``switch_block(account)`` for *rec*: the human reason the session cannot move to
+        that account, or None. Gathered fresh per call (account store, engine check), so
+        both the resolver and the after-turn re-check see current state. Reasons, in order:
+        pinned elsewhere, disabled, at its usage limit, can't run this engine."""
         from server.sessions.model_policy import quota_model
         from viberpit import accounts as acct_store
-        rec = self._records.get(session_id)
-        if rec is None:
-            raise KeyError(session_id)
-        if not browser_eligible(rec):
-            return {"kind": "error",
-                    "message": "Claude in Chrome is not available in this session."}
-        snap = await get_directory().snapshot(refresh=True)
-        errors = [r.error for r in snap.results.values() if r.error]
-        all_failed = bool(snap.results) and len(errors) == len(snap.results)
-        pref = await self._preferred_browser()
         enabled = {a["name"] for a in await account_store_io(acct_store.list_accounts)
                    if a.get("enabled")}
         capable = await self._accounts_able_to_run(rec.engine)
@@ -32258,37 +32252,111 @@ class SessionOrchestrator:
             if account not in capable:
                 return "account can't run this session"
             return None
+        return switch_block
 
-        res = resolve_target(
+    async def _resolve_browser(self, rec: SessionRecord,
+                               device_id: str | None) -> Resolution:
+        """A fresh resolution for *rec*: directory snapshot (``refresh=True``, debounced),
+        the stored preference and ``switch_block``. The probe error is reported only when
+        every account's probe failed."""
+        from server.browsers.directory import get_directory
+        from server.browsers.resolve import resolve_target
+        snap = await get_directory().snapshot(refresh=True)
+        errors = [r.error for r in snap.results.values() if r.error]
+        all_failed = bool(snap.results) and len(errors) == len(snap.results)
+        pref = await self._preferred_browser()
+        return resolve_target(
             browsers=snap.browsers(),
             preferred_device_id=str(pref["deviceId"]) if pref else None,
             requested_device_id=device_id, session_account=rec.account,
-            switch_block=switch_block, error=errors[0] if all_failed else None)
+            switch_block=await self._browser_switch_block(rec),
+            error=errors[0] if all_failed else None)
+
+    async def _record_browser_use(self, session_id: str, res: Resolution, *,
+                                  identity: str, confirmed: bool) -> dict:
+        """Audit ``browser.use``, then make the pending switch agree with the answer
+        returned: a ``switch`` records ``(account, device_id)``, anything else drops an
+        earlier one (the last call in a turn stands). An audit failure is logged and does
+        not change what the session is told."""
+        from server.audit import record_audit
+        from server.browsers.resolve import browser_label, candidate_json
         out: dict[str, Any] = {"kind": res.kind, "message": res.message}
         if res.target is not None:
             out["deviceId"], out["account"] = res.target.device_id, res.target.account
+            out["label"] = browser_label(res.target)
         if res.candidates:
             out["candidates"] = [candidate_json(b, why) for b, why in res.candidates]
+        try:
+            async with db_session() as db:
+                await record_audit(db, "browser.use", identity, {
+                    "session_id": session_id,
+                    "device_id": res.target.device_id if res.target else None,
+                    "account": res.target.account if res.target else None,
+                    "switched": res.kind == "switch", "asked": res.kind == "ask",
+                    "confirmed": confirmed}, via="session")
+        except Exception:  # noqa: BLE001 - an audit failure must never fail the tool
+            log.warning("browser.use audit failed session=%s", session_id, exc_info=True)
         if res.kind == "switch" and res.target is not None:
             self._pending_browser_switch[session_id] = (res.target.account,
                                                         res.target.device_id)
         else:
             self._pending_browser_switch.pop(session_id, None)
-        async with db_session() as db:
-            await record_audit(db, "browser.use", identity, {
-                "session_id": session_id,
-                "device_id": res.target.device_id if res.target else None,
-                "account": res.target.account if res.target else None,
-                "switched": res.kind == "switch", "asked": res.kind == "ask"}, via="session")
         return out
 
+    def _browser_rec(self, session_id: str) -> SessionRecord | None:
+        """The record when this session may use Claude in Chrome (KeyError when gone)."""
+        rec = self._records.get(session_id)
+        if rec is None:
+            raise KeyError(session_id)
+        return rec if browser_eligible(rec) else None
+
+    async def use_browser_for_session(self, session_id: str, device_id: str | None, *,
+                                      identity: str) -> dict:
+        """The `use_browser` tool's ONE call: resolve which browser this session drives
+        (``server/browsers/resolve.py``), record a pending after-turn switch only for the
+        PREFERRED browser on another account, and audit ``browser.use``. Any other
+        cross-account browser answers ``confirm``: the move waits for the user's card.
+
+        Returns ``{"kind", "message", "deviceId"?, "account"?, "candidates"?}``."""
+        rec = self._browser_rec(session_id)
+        if rec is None:
+            return {"kind": "error", "message": _BROWSER_UNAVAILABLE}
+        res = await self._resolve_browser(rec, device_id)
+        return await self._record_browser_use(session_id, res, identity=identity,
+                                              confirmed=False)
+
+    async def confirm_browser_switch_for_session(self, session_id: str, device_id: str, *,
+                                                 account: str, label: str,
+                                                 identity: str) -> dict:
+        """The `confirm_browser_switch` tool's ONE call. It runs only after the user
+        allowed its MUTATION card (``PermissionRegistry.request``), whose input names
+        *account* and *label*. Re-resolves freshly: only when *device_id* is still a
+        valid cross-account, non-preferred target ON THE ACCOUNT AND LABEL THE CARD
+        SHOWED is the switch recorded (answer ``switch``); otherwise the current
+        resolution's answer is returned and nothing is approved by the card."""
+        from server.browsers.resolve import browser_label, switch_message
+        rec = self._browser_rec(session_id)
+        if rec is None:
+            return {"kind": "error", "message": _BROWSER_UNAVAILABLE}
+        res = await self._resolve_browser(rec, device_id)
+        confirmed = (res.kind == "confirm" and res.target is not None
+                     and res.target.account == account
+                     and browser_label(res.target) == label)
+        if confirmed and res.target is not None:
+            res = Resolution("switch", res.target, (), switch_message(res.target))
+        return await self._record_browser_use(session_id, res, identity=identity,
+                                              confirmed=confirmed)
+
     def _maybe_apply_browser_switch(self, session_id: str, status: str) -> None:
-        """Consume a pending `use_browser` switch once the turn is over — the
-        ``_maybe_handle_model_request`` shape: sync, fire-and-forget, never mid-turn.
-        A turn parked on a permission card or question is still in flight, so it waits."""
+        """Consume a pending browser switch once the turn is over — the
+        ``_maybe_handle_model_request`` shape: sync, fire-and-forget, never mid-turn and
+        never during shutdown. A turn parked on a permission card or question is still in
+        flight, so it waits for the next status."""
         from server.sessions.status import MID_TURN_STATUSES
         pending = getattr(self, "_pending_browser_switch", {})
         if status in MID_TURN_STATUSES or session_id not in pending:
+            return
+        if getattr(self, "_shutting_down", False):
             return
         if getattr(self._drivers.get(session_id), "awaiting_user_input", False):
             return
@@ -32297,14 +32365,20 @@ class SessionOrchestrator:
                     name=f"browser-switch-{session_id}")
 
     async def _apply_browser_switch(self, session_id: str, account: str) -> None:
-        """Move the session to *account*, then resume it with a ``<browser-ready>``
-        prompt saying whether that happened. Never raises into the task runner."""
+        """Re-check ``switch_block`` (state may have moved since `use_browser`), move the
+        session to *account*, then resume it with a ``<browser-ready>`` prompt saying
+        whether that happened. Never raises into the task runner."""
         from server.browsers.resolve import browser_ready_prompt, switch_failed_prompt
+        rec = self._records.get(session_id)
+        if rec is None:
+            return  # the session is gone; nobody to tell
         try:
-            result = await self.switch_account_manual(session_id, account)
+            blocked = (await self._browser_switch_block(rec))(account)
+            result = blocked or await self.switch_account_manual(
+                session_id, account, _browser_switch=True)
         except KeyError:
             if session_id not in self._records:
-                return  # the session is gone; nobody to tell
+                return
             result = "failed"
         except Exception:  # noqa: BLE001 - a failed switch must still tell the session
             log.warning("browser.switch_failed session=%s account=%s", session_id, account,

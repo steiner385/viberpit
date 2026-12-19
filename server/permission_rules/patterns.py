@@ -77,7 +77,7 @@ NEVER_RULED_TOOLS = frozenset(
             "update_product_repos", "map_moved_issues", "create_product",
             "update_automation_config",
             # A coding session's owner-approval cards: the card IS the one-off grant.
-            "request_draft_ready", "request_unverified_deploy",
+            "request_draft_ready", "request_unverified_deploy", "confirm_browser_switch",
         )
     }
 )  # fmt: skip

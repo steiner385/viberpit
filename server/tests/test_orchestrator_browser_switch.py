@@ -69,7 +69,7 @@ class _H:
             return preferred
         o._preferred_browser = pref
 
-        async def switch(sid, account):
+        async def switch(sid, account, **kw):
             self.switches.append((sid, account))
             return switch_result
         o.switch_account_manual = switch
@@ -86,6 +86,10 @@ class _H:
 
     async def use(self, device_id=None):
         return await self.o.use_browser_for_session("s1", device_id, identity="u@x")
+
+    async def confirm(self, device_id, account, label):
+        return await self.o.confirm_browser_switch_for_session(
+            "s1", device_id, account=account, label=label, identity="u@x")
 
     async def run_spawned(self):
         while self.spawned:
@@ -116,11 +120,13 @@ async def test_preferred_on_own_account_selects_and_records_no_switch(isolated_d
     h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(MINE))
     out = await h.use()
     assert out == {"kind": "select", "deviceId": "d-mine", "account": "alpha",
+                   "label": "Work Mac",
                    "message": 'Call select_browser with deviceId "d-mine", then continue.'}
     assert h.o._pending_browser_switch == {}
     [data] = await _audits()
-    assert {k: data[k] for k in ("device_id", "account", "switched", "asked")} == {
-        "device_id": "d-mine", "account": "alpha", "switched": False, "asked": False}
+    assert {k: data[k] for k in ("device_id", "account", "switched", "asked", "confirmed")} == {
+        "device_id": "d-mine", "account": "alpha", "switched": False, "asked": False,
+        "confirmed": False}
 
 
 @pytest.mark.asyncio
@@ -225,8 +231,8 @@ async def test_a_pending_permission_card_defers_the_switch(isolated_db, monkeypa
 async def test_two_calls_in_one_turn_apply_only_the_last_once(isolated_db, monkeypatch):
     h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER, OTHER2,
                                                  accounts=("alpha", "beta", "gamma")))
-    await h.use("d-other")
-    await h.use("d-other2")
+    await h.confirm("d-other", "beta", "Home PC")
+    await h.confirm("d-other2", "gamma", "Studio")
     h.o._maybe_apply_browser_switch("s1", "done")
     h.o._maybe_apply_browser_switch("s1", "done")
     await h.run_spawned()
@@ -237,7 +243,8 @@ async def test_two_calls_in_one_turn_apply_only_the_last_once(isolated_db, monke
 @pytest.mark.asyncio
 async def test_a_later_select_drops_an_earlier_pending_switch(isolated_db, monkeypatch):
     h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER))
-    await h.use("d-other")
+    await h.confirm("d-other", "beta", "Home PC")
+    assert "s1" in h.o._pending_browser_switch
     await h.use("d-mine")
     h.o._maybe_apply_browser_switch("s1", "done")
     assert h.spawned == [] and h.switches == []
@@ -296,11 +303,13 @@ async def test_teardown_clears_the_pending_switch(isolated_db, monkeypatch):
     for attr in ("_last_prompt", "_turn_restart_at", "_self_model_state",
                  "_handled_model_requests", "_overlays", "_pending_initial_prompt"):
         setattr(h.o, attr, {})
-    h.o._codex = None
-    try:
-        await h.o._teardown_driver_state("s1")
-    except Exception:  # noqa: BLE001 - later teardown steps need more state than this harness has
+    h.o._codex = h.o._x11 = h.o._native = None
+
+    async def release_lease(sid):
         pass
+    h.o._release_session_lease = release_lease
+    assert h.o._pending_browser_switch == {"s1": ("beta", "d-other")}
+    await h.o._teardown_driver_state("s1")
     assert h.o._pending_browser_switch == {}
 
 
@@ -309,3 +318,134 @@ def test_persist_status_drives_the_switch():
     import inspect
     src = inspect.getsource(orch_mod.SessionOrchestrator._persist_status)
     assert "self._maybe_apply_browser_switch(session_id, status)" in src
+
+
+# --- A: a non-preferred cross-account browser needs the user's card ------------------------
+
+@pytest.mark.asyncio
+async def test_requested_non_preferred_browser_on_another_account_is_confirm_not_switch(
+        isolated_db, monkeypatch):
+    """Confused deputy: the session's deviceId is only its word for the user's choice."""
+    h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(MINE))
+    out = await h.use("d-other")
+    assert out["kind"] == "confirm" and out["account"] == "beta" and out["label"] == "Home PC"
+    assert out["message"] == ('Call confirm_browser_switch with deviceId "d-other". The user '
+                              "approves switching this session to account beta on a card.")
+    assert h.o._pending_browser_switch == {}
+    h.o._maybe_apply_browser_switch("s1", "done")
+    assert h.spawned == []
+
+
+@pytest.mark.asyncio
+async def test_confirm_records_the_switch_and_audits_confirmed(isolated_db, monkeypatch):
+    h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(MINE))
+    out = await h.confirm("d-other", "beta", "Home PC")
+    assert out["kind"] == "switch" and "End your turn now" in out["message"]
+    assert h.o._pending_browser_switch == {"s1": ("beta", "d-other")}
+    [data] = await _audits()
+    assert data["confirmed"] is True and data["switched"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account,label", [("gamma", "Home PC"), ("beta", "Somebody else")])
+async def test_confirm_with_a_card_that_misdescribes_the_target_records_nothing(
+        isolated_db, monkeypatch, account, label):
+    h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER))
+    out = await h.confirm("d-other", account, label)
+    assert out["kind"] == "confirm" and h.o._pending_browser_switch == {}
+    [data] = await _audits()
+    assert data["confirmed"] is False and data["switched"] is False
+
+
+@pytest.mark.asyncio
+async def test_confirm_re_resolves_a_target_that_became_blocked(isolated_db, monkeypatch):
+    h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), enabled=["alpha"])
+    out = await h.confirm("d-other", "beta", "Home PC")
+    assert out["kind"] == "ask" and h.o._pending_browser_switch == {}
+
+
+@pytest.mark.asyncio
+async def test_confirm_of_a_browser_that_left_the_bridge_asks(isolated_db, monkeypatch):
+    h = _H(_rec(), monkeypatch, results=_results(MINE))
+    out = await h.confirm("d-other", "beta", "Home PC")
+    assert out["kind"] == "ask" and h.o._pending_browser_switch == {}
+
+
+# --- B: the switch is re-checked right before it runs ----------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_target_blocked_after_use_browser_is_not_switched(isolated_db, monkeypatch):
+    h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(OTHER))
+    await h.use()
+    h.o._account_is_dead = lambda account, model=None: account == "beta"
+    h.o._maybe_apply_browser_switch("s1", "done")
+    await h.run_spawned()
+    assert h.switches == []
+    assert [t for _, t, _ in h.prompts] == [
+        switch_failed_prompt("beta", "account at its usage limit")]
+
+
+@pytest.mark.asyncio
+async def test_a_pin_change_drops_the_pending_switch(isolated_db, monkeypatch):
+    h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(OTHER))
+    await h.use()
+
+    async def persist_pin(sid, pinned):
+        pass
+    h.o._persist_pin = persist_pin
+    await h.o.set_account_pin("s1", True)
+    assert h.o._pending_browser_switch == {}
+
+
+@pytest.mark.asyncio
+async def test_another_manual_switch_drops_the_pending_switch(isolated_db, monkeypatch):
+    h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(OTHER))
+    await h.use()
+    del h.o.switch_account_manual          # back to the real method
+    monkeypatch.setattr(orch_mod.ccswitch_accounts, "list_accounts",
+                        lambda: [{"name": "alpha"}, {"name": "beta"}])
+
+    async def reassign(rec, new, *, reason):
+        return "unsupported"
+    h.o._reassign = reassign
+    await h.o.switch_account_manual("s1", "alpha")
+    assert h.o._pending_browser_switch == {}
+
+
+# --- C: deferral and shutdown ----------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_switch_deferred_by_a_card_lands_once_after_it_clears(isolated_db, monkeypatch):
+    h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(OTHER))
+    await h.use()
+    h.o._drivers["s1"].awaiting_user_input = True
+    h.o._maybe_apply_browser_switch("s1", "waiting_input")
+    assert h.spawned == []
+    h.o._drivers["s1"].awaiting_user_input = False
+    h.o._maybe_apply_browser_switch("s1", "in_progress")
+    h.o._maybe_apply_browser_switch("s1", "done")
+    h.o._maybe_apply_browser_switch("s1", "done")
+    await h.run_spawned()
+    assert h.switches == [("s1", "beta")] and len(h.prompts) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_switch_during_shutdown(isolated_db, monkeypatch):
+    h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(OTHER))
+    await h.use()
+    h.o._shutting_down = True
+    h.o._maybe_apply_browser_switch("s1", "done")
+    assert h.spawned == []
+
+
+@pytest.mark.asyncio
+async def test_an_audit_failure_still_answers_and_keeps_state_consistent(isolated_db,
+                                                                          monkeypatch):
+    import server.audit as audit_mod
+
+    async def boom(*a, **k):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(audit_mod, "record_audit", boom)
+    h = _H(_rec(), monkeypatch, results=_results(MINE, OTHER), preferred=_pref(OTHER))
+    out = await h.use()
+    assert out["kind"] == "switch" and h.o._pending_browser_switch == {"s1": ("beta", "d-other")}
