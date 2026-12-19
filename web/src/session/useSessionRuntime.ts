@@ -16,7 +16,7 @@ import type {
   ConnectionState, SocketChannel, WsRotatedMsg, WsErrorMsg, WsPromptAckMsg, WsPromptRejectedMsg,
 } from '@/ws/client'
 import { PROMPT_ACK_TIMEOUT_MS } from '@/session/promptStage'
-import { transcriptReducer, initialTranscript } from '@/session/reducer'
+import { transcriptReducer, initialTranscript, selectAskTurns } from '@/session/reducer'
 import type { TranscriptState } from '@/session/reducer'
 import type { SessionEvent, Command, PromptContext, MemoryFile } from '@/session/events'
 import { selectBackgroundWork, type BackgroundWorkView, selectSubAgents, selectVisibleTurns, selectVisibleSubAgents } from '@/session/selectors'
@@ -29,6 +29,10 @@ import { usageWindows } from '@/lib/usageWindows'
 import type { ToolDetailMode } from '@/session/groupBlocks'
 import { nextViewMode, resolveViewMode, type TranscriptViewMode } from '@/session/viewMode'
 import { fetchOlderTurns } from '@/api/transcript'
+
+/** How long an ask held across a replay waits for the server to re-send it (see the
+ *  reducer's `heldAsks`); the re-send normally follows replayComplete within ms. */
+export const HELD_ASK_GRACE_MS = 5_000
 
 // Dispatch payload for attached images: the DB-backed attachment ids.
 export type AttachmentIds = string[]
@@ -185,6 +189,19 @@ export function useSessionRuntime(
         : { ...state, turns: visibleTurns, subAgents: visibleSubAgents },
     [state, visibleTurns, visibleSubAgents],
   )
+
+  // Asks held across a replay (reducer `heldAsks`) are released once the server has
+  // had time to re-send them: a held ask that never comes back was resolved or
+  // withdrawn while this view was away. The clock starts when the replay settles, so
+  // a slow replay cannot run it out before the re-send could even arrive.
+  useEffect(() => {
+    if (state.heldAsks.length === 0 || state.replaying) return
+    const t = setTimeout(() => dispatch({ type: '_releaseHeldAsks' }), HELD_ASK_GRACE_MS)
+    return () => clearTimeout(t)
+  }, [state.heldAsks, state.replaying])
+  // What the pinned ask panels show — held asks included — so the shortcuts and the
+  // chat-arming below agree with them instead of flickering off mid-heal.
+  const askTurns = useMemo(() => selectAskTurns(viewState.turns, viewState.heldAsks), [viewState.turns, viewState.heldAsks])
 
   const qc = useQueryClient()
   const { data: sessions } = useSessions()
@@ -526,7 +543,7 @@ export function useSessionRuntime(
   // Determine if any open permission/question block exists. Read the VISIBLE turns
   // (via viewState) so these action affordances stay in step with what's on screen
   // during a heal, rather than flickering off while the replay rebuilds `turns`.
-  const hasOpenAction = viewState.turns.some((t) =>
+  const hasOpenAction = askTurns.some((t) =>
     t.blocks.some((b) => b.kind === 'permission' || b.kind === 'question'),
   )
 
@@ -545,12 +562,12 @@ export function useSessionRuntime(
   // is resolved, so the main copy alone is always sufficient to decide disarm.
   useEffect(() => {
     if (!armedQuestionId) return
-    const stillOpen = viewState.turns.some((t) =>
+    const stillOpen = askTurns.some((t) =>
       t.blocks.some((b) => b.kind === 'question' && b.questionId === armedQuestionId && b.live),
     )
     // eslint-disable-next-line react-hooks/set-state-in-effect -- disarm in sync with transcript changes
     if (!stillOpen) setArmedQuestionId(null)
-  }, [viewState.turns, armedQuestionId])
+  }, [askTurns, armedQuestionId])
 
   // ── Status-strip derived data ──────────────────────────────────────────────
   // Account: the session record's account, overridden by the latest rotation.

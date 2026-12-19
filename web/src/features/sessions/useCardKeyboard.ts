@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { focusWouldInterruptTyping } from '@/lib/isTypingTarget'
 
 export interface CardKeyboardOptions {
   count: number
@@ -56,8 +57,13 @@ export function useCardKeyboard({
   // still rounds to the *old* card for the first few frames, flipping its
   // autoFocus back on; a scrolling refocus then drags the track back where it
   // came from — a feedback loop that pins the carousel to question 1.
+  //
+  // Never from someone typing (`focusWouldInterruptTyping`): Space on the focused
+  // option answers the card, so stealing focus mid-sentence turned the user's next
+  // space into an answer they never chose.
   useEffect(() => {
-    if (autoFocus) itemRefs.current[0]?.focus({ preventScroll: true })
+    const first = itemRefs.current[0]
+    if (autoFocus && first && !focusWouldInterruptTyping(first)) first.focus({ preventScroll: true })
   }, [autoFocus])
 
   const onKeyDown = useCallback((e: React.KeyboardEvent) => {

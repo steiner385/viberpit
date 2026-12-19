@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react'
-import type { Turn, Block } from '@/session/reducer'
+import { selectAskTurns, type Turn, type Block } from '@/session/reducer'
 import { cn } from '@/lib/utils'
 import { PermissionCard } from './PermissionCard'
 
@@ -13,6 +13,8 @@ interface Props {
   onPreviewRule?: ComponentProps<typeof PermissionCard>['onPreviewRule']
   onGrantRule?: ComponentProps<typeof PermissionCard>['onGrantRule']
   assistant?: boolean
+  /** Asks held across a replay (`TranscriptState.heldAsks`) — see PendingQuestionPanel. */
+  held?: Block[]
 }
 
 /** First open permission across all turns (one-at-a-time pinning). */
@@ -32,8 +34,8 @@ function findFirstOpenPermission(turns: Turn[]): PermissionBlock | null {
  * pending permission below the fold left the user with a "Permission needed" status
  * and no reachable buttons.
  */
-export function PendingPermissionPanel({ turns, onDecision, hasRepo, onPreviewRule, onGrantRule, assistant }: Props) {
-  const perm = findFirstOpenPermission(turns)
+export function PendingPermissionPanel({ turns, onDecision, hasRepo, onPreviewRule, onGrantRule, assistant, held }: Props) {
+  const perm = findFirstOpenPermission(selectAskTurns(turns, held))
   if (!perm) return null
   return (
     <div

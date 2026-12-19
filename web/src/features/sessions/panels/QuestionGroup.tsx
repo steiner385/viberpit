@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Block } from '@/session/reducer'
 import { cn } from '@/lib/utils'
 import { QuestionCard, type StagedAnswer } from './QuestionCard'
+import { forgetAskDraft, questionDraftId, useAskDraft } from './askDraft'
 
 type QuestionBlock = Extract<Block, { kind: 'question' }>
 
@@ -24,9 +25,18 @@ const navBtn = cn(
   'disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent',
 )
 
+/** The group's unfinished state (see `askDraft`): staged answers and the question in view. */
+const EMPTY_GROUP = { answers: [] as [string, StagedAnswer][], active: 0 }
+
 export function QuestionGroup({ questions, onAnswer }: Props) {
-  const [answers, setAnswers] = useState<Map<string, StagedAnswer>>(new Map())
-  const [active, setActive] = useState(0)
+  // Keyed by the FIRST question, which a growing group keeps: questions are re-sent
+  // one at a time, so a remount can resume a group from its first card alone.
+  const groupDraftId = `qg.${questions[0]?.questionId ?? ''}`
+  const [saved, updateSaved, forgetSaved] = useAskDraft(groupDraftId, EMPTY_GROUP)
+  const answers = useMemo(() => new Map(saved.answers), [saved.answers])
+  const lastIndex = questions.length - 1
+  const active = Math.max(0, Math.min(lastIndex, saved.active))
+  const setActive = (i: number) => { if (i !== saved.active) updateSaved({ active: i }) }
   const [trackH, setTrackH] = useState<number | undefined>(undefined)
   const trackRef = useRef<HTMLDivElement>(null)
 
@@ -40,10 +50,21 @@ export function QuestionGroup({ questions, onAnswer }: Props) {
   //      *some* snap point and re-picks it on every relayout (trackH application,
   //      ResizeObserver), which can resolve to the last card. We use `snap-proximity`
   //      so at rest it stays at offset 0 and never force-jumps.
-  // We also pin scrollLeft to 0 before paint so the initial card is deterministic
-  // (scrollLeft directly, not scrollIntoView, which would scroll the chat transcript).
+  // We also set the track's scroll position before paint so the initial card is
+  // deterministic (on the track directly, not scrollIntoView, which would scroll the
+  // chat transcript). A resumed group opens on the question it was left at, INSTANTLY: the
+  // track is `scroll-smooth`, and an animated scroll's onScroll frames would round
+  // back through the earlier cards, moving `active` (and focus) with them.
   useLayoutEffect(() => {
-    if (trackRef.current) trackRef.current.scrollLeft = 0
+    const track = trackRef.current
+    if (!track) return
+    const card = track.children[active] as HTMLElement | undefined
+    const first = track.children[0] as HTMLElement | undefined
+    const left = card && first ? card.offsetLeft - first.offsetLeft : 0
+    if (typeof track.scrollTo === 'function') track.scrollTo({ left, behavior: 'instant' })
+    else track.scrollLeft = left
+    // Mount only: afterwards the user drives the track.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Size the track to the *active* card so the panel grows/shrinks to the
@@ -62,12 +83,11 @@ export function QuestionGroup({ questions, onAnswer }: Props) {
     return () => ro.disconnect()
   }, [active, questions, answers])
 
-  const stage = (questionId: string, answer: StagedAnswer) =>
-    setAnswers((prev) => {
-      const next = new Map(prev)
-      next.set(questionId, answer)
-      return next
-    })
+  const stage = (questionId: string, answer: StagedAnswer) => {
+    const next = new Map(answers)
+    next.set(questionId, answer)
+    updateSaved({ answers: Array.from(next) })
+  }
 
   const isAnswered = (q: QuestionBlock) => {
     const a = answers.get(q.questionId)
@@ -75,7 +95,6 @@ export function QuestionGroup({ questions, onAnswer }: Props) {
   }
   const allAnswered = questions.every(isAnswered)
   const answeredCount = questions.filter(isAnswered).length
-  const lastIndex = questions.length - 1
 
   // Drive the snap track to a given card. Scroll-snap handles swipe/drag on its
   // own; this lets the arrows and dots jump there too (and is a no-op in jsdom,
@@ -112,6 +131,9 @@ export function QuestionGroup({ questions, onAnswer }: Props) {
   const orphaned = !!questions[0]?.orphaned
 
   const submitAll = () => {
+    // Sent: the group's and every card's saved drafts are done with.
+    forgetSaved()
+    for (const q of questions) forgetAskDraft(questionDraftId(q.questionId))
     if (orphaned) {
       const first = questions[0]
       if (!first) return

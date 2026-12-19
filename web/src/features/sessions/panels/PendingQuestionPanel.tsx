@@ -1,4 +1,4 @@
-import type { Turn, Block } from '@/session/reducer'
+import { selectAskTurns, type Turn, type Block } from '@/session/reducer'
 import { cn } from '@/lib/utils'
 import { QuestionCard } from './QuestionCard'
 import { QuestionGroup } from './QuestionGroup'
@@ -10,6 +10,9 @@ interface Props {
   onAnswer: (questionId: string, selected: string[], mode?: 'option' | 'freeform' | 'chat') => void
   onChat: (questionId: string) => void
   armedQuestionId: string | null
+  /** Asks held across a replay (`TranscriptState.heldAsks`): shown until re-sent, so a
+   *  re-attach never unmounts a card mid-answer. */
+  held?: Block[]
 }
 
 /**
@@ -27,8 +30,8 @@ function liveGroup(turns: Turn[]): QuestionBlock[] {
   return group
 }
 
-export function PendingQuestionPanel({ turns, onAnswer, onChat, armedQuestionId }: Props) {
-  const group = liveGroup(turns)
+export function PendingQuestionPanel({ turns, onAnswer, onChat, armedQuestionId, held }: Props) {
+  const group = liveGroup(selectAskTurns(turns, held))
   if (group.length === 0) return null
   return (
     <div
