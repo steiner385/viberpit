@@ -62,6 +62,8 @@ const META = [
     // Names the three groups AND keeps the section's own "these are defaults, not
     // locks" caveat, which the registry sentence had dropped.
     description: 'What every new session starts with — tool approvals, model gating, transcript display and where its worktree goes — and a session can change any of them for itself once it is running.', keywords: ['permission', 'model', 'transcript', 'worktree', 'repo root', 'branch prefix', 'sandbox', 'remote control', 'claude app'] },
+  { id: 'browser',       group: 'sessions',  label: 'Browser',
+    description: 'Which Chrome sessions use through the Claude extension, across your accounts.', keywords: ['chrome', 'extension', 'claude in chrome'] },
   { id: 'presets',       group: 'sessions',  label: 'Presets',
     description: 'Saved launch configurations for the New session dialog.' },
   { id: 'templates',     group: 'sessions',  label: 'Templates',
