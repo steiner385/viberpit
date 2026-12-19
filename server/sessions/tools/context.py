@@ -62,6 +62,12 @@ class SessionToolContext:
     #: ``snooze(snooze_dict)``: bound to ``snooze_session(session_id, …, identity=owner)``;
     #: the `snooze` handler's ONE call. None when unwired (tests).
     snooze: Callable[[dict], Awaitable[None]] | None = None
+    #: This session gets Claude in Chrome (``browser_eligible``) — with `signalling_tools`,
+    #: the mount predicate for `use_browser`.
+    browser_tools: bool = False
+    #: ``use_browser(device_id)``: bound to ``use_browser_for_session(session_id, …,
+    #: identity=owner)``; the `use_browser` handler's ONE call. None when unwired (tests).
+    use_browser: Callable[[str | None], Awaitable[dict]] | None = None
 
 
 def context_snapshot(ctx: SessionToolContext) -> dict[str, Any]:

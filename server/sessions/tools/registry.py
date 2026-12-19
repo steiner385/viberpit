@@ -74,6 +74,12 @@ SESSION_TOOL_SPECS: dict[str, ToolSpec] = {s.name: s for s in [
     # the turn then ends with no finishing signal and lands at `waiting_external`.
     ToolSpec("snooze", ToolClass.SIGNAL, "Snooze this session until a time",
              idempotent=False),
+    # SIGNAL: it picks the browser Claude in Chrome drives and may schedule an after-turn
+    # move to the account that browser is signed into — no card, because the ask (when
+    # there is one) is the session's own AskUserQuestion to the user. Mounted only for a
+    # `browser_eligible` session (server/browsers/policy.py). Absent from
+    # TURN_SIGNAL_NAMES: the ordinary ToolCall card is the transcript's record.
+    ToolSpec("use_browser", ToolClass.SIGNAL, "Choose a browser for Claude in Chrome"),
     # MUTATION: it creates a session the user sees on the board. Gated on its
     # annotation by the permission layer, exactly like the assistant drawer's
     # create_session: our own MUTATION tools raise a card in EVERY session mode
@@ -171,7 +177,7 @@ def mounted_signal_names(*, signalling_tools: bool, self_model_switch: bool) -> 
 
 
 def mounted_names(*, signalling_tools: bool, self_model_switch: bool,
-                  child_sessions: bool = False) -> tuple[str, ...]:
+                  child_sessions: bool = False, browser: bool = False) -> tuple[str, ...]:
     """THE full predicate for which tool names a session gets, in declaration order —
     READ_TOOL_NAMES (unconditional) followed by the SIGNAL half. ``tools.mounted_tool_names``
     (the ctx-unpacking adapter used by ``build_session_tools``) and ``tools/instruction.py``'s
@@ -189,6 +195,10 @@ def mounted_names(*, signalling_tools: bool, self_model_switch: bool,
                   "request_unverified_deploy")
     if signalling_tools and child_sessions:
         names = names + ("dispatch_session", "reply_to_child")
+    # `use_browser` rides only for a session `browser_eligible` says gets Claude in Chrome
+    # (``browser``) — the same answer that put `--chrome` on its spawn.
+    if signalling_tools and browser:
+        names = names + ("use_browser",)
     return names
 
 

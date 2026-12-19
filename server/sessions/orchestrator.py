@@ -1577,6 +1577,10 @@ class SessionOrchestrator:
         from server.sessions.self_model_guards import SelfModelState  # noqa: F401
         self._self_model_state: dict[str, SelfModelState] = {}
         self._handled_model_requests: dict[str, str] = {}
+        # Claude in Chrome: session_id → (account, device_id) a `use_browser` call asked
+        # to move to; last write wins, consumed once at the turn's end
+        # (_maybe_apply_browser_switch), dropped with the driver state.
+        self._pending_browser_switch: dict[str, tuple[str, str]] = {}
         # Failure-driven recovery: quarantine + per-session rotation cap. Clock is
         # injectable for deterministic tests; production uses wall-clock time. The
         # recompose-attempt map distinguishes a first 401 (heal in place) from a
@@ -2752,6 +2756,8 @@ class SessionOrchestrator:
         # had tools still works; the reverse does not.
         registry = getattr(self, "_engine_registry", None)
         caps = registry.capabilities_for(selected) if registry is not None else None
+        # Claude in Chrome: THE predicate the spawn's --chrome flag also reads.
+        session_rec = getattr(self, "_records", {}).get(session_id)
         ctx = SessionToolContext(
             session_id=session_id, identity=identity, kind=kind, engine=selected.value,
             record=lambda: self._records.get(session_id), host=self_host_name(),
@@ -2781,7 +2787,10 @@ class SessionOrchestrator:
             unverified_deploy_granted=self._ready_grants(session_id).has_deploy,
             rename=functools.partial(self.rename_session, session_id),
             note_recheck=functools.partial(self._note_hand_back_recheck, session_id),
-            snooze=functools.partial(self.snooze_session, session_id, identity=identity))
+            snooze=functools.partial(self.snooze_session, session_id, identity=identity),
+            browser_tools=session_rec is not None and browser_eligible(session_rec),
+            use_browser=functools.partial(self.use_browser_for_session, session_id,
+                                          identity=identity))
         if selected is AgentEngine.CODEX:
             from server.sessions.tools.codex import CodexSessionTools
             self.register_overlay(session_id, CodexSessionTools.build(ctx))
@@ -8120,6 +8129,7 @@ class SessionOrchestrator:
         self._turn_restart_at.pop(session_id, None)
         self._self_model_state.pop(session_id, None)
         self._handled_model_requests.pop(session_id, None)
+        getattr(self, "_pending_browser_switch", {}).pop(session_id, None)
         # The options overlay is per-DRIVER state: it holds a live in-process MCP
         # server (and, for an assistant, an AssistantApi whose httpx client the
         # caller's aclose() is about to shut down). Released here so all three
@@ -9223,6 +9233,7 @@ class SessionOrchestrator:
         # A "switch after this turn" model change is in force once the turn is over.
         self._settle_model_pending(session_id, status)
         self._maybe_handle_model_request(session_id, status)
+        self._maybe_apply_browser_switch(session_id, status)
         # A turn failure surfacing during teardown is our own shutdown dropping the
         # turn (deploy / watchdog restart / systemctl stop), not a real failure.
         # Persisting needs_attention here brands the session "Turn failed" across
@@ -26622,28 +26633,34 @@ class SessionOrchestrator:
         out["skipped"] = not_ready + out["skipped"]
         return out
 
-    async def list_browsers(self, refresh: bool = False) -> dict:
-        """Connected Claude-in-Chrome browsers plus the stored preferred one.
-
-        Flag off: no probe, just the stored preference. ``preferred.online`` needs the
-        device in the snapshot AND its account still enabled in the account store.
-        """
+    async def _preferred_browser(self) -> dict[str, Any] | None:
+        """The stored preferred browser ``{deviceId, account, label, online: False}``, or
+        None — THE read of the AppSettings preference, shared by ``list_browsers`` and
+        ``use_browser_for_session``. ``online`` is the caller's to fill in."""
         from sqlalchemy import select as sa_select
-
-        from server.browsers.directory import get_directory
-        from server.config import get_settings
-        from viberpit import accounts as acct_store
 
         from server.db.models import AppSettings
         async with db_session() as db:
             row = (await db.execute(
                 sa_select(AppSettings).where(AppSettings.id == "singleton")
             )).scalar_one_or_none()
-            pref: dict[str, Any] | None = None
-            if row is not None and row.preferred_browser_device_id:
-                pref = {"deviceId": row.preferred_browser_device_id,
-                        "account": row.preferred_browser_account,
-                        "label": row.preferred_browser_label, "online": False}
+        if row is None or not row.preferred_browser_device_id:
+            return None
+        return {"deviceId": row.preferred_browser_device_id,
+                "account": row.preferred_browser_account,
+                "label": row.preferred_browser_label, "online": False}
+
+    async def list_browsers(self, refresh: bool = False) -> dict:
+        """Connected Claude-in-Chrome browsers plus the stored preferred one.
+
+        Flag off: no probe, just the stored preference. ``preferred.online`` needs the
+        device in the snapshot AND its account still enabled in the account store.
+        """
+        from server.browsers.directory import get_directory
+        from server.config import get_settings
+        from viberpit import accounts as acct_store
+
+        pref = await self._preferred_browser()
         if not get_settings().claude_in_chrome_enabled:
             return {"enabled": False, "probedAt": None, "browsers": [], "errors": {},
                     "preferred": pref}
@@ -31910,12 +31927,7 @@ class SessionOrchestrator:
         # before the record lookup below ever reaches _reassign, keeps that
         # driver untouched — unlike _reassign's own invalid_target branch, this
         # is a config mismatch, not a broken session, so it must not pause.
-        eligible = await asyncio.to_thread(
-            _eligible_enabled_accounts,
-            require_engine=record.engine.value,
-            default_engine=AgentEngine.CLAUDE_CODE.value,
-        )
-        if new_account not in eligible:
+        if new_account not in await self._accounts_able_to_run(record.engine):
             log.info("switch_account_manual.invalid_target session=%s account=%s "
                      "engine=%s — account can't run this engine",
                      session_id, new_account, record.engine.value)
@@ -31928,6 +31940,16 @@ class SessionOrchestrator:
             record.account_pinned = True
             await self._persist_pin(session_id, True)
         return result
+
+    async def _accounts_able_to_run(self, engine: AgentEngine) -> set[str]:
+        """Enabled accounts that can run a session on *engine* — THE engine check
+        ``switch_account_manual`` refuses a target on, shared with ``use_browser``'s
+        ``switch_block`` so the tool never offers a move the switch would refuse."""
+        return set(await asyncio.to_thread(
+            _eligible_enabled_accounts,
+            require_engine=engine.value,
+            default_engine=AgentEngine.CLAUDE_CODE.value,
+        ))
 
     async def _persist_pin(self, session_id: str, pinned: bool) -> None:
         async with db_session() as db:
@@ -32192,6 +32214,115 @@ class SessionOrchestrator:
             return
         self._handled_model_requests[session_id] = turn_id
         self._spawn(self._apply_model_request(session_id, req))
+
+    # ------------------------------------------------------------------
+    # Claude in Chrome: `use_browser` and the after-turn account switch
+    # ------------------------------------------------------------------
+
+    async def use_browser_for_session(self, session_id: str, device_id: str | None, *,
+                                      identity: str) -> dict:
+        """The `use_browser` tool's ONE call: resolve which browser this session drives
+        (``server/browsers/resolve.py``), record a pending after-turn switch when the
+        browser is on another account, and audit ``browser.use``.
+
+        Returns ``{"kind", "message", "deviceId"?, "account"?, "candidates"?}``. A
+        ``select``/``ask``/``none`` answer drops any earlier pending switch: the last
+        call in a turn is the one that stands."""
+        from server.audit import record_audit
+        from server.browsers.directory import get_directory
+        from server.browsers.resolve import candidate_json, resolve_target
+        from server.sessions.model_policy import quota_model
+        from viberpit import accounts as acct_store
+        rec = self._records.get(session_id)
+        if rec is None:
+            raise KeyError(session_id)
+        if not browser_eligible(rec):
+            return {"kind": "error",
+                    "message": "Claude in Chrome is not available in this session."}
+        snap = await get_directory().snapshot(refresh=True)
+        errors = [r.error for r in snap.results.values() if r.error]
+        all_failed = bool(snap.results) and len(errors) == len(snap.results)
+        pref = await self._preferred_browser()
+        enabled = {a["name"] for a in await account_store_io(acct_store.list_accounts)
+                   if a.get("enabled")}
+        capable = await self._accounts_able_to_run(rec.engine)
+        model = quota_model(rec.model, engine=rec.engine)
+
+        def switch_block(account: str) -> str | None:
+            if rec.account_pinned and account != rec.account:
+                return "pinned to another account"
+            if account not in enabled:
+                return "account disabled"
+            if self._account_is_dead(account, model=model):
+                return "account at its usage limit"
+            if account not in capable:
+                return "account can't run this session"
+            return None
+
+        res = resolve_target(
+            browsers=snap.browsers(),
+            preferred_device_id=str(pref["deviceId"]) if pref else None,
+            requested_device_id=device_id, session_account=rec.account,
+            switch_block=switch_block, error=errors[0] if all_failed else None)
+        out: dict[str, Any] = {"kind": res.kind, "message": res.message}
+        if res.target is not None:
+            out["deviceId"], out["account"] = res.target.device_id, res.target.account
+        if res.candidates:
+            out["candidates"] = [candidate_json(b, why) for b, why in res.candidates]
+        if res.kind == "switch" and res.target is not None:
+            self._pending_browser_switch[session_id] = (res.target.account,
+                                                        res.target.device_id)
+        else:
+            self._pending_browser_switch.pop(session_id, None)
+        async with db_session() as db:
+            await record_audit(db, "browser.use", identity, {
+                "session_id": session_id,
+                "device_id": res.target.device_id if res.target else None,
+                "account": res.target.account if res.target else None,
+                "switched": res.kind == "switch", "asked": res.kind == "ask"}, via="session")
+        return out
+
+    def _maybe_apply_browser_switch(self, session_id: str, status: str) -> None:
+        """Consume a pending `use_browser` switch once the turn is over — the
+        ``_maybe_handle_model_request`` shape: sync, fire-and-forget, never mid-turn.
+        A turn parked on a permission card or question is still in flight, so it waits."""
+        from server.sessions.status import MID_TURN_STATUSES
+        pending = getattr(self, "_pending_browser_switch", {})
+        if status in MID_TURN_STATUSES or session_id not in pending:
+            return
+        if getattr(self._drivers.get(session_id), "awaiting_user_input", False):
+            return
+        account, _device_id = pending.pop(session_id)
+        self._spawn(self._apply_browser_switch(session_id, account),
+                    name=f"browser-switch-{session_id}")
+
+    async def _apply_browser_switch(self, session_id: str, account: str) -> None:
+        """Move the session to *account*, then resume it with a ``<browser-ready>``
+        prompt saying whether that happened. Never raises into the task runner."""
+        from server.browsers.resolve import browser_ready_prompt, switch_failed_prompt
+        try:
+            result = await self.switch_account_manual(session_id, account)
+        except KeyError:
+            if session_id not in self._records:
+                return  # the session is gone; nobody to tell
+            result = "failed"
+        except Exception:  # noqa: BLE001 - a failed switch must still tell the session
+            log.warning("browser.switch_failed session=%s account=%s", session_id, account,
+                        exc_info=True)
+            result = "failed"
+        log.info("browser.switch session=%s account=%s result=%s", session_id, account, result)
+        text = (browser_ready_prompt(account) if result == "rotated"
+                else switch_failed_prompt(account, result))
+        try:
+            # Delivered like the <snooze-wake> prompt: a harness message, not replayable.
+            if await self.ensure_driver(session_id, SYSTEM_IDENTITY) is None:
+                log.warning("browser.ready_undelivered session=%s reason=no_driver", session_id)
+                return
+            sent = await self.send_prompt(session_id, text, replayable=False)
+            if sent != "sent":
+                log.warning("browser.ready_undelivered session=%s result=%s", session_id, sent)
+        except Exception:  # noqa: BLE001 - fire-and-forget task; log, never raise
+            log.warning("browser.ready_failed session=%s", session_id, exc_info=True)
 
     async def _resolve_codex_self_tier(self, rec: "SessionRecord", tier: str) -> str | None:
         """The concrete reasoning effort a self-directed *tier* means for *rec*.
