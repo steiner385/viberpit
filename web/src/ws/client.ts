@@ -15,7 +15,7 @@ import { SESSION_EVENT_TYPES } from '@/session/events'
 import type { PromptStage } from '@/session/promptStage'
 import { noteSent, noteStage, noteHeld, clearFlight, reconcileFlightRow } from '@/lib/promptFlight'
 import { clientLogger } from '@/obs/logger'
-import { createGapState, handleLiveBatch, describeSrcSeqGap, catchUpCursor, catchUpEpoch, invalidateCatchUp, resetGens, type GapState } from './liveBatch'
+import { createGapState, handleLiveBatch, describeSrcSeqGap, catchUpCursor, catchUpEpoch, invalidateCatchUp, floorGen, resetGens, type GapState } from './liveBatch'
 import { revIsNewer, shouldApplyRev } from '@/session/reconcile'
 import { RESTING_BEFORE_TURN } from '@/session/statusTier'
 import { setChannelOpen } from './socketState'
@@ -414,6 +414,10 @@ export class SessionSocket {
     // public attach) — that's the legitimate resumeOk case (reducer still intact) — nor by
     // the raw-_send heal, which must leave the cursor for its own contiguity check.
     invalidateCatchUp(this._gap, sessionId)
+    // The server will answer under a NEW attach gen, but the old forwarder's tail can still
+    // arrive first (its detach queues behind slow frames on the server). Floor the gen so
+    // that tail is dropped as stale, not applied as a hole in the current seq space (#3810).
+    floorGen(this._gap, sessionId)
     this._send({ type: 'attach', sessionId })
   }
 

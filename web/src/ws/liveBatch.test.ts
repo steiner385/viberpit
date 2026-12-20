@@ -1,7 +1,7 @@
 // @vitest-environment node
 // web/src/ws/liveBatch.test.ts
 import { describe, it, expect } from 'vitest'
-import { createGapState, resetSeq, resetGens, handleLiveBatch, describeSrcSeqGap } from './liveBatch'
+import { createGapState, resetSeq, resetGens, floorGen, handleLiveBatch, describeSrcSeqGap } from './liveBatch'
 import type { SessionEvent } from '@/session/events'
 
 const ev = (over: Record<string, unknown>): SessionEvent =>
@@ -330,5 +330,80 @@ describe('handleLiveBatch attach generations (#3357)', () => {
     const r = run(state, [ev({ seq: 0, sessionId: 's1', gen: 1 })])
     expect(r.dispatch).toHaveLength(1)
     expect(state.lastGen.get('s1')).toBe(1)
+  })
+})
+
+describe('handleLiveBatch gen floor on a public attach (#3810)', () => {
+  const run = (state: ReturnType<typeof createGapState>, active: string | null, events: SessionEvent[]) =>
+    handleLiveBatch(events, { activeSessionId: active, state })
+  const live = (seq: number, gen?: number) =>
+    ev({ seq, sessionId: 's1', srcSeq: 1000 + seq, ...(gen === undefined ? {} : { gen }) })
+
+  it('drops the old forwarder tail after leave → return, then accepts the new gen', () => {
+    const state = createGapState()
+    run(state, 's1', Array.from({ length: 11 }, (_, i) => live(i, 105)))
+    // The user leaves: frames still flowing under gen 105 are owner-skipped.
+    const away = run(state, null, Array.from({ length: 10 }, (_, i) => live(11 + i, 105)))
+    expect(away.dispatch).toHaveLength(0)
+    // The user returns: attach() floors the gen before the new attach's reset arrives.
+    floorGen(state, 's1')
+    const tail = run(state, 's1', [live(21, 105)])
+    expect(tail.dispatch).toHaveLength(0)
+    expect(tail.srcSeqGaps).toEqual([])
+    expect(tail.needsHeal).toBe(false)
+    // The new attach's reset and frames are accepted.
+    const fresh = run(state, 's1', [
+      { type: 'replayReset', sessionId: 's1', gen: 106 } as unknown as SessionEvent,
+      live(0, 106), live(1, 106),
+    ])
+    expect(fresh.dispatch).toHaveLength(3)
+    expect(fresh.needsHeal).toBe(false)
+  })
+
+  it('floors above gens seen only through owner-skipped frames', () => {
+    const state = createGapState()
+    run(state, null, [live(30, 7)])
+    floorGen(state, 's1')
+    expect(state.minGen.get('s1')).toBe(8)
+    expect(run(state, 's1', [live(31, 7)]).dispatch).toHaveLength(0)
+  })
+
+  it('resetGens clears the floor, so a new socket\'s gen 1 is accepted', () => {
+    const state = createGapState()
+    run(state, 's1', [live(0, 40)])
+    floorGen(state, 's1')
+    resetGens(state)
+    const r = run(state, 's1', [live(0, 1)])
+    expect(r.dispatch).toHaveLength(1)
+    expect(r.needsHeal).toBe(false)
+  })
+
+  it('frames with no gen (older server) behave exactly as before', () => {
+    const state = createGapState()
+    run(state, 's1', [live(0)])
+    floorGen(state, 's1')
+    expect(state.minGen.has('s1')).toBe(false)
+    const r = run(state, 's1', [live(1)])
+    expect(r.dispatch).toHaveLength(1)
+    expect(r.needsHeal).toBe(false)
+  })
+
+  it('names earlier batches\' owner skips in the gap ctx', () => {
+    const state = createGapState()
+    run(state, 's1', [live(0, 105)])
+    run(state, null, [live(1, 105), live(2, 105)])
+    run(state, null, [live(3, 105)])
+    // No floor (e.g. a re-activation that bypassed attach()): the hole is reported, with its cause.
+    const r = run(state, 's1', [live(4, 105)])
+    expect(r.srcSeqGaps).toHaveLength(1)
+    expect(describeSrcSeqGap(r.srcSeqGaps[0])).toBe(
+      'type=textDelta seq=4 prevSeq=0 gen=105 skipped=[] ownerSkipped=3@g105')
+  })
+
+  it('a replayReset clears the owner-skip count', () => {
+    const state = createGapState()
+    run(state, null, [live(1, 3)])
+    run(state, 's1', [{ type: 'replayReset', sessionId: 's1', gen: 4 } as unknown as SessionEvent])
+    expect(state.ownerSkips.has('s1')).toBe(false)
   })
 })

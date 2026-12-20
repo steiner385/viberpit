@@ -114,6 +114,26 @@ describe('SessionSocket gap healing', () => {
     warn.mockRestore()
   })
 
+  it('drops the old gen tail that lands after a public re-attach (#3810)', () => {
+    const warn = vi.spyOn(clientLogger, 'warn').mockImplementation(() => {})
+    const { s, sent, socket } = makeSocket()
+    const f = (seq: number) => ({ type: 'textDelta', turnId: 't', text: 'x', seq, sessionId: 's1', srcSeq: 4000 + seq, gen: 105 })
+    s._handleInbound({ type: 'batch', events: [
+      { type: 'replayReset', sessionId: 's1', gen: 105 }, { type: 'replayComplete', sessionId: 's1' }, f(0), f(1),
+    ] })
+    // The user leaves; the old forwarder keeps sending until the server runs the detach.
+    socket.detach('s1')
+    s._handleInbound({ type: 'batch', events: [f(2), f(3)] })
+    // The user returns. The new attach's reset is still queued behind the old tail.
+    socket.attach('s1')
+    sent.length = 0
+    s._handleInbound({ type: 'batch', events: [f(4)] })
+    // Without the floor, seq 4 after seq 1 under gen 105 sets off a spurious heal.
+    expect(warn.mock.calls.filter(([m]) => String(m).includes('transcript.srcseq.gap'))).toHaveLength(0)
+    expect(sent.filter((m) => (m as { type: string }).type === 'attach')).toHaveLength(0)
+    warn.mockRestore()
+  })
+
   it('dispatches a full attach batch (reset, replay, complete, status, permissionRequest) as ordered sessionEvents', () => {
     // Regression pin for the server's batched attach path: every session-scoped
     // frame type it enqueues (including status-with-state and the permission
