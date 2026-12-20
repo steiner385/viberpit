@@ -26,12 +26,25 @@ export interface GapState {
    *  forwarders apart: a newer `gen` re-baselines `lastSeq`, an older one is stale.
    *  Per server socket — cleared on (re)connect by `resetGens`. */
   lastGen: Map<string, number>
+  /** The lowest attach generation a public `attach()` will still accept for a session
+   *  (#3810). Set by `floorGen` above every gen this socket has shown for that session, so
+   *  the OLD forwarder's tail — still in flight while the detach/attach queue on the server —
+   *  is dropped as `stale` instead of being taken for the current seq space. Per server
+   *  socket — cleared by `resetGens`. */
+  minGen: Map<string, number>
+  /** Frames the ownership filter dropped for a session since its last replayReset/resumeOk,
+   *  and the highest gen they carried (#3810). Telemetry for the gap log, and the gens it
+   *  records also raise `floorGen`'s floor. Per server socket — cleared by `resetGens`. */
+  ownerSkips: Map<string, OwnerSkips>
 }
+
+/** See `GapState.ownerSkips`. */
+export interface OwnerSkips { count: number; gen?: number }
 
 export function createGapState(): GapState {
   return {
     lastSeq: new Map(), lastSrcSeq: new Map(), srcContiguous: new Map(),
-    srcEpoch: new Map(), lastGen: new Map(),
+    srcEpoch: new Map(), lastGen: new Map(), minGen: new Map(), ownerSkips: new Map(),
   }
 }
 
@@ -40,6 +53,23 @@ export function createGapState(): GapState {
  *  frame look stale (#3357). */
 export function resetGens(state: GapState): void {
   state.lastGen.clear()
+  state.minGen.clear()
+  state.ownerSkips.clear()
+}
+
+/** Floor a session's attach generation on a public `attach()` (#3810). The server mints a
+ *  new gen for every attach before it emits anything, and its counter only rises on one
+ *  socket, so the new attach's gen is above every gen this socket has shown for the session
+ *  — counting gens the ownership filter dropped while the view was away. Any frame below
+ *  the floor is the previous forwarder's tail and is dropped as `stale`. No gen seen ⇒ no
+ *  floor (an older server sends none). */
+export function floorGen(state: GapState, sessionId: string): void {
+  const seen = [state.lastGen.get(sessionId), state.ownerSkips.get(sessionId)?.gen]
+    .filter((g): g is number => typeof g === 'number')
+  if (seen.length === 0) return
+  const floor = Math.max(...seen) + 1
+  const prev = state.minGen.get(sessionId)
+  if (prev === undefined || floor > prev) state.minGen.set(sessionId, floor)
 }
 
 /** Reset the per-attach + source-seq BASELINES for a session — called on replayReset
@@ -129,6 +159,9 @@ export interface SrcSeqGap {
   type?: string
   gen?: number
   skipped: SkippedFrame[]
+  /** Owner-filter drops for this session since its last reset (#3810) — unlike `skipped`,
+   *  this spans batches, so a hole left by an earlier batch's drops still names its cause. */
+  ownerSkipped?: OwnerSkips
 }
 
 /** Cap on `SrcSeqGap.skipped`, which rides a log line. */
@@ -210,6 +243,7 @@ export function handleLiveBatch(
       if (sid) {
         resetSeq(state, sid)
         noteGen(state, sid, meta.gen)
+        state.ownerSkips.delete(sid)
         // A full replay is starting: the source stream is NOT contiguous until it
         // finishes (replayComplete re-establishes the cursor baseline).
         state.srcContiguous.set(sid, false)
@@ -225,6 +259,7 @@ export function handleLiveBatch(
       if (sid) {
         resetSeq(state, sid)
         noteGen(state, sid, meta.gen)
+        state.ownerSkips.delete(sid)
         state.srcContiguous.set(sid, true)
         // Re-anchor the cursor's epoch to the one the server resumed us under (#497). The
         // resetSeq above cleared it; set it fresh (or leave cleared when no epoch is carried
@@ -253,14 +288,21 @@ export function handleLiveBatch(
     // sampled frames as srcSeq gaps against a stale baseline (#2959). Legacy
     // untagged frames still fall through to the active view.
     if (meta.sessionId && meta.sessionId !== activeSessionId) {
-      noteSkip({ reason: 'owner', sessionId: meta.sessionId, type: etype, seq: meta.seq, srcSeq: meta.srcSeq })
+      noteSkip({
+        reason: 'owner', sessionId: meta.sessionId, type: etype, seq: meta.seq,
+        srcSeq: meta.srcSeq, gen: meta.gen,
+      })
+      noteOwnerSkip(state, meta.sessionId, meta.gen)
       continue
     }
 
     if (typeof meta.gen === 'number' && meta.sessionId) {
       const lastGen = state.lastGen.get(meta.sessionId)
-      if (lastGen !== undefined && meta.gen < lastGen) {
-        // An older forwarder's frame: its seq belongs to a space this session has left.
+      const minGen = state.minGen.get(meta.sessionId)
+      if ((lastGen !== undefined && meta.gen < lastGen)
+          || (minGen !== undefined && meta.gen < minGen)) {
+        // An older forwarder's frame: its seq belongs to a space this session has left —
+        // older than one already applied, or than the floor a public attach set (#3810).
         noteSkip({
           reason: 'stale', sessionId: meta.sessionId, type: etype, seq: meta.seq,
           srcSeq: meta.srcSeq, gen: meta.gen,
@@ -309,6 +351,7 @@ export function handleLiveBatch(
         srcSeqGaps.push({
           sessionId: meta.sessionId, prev: prevSrc, got: meta.srcSeq,
           seq: meta.seq, prevSeq, type: etype, gen: meta.gen, skipped: [...skipped],
+          ...ownerSkippedFor(state, meta.sessionId),
         })
         // A source-seq hole means events were lost between daemon and browser: the
         // cursor is no longer trustworthy, so forbid catch-up until a full replay (or a
@@ -332,6 +375,19 @@ function noteGen(state: GapState, sessionId: string, gen: number | undefined): v
   if (last === undefined || gen > last) state.lastGen.set(sessionId, gen)
 }
 
+/** Count an owner-filter drop for a session and remember the highest gen it carried. */
+function noteOwnerSkip(state: GapState, sessionId: string, gen: number | undefined): void {
+  const cur = state.ownerSkips.get(sessionId) ?? { count: 0 }
+  cur.count += 1
+  if (typeof gen === 'number' && (cur.gen === undefined || gen > cur.gen)) cur.gen = gen
+  state.ownerSkips.set(sessionId, cur)
+}
+
+function ownerSkippedFor(state: GapState, sessionId: string): { ownerSkipped?: OwnerSkips } {
+  const o = state.ownerSkips.get(sessionId)
+  return o ? { ownerSkipped: { ...o } } : {}
+}
+
 /** The quoted context tail of a `transcript.srcseq.gap` log line. Everything variable
  *  sits inside ONE quoted string so the error sink's normalizer folds it to `<str>` and
  *  the fingerprint stays stable whatever the hole's shape. */
@@ -341,5 +397,7 @@ export function describeSrcSeqGap(g: SrcSeqGap): string {
     `${f.type ?? '?'}@seq${f.seq ?? '?'}/src${f.srcSeq ?? '?'}${genTag(f.gen)}`
   const skipped = g.skipped.map((f) => `${f.reason}:${frame(f)}`).join(',')
   const gen = g.gen === undefined ? '' : ` gen=${g.gen}`
-  return `type=${g.type ?? '?'} seq=${g.seq ?? '?'} prevSeq=${g.prevSeq ?? '?'}${gen} skipped=[${skipped}]`
+  const o = g.ownerSkipped
+  const owner = o ? ` ownerSkipped=${o.count}${o.gen === undefined ? '' : `@g${o.gen}`}` : ''
+  return `type=${g.type ?? '?'} seq=${g.seq ?? '?'} prevSeq=${g.prevSeq ?? '?'}${gen} skipped=[${skipped}]${owner}`
 }
