@@ -1,50 +1,54 @@
 """Model list for the session model selector — a 1-to-1 mirror of the `claude`
 binary's `/model` picker.
 
-The claude-agent-sdk exposes no model catalog (set_model is an opaque pass-through
-to the `claude` binary). The stable contract is the binary's `/model` aliases, which
-auto-resolve to the latest and survive binary version bumps (pinned ids churn every
-release). This module surfaces EVERY alias the picker offers so ViberPit exposes
-exactly what the binary does — no more, no less.
+The stable contract is the binary's own catalog: the ``models[]`` array it returns
+from the SDK ``initialize`` control request (``{value, resolvedModel, displayName,
+description, supportedEffortLevels, …}``). Its aliases auto-resolve to the latest
+model, so a new release (Opus 5.5, Fable 5.2, Sonnet 5.5, Haiku 5.5 on CLI 2.1.339)
+reaches the picker with no code change here.
 
 **How the list is built (in order of preference):**
 
-1. *Binary probe* — at first call to ``catalog()``, ``_discover_from_binary()``
-   reads the running ``claude`` binary as bytes and locates the alias JSON array
-   in the embedded Bun JS bundle (anchored on ``"opusplan"``, a distinctive string
-   that only appears in the picker array).  The probe result is cached for the
-   process lifetime and persisted under ``~/.cache/viberpit/`` keyed by the
-   binary's ``(realpath, size, mtime_ns)``, so a restart against an unchanged
-   binary skips the scan; ``refresh()`` clears both (e.g. after a binary upgrade).
+1. *Initialize probe* — ``_query_binary()`` runs the binary once in stream-json
+   mode, sends ``initialize`` on stdin and reads the ``control_response``. It runs
+   in a throwaway scratch ``HOME`` with a minimal environment — no inherited
+   config-dir variable (the CLI falls back to ``$HOME/.claude``), no account dir,
+   no API key, no OAuth token (constitution II) — so
+   the list is host- and account-independent — the plain alias rows, without the
+   per-account "overflow" pinned ids a signed-in picker adds. It makes no model
+   call and takes well under a second. The result is cached for the process and
+   persisted under ``~/.cache/viberpit/`` keyed by the binary's ``(realpath, size,
+   mtime_ns)``; ``refresh()`` clears both (e.g. after a binary upgrade).
+
+   This replaced a byte scan of the binary for the picker's JS array literal
+   (#3150/#3300/#3510): from CLI 2.1.339 the bundle ships as bytecode, the literal
+   is gone, and the scan silently fell through to the static list on every start.
 
 2. *Static fallback* (``ALIASES``) — used when the binary cannot be found or the
-   array pattern is not present (e.g. a future Bun format change).  Keep this list
-   in sync after major binary upgrades so the fallback is never stale.
+   probe fails. It is also the validation set (``is_known_alias``): every alias
+   the binary still accepts, including ones the current picker no longer lists
+   (``best``, ``opusplan``, the ``[1m]`` variants).
 
 Pinned ids (e.g. "claude-haiku-4-5") remain accepted as free-text input; they are
 simply not part of the alias list. Account authorization (Max/plan gating, 1M-context
 beta, etc.) is enforced by the binary/account, not here.
-
-Static fallback verified against the real binary (v2.1.197): the picker's alias array
-is ``["sonnet","opus","haiku","fable","best","sonnet[1m]","opus[1m]","fable[1m]","opusplan"]``
-plus the special ``default`` row.  Order matches the picker.
 """
 from __future__ import annotations
 
-import io
 import json
 import logging
 import os
 import re
-import time
+import subprocess
+import tempfile
 from pathlib import Path
 
 from .claude_bin import resolve_claude_bin
 
 log = logging.getLogger("ccswitch.model_catalog")
 
-# Static fallback: every alias the `claude` /model picker accepted as of v2.1.197,
-# in picker order. catalog() prefers the live binary's list over this.
+# Static fallback + validation set: every alias the `claude` /model picker accepted
+# as of v2.1.197, in picker order. catalog() prefers the live binary's list over this.
 ALIASES: list[str] = [
     "default",
     "sonnet",
@@ -71,18 +75,16 @@ _LABELS: dict[str, str] = {
     "opusplan": "Opus Plan",
 }
 
-# Module-level cache populated on first catalog() call; cleared by refresh().
-_cache: list[str] | None = None
+# Module-level cache of catalog rows, populated on first catalog() call; cleared by refresh().
+_cache: list[dict] | None = None
 
-# Match JSON arrays whose first element is a known alias tier.
-_ALIAS_ARRAY_RE = re.compile(
-    rb'\["(?:default|sonnet|opus|haiku|fable|best)[^"]*"(?:,"[^"]+")*\]')
-_ANCHOR = b'"opusplan"'
-# Bytes per readinto() + in-memory find(); the binary is ~340 MB, so ~85 yields per scan.
-_SCAN_CHUNK = 4 * 1024 * 1024
-# Regex window either side of an anchor hit; grows ×4 up to _MAX_WINDOW behind it.
-_WINDOW = 4 * 1024
-_MAX_WINDOW = 1024 * 1024
+_REQUEST_ID = "viberpit-model-catalog"
+_INIT_REQUEST = json.dumps({"type": "control_request", "request_id": _REQUEST_ID,
+                            "request": {"subtype": "initialize"}}) + "\n"
+# Measured at ~0.1 s warm, ~1.3 s cold (CLI 2.1.339); generous for a loaded host.
+_PROBE_TIMEOUT_S = 20.0
+# The only inherited variables: enough to exec the binary, nothing that names an account.
+_PASSTHROUGH_ENV = ("PATH", "LANG", "LC_ALL", "TMPDIR")
 
 
 def _label_for(alias: str) -> str:
@@ -90,7 +92,7 @@ def _label_for(alias: str) -> str:
 
     Known aliases use the curated label. Unknown future aliases (e.g. a new
     "nova" tier) get a title-cased name with "(1M context)" appended for the
-    ``[1m]`` variant, so new binary aliases surface usefully without a code change.
+    ``[1m]`` variant, so new aliases surface usefully without a code change.
     """
     if alias in _LABELS:
         return _LABELS[alias]
@@ -101,109 +103,69 @@ def _label_for(alias: str) -> str:
     return label
 
 
-def _discover_from_binary(binary_path: str) -> list[str] | None:
-    """Extract the model alias list from the claude binary's embedded JS bundle.
-
-    The Bun-compiled binary packs its JS as readable text.  The picker's alias
-    array appears as a JSON array literal; ``"opusplan"`` is used as a unique
-    anchor because it only occurs in that array.  ``"default"`` is a special UI
-    row injected by the picker code (not in the JS array itself) and is prepended
-    here if absent.
-
-    Returns the alias list on success, or ``None`` if the binary cannot be read
-    or the pattern is not found.
-
-    Callers on the event loop must go through ``asyncio.to_thread`` (see
-    ``api/models.py``), but off-loop alone is NOT enough: the thread only helps
-    the loop while it does not hold the GIL. History of the ~340 MB scan:
-
-    - #3150: reading the whole file and latin-1 decoding it took 11.6 s.
-    - #3300: an ``mmap`` + whole-file ``re.finditer`` held the GIL 5–6 s.
-    - #3510: a chunked ``mmap.find`` still stalled the loop 5–10 s after every
-      restart, because ``find`` faults cold pages in with the GIL held — and a
-      deploy leaves the disk saturated, so one 4 MiB chunk took seconds.
-
-    So ``_scan_aliases`` reads the file with ``readinto`` (a syscall that drops
-    the GIL while it blocks on disk) and ``find``s only within that in-memory
-    buffer, which is pure CPU. ``_live_aliases`` also skips the scan entirely
-    when the binary is unchanged since the last probe (``_load_persisted``).
-    """
-    try:
-        with open(binary_path, "rb") as f:
-            return _scan_aliases(f)
-    except OSError:
+def _row(model: dict) -> dict | None:
+    """One ``initialize.models[]`` entry as a picker row, or None without an id."""
+    value = model.get("value")
+    if not isinstance(value, str) or not value:
         return None
-    except Exception as exc:
-        log.debug("model_catalog: binary probe error: %s", exc)
+    label = model.get("displayName")
+    row = {"id": value, "label": label if isinstance(label, str) and label else _label_for(value)}
+    description = model.get("description")
+    if isinstance(description, str) and description:
+        row["description"] = description
+    return row
+
+
+def _parse_initialize(stdout: str) -> list[dict] | None:
+    """The picker rows from the binary's stream-json stdout, or None when it holds
+    no successful ``initialize`` response with at least one model."""
+    for line in stdout.splitlines():
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(msg, dict) or msg.get("type") != "control_response":
+            continue
+        resp = msg.get("response")
+        if not isinstance(resp, dict) or resp.get("request_id") != _REQUEST_ID:
+            continue
+        if resp.get("subtype") != "success":
+            return None
+        models = (resp.get("response") or {}).get("models")
+        if not isinstance(models, list):
+            return None
+        rows = [r for r in (_row(m) for m in models if isinstance(m, dict)) if r]
+        return rows or None
     return None
 
 
-def _read_at(f: io.BufferedIOBase, offset: int, buf: memoryview) -> int:
-    """Fill ``buf`` from ``f`` at ``offset``; the byte count read (short at EOF).
+def _query_binary(binary_path: str) -> list[dict] | None:
+    """Ask the binary for its model catalog via ``initialize``; None on any failure.
 
-    ``readinto`` releases the GIL while it blocks on disk; a short read before
-    EOF (raw files may return one) just loops.
+    Runs with a scratch HOME that is deleted afterwards and only ``_PASSTHROUGH_ENV``
+    inherited, so the CLI's config dir defaults to ``<scratch>/.claude`` and no account
+    state is read or written. Deliberately NOT ``account_auth.helper_env``: that builds
+    an account's env, and this probe must have none.
+    Synchronous: callers on the event loop go through ``asyncio.to_thread``
+    (``api/models.py``), and the wait is a blocking ``communicate`` that holds no GIL.
     """
-    f.seek(offset)
-    got = 0
-    while got < len(buf):
-        n = f.readinto(buf[got:])
-        if not n:
-            break
-        got += n
-    return got
-
-
-def _scan_aliases(src: io.BufferedIOBase | bytes) -> list[str] | None:
-    """The picker alias array in ``src`` (a seekable binary file, or bytes), or None.
-
-    ``"opusplan"`` is the discriminating anchor — it only appears in the picker
-    alias array, not in the many other alias-like contexts. The file is read one
-    ``_SCAN_CHUNK`` at a time into a reused buffer; disk waits happen inside
-    ``readinto`` with the GIL released, and the ``find`` over the buffer never
-    touches the disk. ``time.sleep(0)`` between chunks hands the GIL to the
-    event loop thread (#3300, #3510).
-    """
-    f: io.BufferedIOBase = io.BytesIO(src) if isinstance(src, (bytes, bytearray)) else src
-    # Overlap by len(anchor)-1 so an anchor straddling a chunk edge is found; an
-    # anchor starting inside the overlap cannot fit, so no hit is seen twice.
-    buf = bytearray(_SCAN_CHUNK + len(_ANCHOR) - 1)
-    view = memoryview(buf)
-    pos = 0
-    while True:
-        n = _read_at(f, pos, view)
-        hit = buf.find(_ANCHOR, 0, n)
-        while hit >= 0:
-            aliases = _array_around(f, pos + hit)
-            if aliases is not None:
-                return aliases
-            hit = buf.find(_ANCHOR, hit + 1, n)
-        if n < len(buf):
+    with tempfile.TemporaryDirectory(prefix="viberpit-model-probe-") as scratch:
+        env = {k: os.environ[k] for k in _PASSTHROUGH_ENV if k in os.environ}
+        env.update(HOME=scratch, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+        try:
+            proc = subprocess.run(
+                [binary_path, "-p", "--input-format", "stream-json",
+                 "--output-format", "stream-json", "--verbose"],
+                input=_INIT_REQUEST, capture_output=True, text=True, errors="replace",
+                env=env, cwd=scratch, timeout=_PROBE_TIMEOUT_S, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.debug("model_catalog: initialize probe failed: %s", exc)
             return None
-        pos += _SCAN_CHUNK
-        time.sleep(0)
-
-
-def _array_around(f: io.BufferedIOBase, hit: int) -> list[str] | None:
-    """The alias array containing the anchor at file offset ``hit``, or None.
-
-    Regexes a window around the hit rather than ``rfind``-ing the opening ``[``:
-    ``"sonnet[1m]"`` puts brackets inside the array itself. The window grows
-    while no match spans the hit, so an array longer than the first window (the
-    picker list only grows) is still found. Each window is re-read from ``f``, so
-    the hit may sit anywhere relative to the scan buffer.
-    """
-    back = _WINDOW
-    while True:
-        start = max(0, hit - back)
-        window = bytearray(hit + len(_ANCHOR) + _WINDOW - start)
-        got = _read_at(f, start, memoryview(window))
-        for m in _ALIAS_ARRAY_RE.finditer(window, 0, got):
-            if start + m.start() <= hit and start + m.end() >= hit + len(_ANCHOR):
-                return _parse_alias_array(m.group())
-        if start == 0 or back >= _MAX_WINDOW:
-            return None
-        back *= 4
+    rows = _parse_initialize(proc.stdout)
+    if rows is None:
+        log.debug("model_catalog: no initialize models (exit %s): %s",
+                  proc.returncode, proc.stderr[-500:])
+    return rows
 
 
 def _persist_path() -> Path:
@@ -221,11 +183,11 @@ def _binary_key(binary_path: str) -> list | None:
     return [real, st.st_size, st.st_mtime_ns]
 
 
-def _load_persisted(key: list) -> list[str] | None:
-    """The alias list persisted for exactly this binary ``key``, or None.
+def _load_persisted(key: list) -> list[dict] | None:
+    """The rows persisted for exactly this binary ``key``, or None.
 
     Most edge restarts are ViberPit deploys against the same ``claude`` binary,
-    so the cold scan only has to run after a CLI upgrade (#3510).
+    so the probe only has to run after a CLI upgrade (#3510).
     """
     try:
         data = json.loads(_persist_path().read_text())
@@ -233,57 +195,46 @@ def _load_persisted(key: list) -> list[str] | None:
         return None
     if not isinstance(data, dict) or data.get("key") != key:
         return None
-    aliases = data.get("aliases")
-    if not isinstance(aliases, list) or not aliases \
-            or not all(isinstance(a, str) for a in aliases):
+    rows = data.get("rows")
+    if not isinstance(rows, list) or not rows or not all(
+            isinstance(r, dict) and isinstance(r.get("id"), str)
+            and isinstance(r.get("label"), str) for r in rows):
         return None
-    return aliases
+    return rows
 
 
-def _store_persisted(key: list, aliases: list[str]) -> None:
-    """Persist ``aliases`` for ``key`` (atomic replace; failures only cost a rescan)."""
+def _store_persisted(key: list, rows: list[dict]) -> None:
+    """Persist ``rows`` for ``key`` (atomic replace; failures only cost a reprobe)."""
     path = _persist_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"key": key, "aliases": aliases}))
+        tmp.write_text(json.dumps({"key": key, "rows": rows}))
         os.replace(tmp, path)
     except OSError as exc:
         log.debug("model_catalog: could not persist probe result: %s", exc)
 
 
-def _probe(binary_path: str) -> list[str] | None:
-    """The binary's alias list: the persisted result if the binary is unchanged,
-    else a fresh scan (persisted on success)."""
+def _probe(binary_path: str) -> list[dict] | None:
+    """The binary's catalog rows: the persisted result if the binary is unchanged,
+    else a fresh probe (persisted on success)."""
     key = _binary_key(binary_path)
     if key is not None:
         cached = _load_persisted(key)
         if cached is not None:
             return cached
-    discovered = _discover_from_binary(binary_path)
+    discovered = _query_binary(binary_path)
     if discovered is not None and key is not None:
         _store_persisted(key, discovered)
     return discovered
 
 
-def _parse_alias_array(match: bytes) -> list[str] | None:
-    raw = match.decode("latin-1")
-    if "opusplan" not in raw:
-        return None
-    try:
-        aliases: list = json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
-        return None
-    if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
-        return None
-    # "default" is a special UI row not stored in the JS array itself.
-    if "default" not in aliases:
-        aliases = ["default"] + aliases
-    return aliases
+def _static_rows() -> list[dict]:
+    return [{"id": a, "label": _label_for(a)} for a in ALIASES]
 
 
-def _live_aliases() -> list[str]:
-    """Return the alias list from the running binary, falling back to ``ALIASES``."""
+def _live_rows() -> list[dict]:
+    """The catalog rows from the running binary, falling back to ``ALIASES``."""
     global _cache
     if _cache is None:
         # Probe the SAME binary the SDK session factory runs (resolve_claude_bin,
@@ -291,19 +242,19 @@ def _live_aliases() -> list[str]:
         path = resolve_claude_bin()
         discovered = _probe(path) if path else None
         if discovered is not None:
-            log.debug("model_catalog: probed %d aliases from %s", len(discovered), path)
+            log.debug("model_catalog: probed %d models from %s", len(discovered), path)
             _cache = discovered
         else:
-            log.debug("model_catalog: binary probe returned nothing; using static fallback")
-            _cache = ALIASES
+            log.info("model_catalog: initialize probe returned nothing; using static fallback")
+            _cache = _static_rows()
     return _cache
 
 
 def refresh() -> None:
-    """Clear the cached alias list so the next ``catalog()`` call re-probes the binary.
+    """Clear the cached catalog so the next ``catalog()`` call re-probes the binary.
 
     Call this after a binary upgrade or via ``GET /api/models?refresh=1``. Also
-    drops the persisted probe result, so the re-probe really rescans the binary.
+    drops the persisted probe result, so the re-probe really reruns the binary.
     """
     global _cache
     _cache = None
@@ -314,8 +265,8 @@ def refresh() -> None:
 
 
 def catalog() -> list[dict]:
-    """The full alias list as ``[{"id", "label"}]``, in picker order."""
-    return [{"id": a, "label": _label_for(a)} for a in _live_aliases()]
+    """The picker list as ``[{"id", "label", "description"?}]``, in picker order."""
+    return [dict(r) for r in _live_rows()]
 
 
 def is_known_alias(name: str) -> bool:

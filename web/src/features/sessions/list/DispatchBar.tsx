@@ -879,7 +879,7 @@ export function DispatchBar({
             {/* Fallback so the "default" value always has a matching option before the list loads. */}
             {!needsAccountForModels && models.length === 0 && <option value="default">Default</option>}
             {!needsAccountForModels && models.map((m) => (
-              <option key={m.id} value={m.id}>{m.label}</option>
+              <option key={m.id} value={m.id} title={m.description}>{m.label}</option>
             ))}
           </select>
           {isGatedTier(model) && (

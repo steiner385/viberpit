@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils'
 import { Menu } from '@/ui/Menu'
 import { modelName } from '@/session/modelName'
 import { ModelSwitchDialog, type ModelSwitchWhen } from '@/features/sessions/panels/ModelSwitchDialog'
-import type { AgentEngine } from '@/api/types'
+import type { AgentEngine, ModelOption } from '@/api/types'
 
 export interface ModelPickerProps {
   /** The chosen alias (session record); null = the account default. */
@@ -25,7 +25,7 @@ export interface ModelPickerProps {
   live: string | null
   /** True while a "switch after this turn" change waits for the turn to end. */
   pending: boolean
-  models: readonly { id: string; label: string }[]
+  models: readonly ModelOption[]
   onSelect: (id: string, when: ModelSwitchWhen) => void
   /** A turn is running: a pick asks stop-now vs after-this-turn first. */
   busy?: boolean
@@ -56,7 +56,7 @@ export function ModelPicker({
   const label = labelFor(current)
   const liveLabel = live ? modelName(live, engine) : ''
   // A choice outside the catalog (a retired alias, or the default) still shows as checked.
-  const items = models.some((m) => m.id === current) ? models : [{ id: current, label }, ...models]
+  const items: readonly ModelOption[] = models.some((m) => m.id === current) ? models : [{ id: current, label }, ...models]
 
   const pick = (id: string) => {
     if (id === current) return
@@ -101,7 +101,7 @@ export function ModelPicker({
         onClose={() => setOpen(false)}
         anchorRef={anchorRef}
         label="Model"
-        items={items.map((m) => ({ id: m.id, label: m.label, selected: m.id === current }))}
+        items={items.map((m) => ({ id: m.id, label: m.label, title: m.description, selected: m.id === current }))}
         onSelect={pick}
       />
       {confirmId !== null && (

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest'
 import {
-  modelName, modelTier, isGatedTier, tierLabel, modelFamily, engineLabel, engineBadge,
+  modelName, modelTier, isGatedTier, tierLabel, modelFamily, engineLabel, engineBadge, claudeVersion,
 } from '../modelName'
 
 describe('modelName', () => {
@@ -16,6 +16,20 @@ describe('modelName', () => {
     // A dated id still formats from its version prefix.
     expect(modelName('claude-fable-5-20260101')).toBe('Fable 5')
     expect(modelName('claude-haiku-4-5-20251001')).toBe('Haiku 4.5')
+  })
+  it('names the current models (CLI 2.1.339 aliases resolve to these)', () => {
+    expect(modelName('claude-opus-5-5')).toBe('Opus 5.5')
+    expect(modelName('claude-fable-5-2')).toBe('Fable 5.2')
+    expect(modelName('claude-sonnet-5-5')).toBe('Sonnet 5.5')
+    expect(modelName('claude-haiku-5-5')).toBe('Haiku 5.5')
+    expect(modelName('claude-opus-5-5[1m]')).toBe('Opus 5.5')
+  })
+  it('claudeVersion parses tier/major/minor, minor 0 when absent', () => {
+    expect(claudeVersion('claude-opus-5-5')).toEqual({ tier: 'opus', major: 5, minor: 5 })
+    expect(claudeVersion('claude-fable-5')).toEqual({ tier: 'fable', major: 5, minor: 0 })
+    expect(claudeVersion('Claude-Sonnet-4-6[1m]')).toEqual({ tier: 'sonnet', major: 4, minor: 6 })
+    expect(claudeVersion('opus')).toBeNull()
+    expect(claudeVersion(null)).toBeNull()
   })
   it('returns unknown ids verbatim', () => {
     expect(modelName('gpt-4o')).toBe('gpt-4o')
