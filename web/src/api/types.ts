@@ -897,7 +897,7 @@ export interface CheckInsights {
 export interface ModelOption {
   id: string
   label: string
-  /** Codex: the catalog's own one-line description. */
+  /** The catalog's own one-line description (Claude: resolved version + price). */
   description?: string
   /** Codex: this is the account's default model. */
   default?: boolean

@@ -13,7 +13,25 @@ describe('modelContextWindow', () => {
 
   it('defaults to 200k when the model is null/unknown', () => {
     expect(modelContextWindow(null)).toBe(200_000)
+    expect(modelContextWindow('gpt-5.1-codex')).toBe(200_000)
   })
+
+  // The API strips `[1m]` from the reported id, and 1M is the DEFAULT (no marker)
+  // from Opus/Sonnet 4.6 on and for every Claude 5 model, Haiku 5.5 included.
+  it.each([
+    'claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5',
+    'claude-opus-5', 'claude-fable-5', 'claude-sonnet-5', 'claude-fable-5-1',
+    'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-4-6',
+  ])('returns 1M for %s with no marker', (id) => {
+    expect(modelContextWindow(id)).toBe(1_000_000)
+  })
+
+  it.each(['claude-haiku-4-5', 'claude-haiku-4-5-20251001', 'claude-opus-4-5', 'claude-opus-4-1'])(
+    'keeps 200k for the older %s',
+    (id) => {
+      expect(modelContextWindow(id)).toBe(200_000)
+    },
+  )
 })
 
 describe('remainingContextPct', () => {

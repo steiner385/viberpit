@@ -6,6 +6,8 @@
  * reads — the tokens that re-enter the window each turn).
  */
 
+import { claudeVersion } from '@/session/modelName'
+
 const DEFAULT_WINDOW = 200_000
 const LONG_WINDOW = 1_000_000
 
@@ -18,11 +20,15 @@ export interface UsageTotals {
 }
 
 /**
- * Context-window size (tokens) for a model id. Models advertising the `[1m]`
- * long-context marker get 1M; everything else (and unknown/null) gets 200k.
+ * Context-window size (tokens) for a model id. 1M for the `[1m]` long-context
+ * marker, and for every model whose STANDARD window is 1M — Claude 5 (Haiku 5.5
+ * included) and Opus/Sonnet 4.6+ — since the API reports those ids without the
+ * marker. Everything older, and unknown/null/non-Claude ids, gets 200k.
  */
 export function modelContextWindow(model: string | null): number {
   if (model && model.includes('[1m]')) return LONG_WINDOW
+  const v = claudeVersion(model)
+  if (v && (v.major >= 5 || (v.major === 4 && v.minor >= 6))) return LONG_WINDOW
   return DEFAULT_WINDOW
 }
 

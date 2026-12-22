@@ -8,11 +8,12 @@ the wire shape is a superset:
 
 * ``{"id", "label"}`` — what the Claude catalog has always returned, and what every
   existing caller still gets when it omits ``engine``.
-* plus ``{"description", "default", "reasoningEfforts", "defaultReasoningEffort",
-  "inputModalities"}`` — the Codex controls, absent (not null-filled) for Claude.
+* plus ``description`` (both engines, when the source has one) and ``{"default",
+  "reasoningEfforts", "defaultReasoningEffort", "inputModalities"}`` — the Codex
+  controls, absent (not null-filled) for Claude.
 
-Claude's list is host-independent and curated
-(``server.sessions.model_catalog``). Codex's is a property of the *account*: it
+Claude's list is host-independent: the binary's own ``initialize`` catalog, read
+without credentials (``server.sessions.model_catalog``); it adds ``description``. Codex's is a property of the *account*: it
 comes from that account's ``model/list`` and differs by plan, so ``account`` is
 required for ``engine=codex`` and meaningless for Claude.
 """
@@ -53,8 +54,8 @@ async def get_models(
     if selected is AgentEngine.CLAUDE_CODE:
         if refresh:
             model_catalog.refresh()
-        # Off-loop: a cold cache (first call after every edge start, or ?refresh=1)
-        # scans the ~250 MB claude binary, which stalled the loop 3.7-11.6 s (#3150).
+        # Off-loop: a cold cache (first call after a CLI upgrade, or ?refresh=1) runs
+        # the claude binary's initialize probe — a subprocess wait (#3150).
         return await asyncio.to_thread(model_catalog.catalog)
 
     if not account:

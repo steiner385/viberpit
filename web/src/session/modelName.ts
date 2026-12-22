@@ -48,6 +48,13 @@ export function modelFamily(id: string | null | undefined): ModelFamily {
   return 'unknown'
 }
 
+/** A Claude id's `{tier, major, minor}` (`claude-opus-5-5` → opus 5.5; minor 0
+ *  when absent), or null when the id is not a versioned Claude id. */
+export function claudeVersion(id: string | null | undefined): { tier: string; major: number; minor: number } | null {
+  const m = id ? CLAUDE_ID.exec(id.trim().toLowerCase()) : null
+  return m ? { tier: m[1], major: Number(m[2]), minor: m[3] ? Number(m[3]) : 0 } : null
+}
+
 /** `gpt-5.1-codex-mini` → "GPT-5.1 Codex Mini"; anything else verbatim. */
 function openAiModelName(id: string): string {
   const m = OPENAI_ID.exec(id.trim().toLowerCase())
