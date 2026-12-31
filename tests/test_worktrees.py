@@ -865,3 +865,54 @@ def test_an_empty_disk_headroom_knob_reads_as_its_default(monkeypatch, tmp_path)
     monkeypatch.setenv("VIBERPIT_MIN_FREE_BYTES", "")
     monkeypatch.setenv("VIBERPIT_MIN_FREE_INODES", "")
     worktrees.check_disk_headroom(tmp_path)
+
+
+class WorktreeSubmoduleRemovalTests(unittest.TestCase):
+    """git refuses an unforced remove of any worktree with an initialized submodule."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.sub = root / "sub"
+        _make_repo(self.sub)
+        self.repo = root / "main"
+        _make_repo(self.repo)
+        subprocess.run(
+            ["git", "-C", str(self.repo), "-c", "protocol.file.allow=always",
+             "submodule", "add", "-q", str(self.sub), "sub"],
+            check=True, capture_output=True)
+        _git("commit", "-qm", "add sub", cwd=str(self.repo))
+        self.wt = root / "wt"
+        _git("worktree", "add", "-q", "-b", "feat", str(self.wt), cwd=str(self.repo))
+        subprocess.run(
+            ["git", "-C", str(self.wt), "-c", "protocol.file.allow=always",
+             "submodule", "update", "--init", "-q"],
+            check=True, capture_output=True)
+        # the submodule clone's origin is `sub`, so its HEAD is on a remote
+        self.subwt = self.wt / "sub"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_clean_submodule_worktree_is_removed(self) -> None:
+        self.assertTrue(worktrees.remove_worktree(
+            str(self.wt), owned_branch=lambda b: False))
+        self.assertFalse(self.wt.exists())
+
+    def test_submodule_with_unpushed_commit_is_kept(self) -> None:
+        _git("config", "user.email", "t@example.com", cwd=str(self.subwt))
+        _git("config", "user.name", "Test", cwd=str(self.subwt))
+        (self.subwt / "x.txt").write_text("x\n")
+        _git("add", "-A", cwd=str(self.subwt))
+        _git("commit", "-qm", "local only", cwd=str(self.subwt))
+        with self.assertLogs("viberpit.worktrees", level="INFO") as cm:
+            self.assertFalse(worktrees.remove_worktree(
+                str(self.wt), owned_branch=lambda b: False))
+        self.assertTrue(self.wt.exists())
+        self.assertFalse(any(r.levelname == "WARNING" for r in cm.records))
+
+    def test_submodule_with_uncommitted_change_is_kept(self) -> None:
+        (self.subwt / "README.md").write_text("changed\n")
+        self.assertFalse(worktrees.remove_worktree(
+            str(self.wt), owned_branch=lambda b: False))
+        self.assertTrue(self.wt.exists())

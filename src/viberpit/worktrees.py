@@ -1638,6 +1638,40 @@ def ensure_local_branch(repo_path: str, branch: str) -> bool:
     return True
 
 
+def _submodule_removal_state(wt: str) -> str:
+    """How initialized submodules affect an unforced ``git worktree remove``.
+
+    Git refuses to remove ANY worktree with an initialized submodule ("working trees
+    containing submodules cannot be moved or removed"), so a clean one needs ``--force``.
+    Returns ``"none"`` (no initialized submodule), ``"safe"`` (every one is clean with no
+    commit missing from its remotes — ``--force`` loses nothing) or ``"unsafe"``
+    (dirty, holds unpushed commits, or could not be determined).
+    """
+    st = _run(["git", "-C", wt, "submodule", "status", "--recursive"])
+    if st.returncode != 0:
+        return "unsafe"
+    paths = []
+    for line in st.stdout.splitlines():
+        if not line.strip() or line.startswith("-"):  # '-' = not initialized
+            continue
+        parts = line[1:].split(None, 2)
+        if len(parts) < 2:
+            return "unsafe"
+        paths.append(os.path.join(wt, parts[1]))
+    if not paths:
+        return "none"
+    for sub in paths:
+        dirty = _run(["git", "-C", sub, "status", "--porcelain"])
+        if dirty.returncode != 0 or dirty.stdout.strip():
+            return "unsafe"
+        # Any commit on any local ref that no remote has would die with the worktree's
+        # modules/ git dir.
+        ahead = _run(["git", "-C", sub, "rev-list", "-n", "1", "--all", "--not", "--remotes"])
+        if ahead.returncode != 0 or ahead.stdout.strip():
+            return "unsafe"
+    return "safe"
+
+
 def remove_worktree(worktree_path: str, force: bool = False, *,
                     session_id: str | None = None,
                     owned_branch: Callable[[str], bool]) -> bool:
@@ -1706,6 +1740,10 @@ def remove_worktree(worktree_path: str, force: bool = False, *,
         log.info("worktree.keep_dirty path=%s%s", wt,
                  " reason=status_failed" if unreadable else "")
         return False
+    sub_state = _submodule_removal_state(wt)
+    if sub_state == "unsafe" and not force:
+        log.info("worktree.keep_dirty path=%s reason=submodule_unsafe", wt)
+        return False
     sid = session_id or os.path.basename(wt.rstrip("/"))
     if is_dirty and snapshot_recovery_ref(wt, sid, reason=RECOVERY_FORCED) is None:
         # No copy of the dirty tree exists: a forced removal would destroy the only one.
@@ -1719,8 +1757,8 @@ def remove_worktree(worktree_path: str, force: bool = False, *,
     # a locked tree, so unlock first. Harmless no-op for an older unlocked worktree.
     _run(["git", "-C", repo_top, "worktree", "unlock", wt])
     rm_cmd = ["git", "-C", repo_top, "worktree", "remove"]
-    if is_dirty:
-        rm_cmd.append("--force")
+    if is_dirty or sub_state != "none":
+        rm_cmd.append("--force")  # once: a second -f would also override the lock
     rm_cmd.append(wt)
     rm = _run(rm_cmd)
     if rm.returncode != 0:
